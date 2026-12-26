@@ -1,0 +1,665 @@
+//! A surface that covers an output, and drawing on it.
+#![allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+
+use std::time::Instant;
+
+use wayland_client::protocol::{
+    wl_callback, wl_callback::WlCallback, wl_shm, wl_surface::WlSurface,
+};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, delegate_noop};
+use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_surface_v1::{
+    self, ExtSessionLockSurfaceV1,
+};
+use wayland_protocols::wp::alpha_modifier::v1::client::{
+    wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1,
+};
+use wayland_protocols::wp::fractional_scale::v1::client::{
+    wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+    wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+};
+use wayland_protocols::wp::viewporter::client::{
+    wp_viewport::WpViewport, wp_viewporter::WpViewporter,
+};
+use wayland_protocols::xdg::shell::client::{
+    xdg_surface::{self, XdgSurface},
+    xdg_toplevel::{self, XdgToplevel},
+    xdg_wm_base::{self, XdgWmBase},
+};
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
+    zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
+};
+
+use super::shm::Buffer;
+use super::{App, Painter};
+use crate::config::{Color, Fade};
+use crate::render::{Error, Op, Rect, cpu, gl};
+use crate::scene::{Scene, Size, Tools};
+
+pub enum Role {
+    /// Drawn ahead of time, before the screen is locked
+    None,
+    Lock(ExtSessionLockSurfaceV1),
+    Layer(ZwlrLayerSurfaceV1),
+    Window(XdgSurface, XdgToplevel),
+}
+
+enum Canvas {
+    Gl(gl::Window),
+    Shm(Vec<Buffer>),
+}
+
+pub struct View {
+    pub surface: WlSurface,
+    pub role: Role,
+    pub scene: Scene,
+    viewport: Option<WpViewport>,
+    fractional: Option<WpFractionalScaleV1>,
+    alpha: Option<WpAlphaModifierSurfaceV1>,
+    canvas: Option<Canvas>,
+    /// In logical pixels, once the compositor said it
+    size: Option<(u32, u32)>,
+    /// To answer along with the next frame
+    configured: Option<u32>,
+    /// What was drawn but not shown yet, and how large
+    drawn: Option<Size>,
+    pub dirty: bool,
+    /// The compositor will say when it wants the next frame
+    waiting: bool,
+}
+
+/// A transparent pixel over the desktop: tells the scale of the output and when the compositor draws.
+pub struct Prelock {
+    surface: WlSurface,
+    layer: ZwlrLayerSurfaceV1,
+    fractional: Option<WpFractionalScaleV1>,
+    pixel: Buffer,
+    configured: bool,
+    waiting: bool,
+}
+
+impl Prelock {
+    pub fn is_waiting(&self) -> bool {
+        !self.configured || self.waiting
+    }
+}
+
+impl Drop for Prelock {
+    fn drop(&mut self) {
+        if let Some(fractional) = &self.fractional {
+            fractional.destroy();
+        }
+        self.layer.destroy();
+        self.surface.destroy();
+    }
+}
+
+/// Which frame callback it is.
+pub enum FrameOf {
+    View(u32),
+    Prelock(u32),
+}
+
+impl App {
+    pub fn add_prelock(&mut self, id: u32, qh: &QueueHandle<Self>) {
+        let globals = &self.globals;
+        let (Some(compositor), Some(shell), Some(shm)) =
+            (&globals.compositor, &globals.layer_shell, &globals.shm)
+        else {
+            return;
+        };
+        let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) else {
+            return;
+        };
+        let Ok(pixel) = Buffer::new(shm, qh, (1, 1), 4, wl_shm::Format::Argb8888) else {
+            return;
+        };
+        let surface = compositor.create_surface(qh, ());
+        let fractional = globals
+            .fractional
+            .as_ref()
+            .map(|f| f.get_fractional_scale(&surface, qh, id));
+        let layer = shell.get_layer_surface(
+            &surface,
+            Some(&output.output),
+            Layer::Overlay,
+            "greetlock".into(),
+            qh,
+            id,
+        );
+        // All of the output, like a lock surface
+        layer.set_size(0, 0);
+        layer.set_anchor(Anchor::all());
+        layer.set_exclusive_zone(-1);
+        // The keyboard and the pointer stay where they are
+        let nowhere = compositor.create_region(qh, ());
+        surface.set_input_region(Some(&nowhere));
+        nowhere.destroy();
+        surface.commit();
+        output.prelock = Some(Prelock {
+            surface,
+            layer,
+            fractional,
+            pixel,
+            configured: false,
+            waiting: false,
+        });
+    }
+
+    pub fn request_prelock_frames(&mut self, qh: &QueueHandle<Self>) {
+        for output in &mut self.outputs {
+            if let Some(prelock) = output.prelock.as_mut().filter(|p| !p.is_waiting()) {
+                prelock.waiting = true;
+                prelock.surface.frame(qh, FrameOf::Prelock(output.id));
+                prelock.surface.attach(Some(&prelock.pixel.buffer), 0, 0);
+                prelock.surface.damage_buffer(0, 0, 1, 1);
+                prelock.surface.commit();
+            }
+        }
+    }
+
+    /// Without a role the surface isn't shown, but can be drawn on.
+    pub fn add_view(&mut self, id: u32, qh: &QueueHandle<Self>) {
+        let globals = &self.globals;
+        let Some(compositor) = &globals.compositor else {
+            return;
+        };
+        let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) else {
+            return;
+        };
+        if output.view.is_some() {
+            return;
+        }
+        let surface = compositor.create_surface(qh, ());
+        // Both or none: the scale is only of use with a buffer that isn't a multiple of the size
+        let (viewport, fractional) = match (&globals.viewporter, &globals.fractional) {
+            (Some(viewporter), Some(manager)) => (
+                Some(viewporter.get_viewport(&surface, qh, ())),
+                Some(manager.get_fractional_scale(&surface, qh, id)),
+            ),
+            _ => (None, None),
+        };
+        let compositor_fades = self.fade == Fade::Compositor;
+        let alpha = globals
+            .alpha
+            .as_ref()
+            .filter(|_| compositor_fades)
+            .map(|a| a.get_surface(&surface, qh, ()));
+        output.view = Some(View {
+            surface,
+            role: Role::None,
+            scene: Scene::new(&self.config, self.mode, &output.name),
+            viewport,
+            fractional,
+            alpha,
+            canvas: None,
+            size: None,
+            configured: None,
+            drawn: None,
+            dirty: true,
+            waiting: false,
+        });
+    }
+
+    pub fn show_on_lock(&mut self, id: u32, qh: &QueueHandle<Self>) {
+        self.add_view(id, qh);
+        let Some(lock) = &self.lock else { return };
+        if let Some(output) = self.outputs.iter_mut().find(|o| o.id == id)
+            && let Some(view) = &mut output.view
+            && matches!(view.role, Role::None)
+        {
+            let surface = lock.get_lock_surface(&view.surface, &output.output, qh, id);
+            view.role = Role::Lock(surface);
+        }
+    }
+
+    pub fn show_greeter(&mut self, id: u32, qh: &QueueHandle<Self>) {
+        // A window can't be on every output, one has to do
+        let layers = self.globals.layer_shell.is_some();
+        if !layers && self.outputs.iter().any(|o| o.view.is_some()) {
+            return;
+        }
+        self.add_view(id, qh);
+        let globals = &self.globals;
+        let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) else {
+            return;
+        };
+        let Some(view) = &mut output.view else { return };
+        if let Some(shell) = &globals.layer_shell {
+            let layer = shell.get_layer_surface(
+                &view.surface,
+                Some(&output.output),
+                Layer::Overlay,
+                "greetlock".into(),
+                qh,
+                id,
+            );
+            layer.set_size(0, 0);
+            layer.set_anchor(Anchor::all());
+            layer.set_exclusive_zone(-1);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+            view.role = Role::Layer(layer);
+        } else if let Some(shell) = &globals.xdg_shell {
+            let xdg_surface = shell.get_xdg_surface(&view.surface, qh, id);
+            let window = xdg_surface.get_toplevel(qh, id);
+            window.set_title("greetlock".into());
+            window.set_app_id("greetlock".into());
+            window.set_fullscreen(None);
+            view.role = Role::Window(xdg_surface, window);
+        }
+        view.surface.commit();
+    }
+
+    pub fn remove_view(&mut self, id: u32) {
+        let view = self
+            .outputs
+            .iter_mut()
+            .find(|o| o.id == id)
+            .and_then(|o| o.view.take());
+        let Some(view) = view else { return };
+        if let (Some(Canvas::Gl(window)), Painter::Gl(gl)) = (view.canvas, &self.painter) {
+            gl.close(window);
+        }
+        // The role goes before the surface
+        match view.role {
+            Role::None => {}
+            Role::Lock(surface) => surface.destroy(),
+            Role::Layer(layer) => layer.destroy(),
+            Role::Window(surface, window) => {
+                window.destroy();
+                surface.destroy();
+            }
+        }
+        if let Some(alpha) = view.alpha {
+            alpha.destroy();
+        }
+        if let Some(fractional) = view.fractional {
+            fractional.destroy();
+        }
+        if let Some(viewport) = view.viewport {
+            viewport.destroy();
+        }
+        view.surface.destroy();
+    }
+
+    pub fn redraw(&mut self) {
+        for view in self.outputs.iter_mut().filter_map(|o| o.view.as_mut()) {
+            view.dirty = true;
+        }
+    }
+
+    /// Draws the first frame before there is a place for it, which takes the longest: the images go to the GPU and
+    /// get blurred. The size is a guess that is almost always right.
+    pub fn draw_ahead(&mut self, id: u32, now: Instant) -> Result<(), Error> {
+        let Some(size) = self
+            .outputs
+            .iter()
+            .find(|o| o.id == id)
+            .and_then(|o| o.size(None))
+        else {
+            return Ok(());
+        };
+        self.draw(id, size, now)
+    }
+
+    /// Draws what changed, wherever the compositor is ready for it.
+    pub fn render(&mut self, now: Instant, qh: &QueueHandle<Self>) -> Result<(), Error> {
+        let ids: Vec<u32> = self.outputs.iter().map(|o| o.id).collect();
+        for id in ids {
+            let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) else {
+                continue;
+            };
+            let Some(view) = &output.view else { continue };
+            // A new size can't wait, the compositor does
+            if !view.dirty || (view.waiting && view.configured.is_none()) {
+                continue;
+            }
+            let Some(logical) = view.size else { continue };
+            let Some(size) = output.size(Some(logical)) else {
+                continue;
+            };
+            if view.drawn != Some(size) {
+                self.draw(id, size, now)?;
+            }
+            self.show(id, logical, size, qh)?;
+            self.shown.get_or_insert(now);
+        }
+        Ok(())
+    }
+
+    fn draw(&mut self, id: u32, size: Size, now: Instant) -> Result<(), Error> {
+        let opacity = self.opacity(now);
+        let fading = self.is_fading();
+        let lock = self.is_lock();
+        let shm = self.globals.shm.clone();
+        let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) else {
+            return Ok(());
+        };
+        let Some(view) = &mut output.view else {
+            return Ok(());
+        };
+        let mut tools = Tools {
+            fonts: &mut self.fonts,
+            images: &mut self.images,
+            desktop: output.desktop.as_ref(),
+            now,
+        };
+        let mut ops = view.scene.draw(&self.state, size, &mut tools);
+        if opacity < 1.0 && view.alpha.is_none() {
+            let screen = Rect::new(0.0, 0.0, size.width as f32, size.height as f32);
+            let rest = 1.0 - opacity;
+            if !lock {
+                ops.push(Op::fill(screen, Color::new(0, 0, 0, 255).fade(rest)));
+            } else if self.fade == Fade::Capture
+                && let Some(desktop) = &output.desktop
+            {
+                ops.push(Op::Image {
+                    bitmap: desktop.clone(),
+                    rect: screen,
+                    radius: 0.0,
+                    opacity: rest,
+                    clip: None,
+                });
+            }
+        }
+        if let Some(alpha) = &view.alpha {
+            alpha.set_multiplier((f64::from(opacity) * f64::from(u32::MAX)) as u32);
+        }
+
+        let pixels = (size.width, size.height);
+        match &mut self.painter {
+            Painter::Gl(gl) => {
+                if view.canvas.is_none() {
+                    let window = wayland_egl::WlEglSurface::new(
+                        view.surface.id(),
+                        size.width.cast_signed(),
+                        size.height.cast_signed(),
+                    )
+                    .map_err(|e| Error(format!("EGL window: {e}")))?;
+                    view.canvas = Some(Canvas::Gl(gl.open(window, pixels)?));
+                }
+                if let Some(Canvas::Gl(window)) = &view.canvas {
+                    gl.draw(window, pixels, &ops)?;
+                }
+            }
+            Painter::Cpu(painter) => {
+                let canvas = view.canvas.get_or_insert_with(|| Canvas::Shm(Vec::new()));
+                let (Canvas::Shm(buffers), Some(shm)) = (canvas, shm) else {
+                    return Err(Error("no shared memory".into()));
+                };
+                let fits = |b: &Buffer| (b.width, b.height) == pixels;
+                buffers.retain(|b| b.is_busy() || fits(b));
+                let free = buffers.iter().position(|b| !b.is_busy() && fits(b));
+                let mut buffer = if let Some(free) = free {
+                    buffers.remove(free)
+                } else {
+                    let stride = size.width * 4;
+                    Buffer::new(&shm, &self.qh, pixels, stride, wl_shm::Format::Argb8888)
+                        .map_err(|e| Error(format!("shared memory: {e}")))?
+                };
+                let mut target = cpu::Target {
+                    data: buffer.data(),
+                    width: size.width as usize,
+                    height: size.height as usize,
+                };
+                painter.draw(&mut target, &ops);
+                // The last one is the one to show
+                buffers.push(buffer);
+            }
+        }
+        view.dirty = view.scene.is_animating() || fading;
+        view.drawn = Some(size);
+        Ok(())
+    }
+
+    fn show(
+        &mut self,
+        id: u32,
+        logical: (u32, u32),
+        size: Size,
+        qh: &QueueHandle<Self>,
+    ) -> Result<(), Error> {
+        let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) else {
+            return Ok(());
+        };
+        let Some(view) = &mut output.view else {
+            return Ok(());
+        };
+        if let Some(serial) = view.configured.take() {
+            match &view.role {
+                Role::None => return Ok(()),
+                Role::Lock(surface) => surface.ack_configure(serial),
+                Role::Layer(layer) => layer.ack_configure(serial),
+                Role::Window(surface, _) => surface.ack_configure(serial),
+            }
+        }
+        if let Some(viewport) = &view.viewport {
+            viewport.set_destination(logical.0.cast_signed(), logical.1.cast_signed());
+        } else {
+            view.surface.set_buffer_scale(size.scale as i32);
+        }
+        if !view.waiting {
+            view.waiting = true;
+            view.surface.frame(qh, FrameOf::View(id));
+        }
+        view.drawn = None;
+        match (&view.canvas, &self.painter) {
+            (Some(Canvas::Gl(window)), Painter::Gl(gl)) => gl.present(window)?,
+            (Some(Canvas::Shm(buffers)), _) => {
+                if let Some(buffer) = buffers.last() {
+                    buffer.set_busy();
+                    view.surface.attach(Some(&buffer.buffer), 0, 0);
+                    view.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+                    view.surface.commit();
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Images, fonts and blurs for a lock screen that isn't shown yet.
+    pub fn warm_up(&mut self, now: Instant) -> Result<(), Error> {
+        for output in &mut self.outputs {
+            let Some(size) = output.size(None) else {
+                continue;
+            };
+            let mut scene = Scene::new(&self.config, self.mode, &output.name);
+            let mut tools = Tools {
+                fonts: &mut self.fonts,
+                images: &mut self.images,
+                desktop: None,
+                now,
+            };
+            let ops = scene.draw(&self.state, size, &mut tools);
+            if let Painter::Gl(gl) = &mut self.painter {
+                gl.prepare((size.width, size.height), &ops)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn configure(&mut self, id: u32, serial: u32, size: (u32, u32)) {
+        let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) else {
+            return;
+        };
+        let guess = output.logical_size();
+        if let Some(view) = &mut output.view {
+            view.configured = Some(serial);
+            view.dirty = true;
+            view.size = if size.0 > 0 && size.1 > 0 {
+                Some(size)
+            } else {
+                guess
+            };
+        }
+    }
+}
+
+impl Dispatch<ExtSessionLockSurfaceV1, u32> for App {
+    fn event(
+        app: &mut Self,
+        _: &ExtSessionLockSurfaceV1,
+        event: ext_session_lock_surface_v1::Event,
+        id: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_session_lock_surface_v1::Event::Configure {
+            serial,
+            width,
+            height,
+        } = event
+        {
+            app.configure(*id, serial, (width, height));
+        }
+    }
+}
+
+impl Dispatch<ZwlrLayerSurfaceV1, u32> for App {
+    fn event(
+        app: &mut Self,
+        proxy: &ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        id: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(output) = app.outputs.iter_mut().find(|o| o.id == *id) else {
+            return;
+        };
+        let prelock = output.prelock.as_mut().filter(|p| p.layer == *proxy);
+        match event {
+            zwlr_layer_surface_v1::Event::Configure {
+                serial,
+                width,
+                height,
+            } => {
+                if let Some(prelock) = prelock {
+                    prelock.layer.ack_configure(serial);
+                    prelock.configured = true;
+                    if width > 0 && height > 0 {
+                        output.known_size = Some((width, height));
+                    }
+                } else {
+                    app.configure(*id, serial, (width, height));
+                }
+            }
+            zwlr_layer_surface_v1::Event::Closed => {
+                if prelock.is_some() {
+                    output.prelock = None;
+                } else {
+                    app.remove_view(*id);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<XdgSurface, u32> for App {
+    fn event(
+        app: &mut Self,
+        _: &XdgSurface,
+        event: xdg_surface::Event,
+        id: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            let size = app.window_size;
+            app.configure(*id, serial, size);
+        }
+    }
+}
+
+impl Dispatch<XdgToplevel, u32> for App {
+    fn event(
+        app: &mut Self,
+        _: &XdgToplevel,
+        event: xdg_toplevel::Event,
+        _: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_toplevel::Event::Configure { width, height, .. } = event {
+            let size = |x: i32| u32::try_from(x).unwrap_or(0);
+            app.window_size = (size(width), size(height));
+        }
+    }
+}
+
+impl Dispatch<XdgWmBase, ()> for App {
+    fn event(
+        _: &mut Self,
+        shell: &XdgWmBase,
+        event: xdg_wm_base::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            shell.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<WpFractionalScaleV1, u32> for App {
+    fn event(
+        app: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        id: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event
+            && let Some(output) = app.outputs.iter_mut().find(|o| o.id == *id)
+        {
+            output.fractional = Some(scale as f32 / 120.0);
+            if let Some(view) = &mut output.view {
+                view.dirty = true;
+            }
+        }
+    }
+}
+
+impl Dispatch<WlCallback, FrameOf> for App {
+    fn event(
+        app: &mut Self,
+        _: &WlCallback,
+        _: wl_callback::Event,
+        of: &FrameOf,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        for output in &mut app.outputs {
+            match of {
+                FrameOf::View(id) if *id == output.id => {
+                    if let Some(view) = &mut output.view {
+                        view.waiting = false;
+                    }
+                }
+                FrameOf::Prelock(id) if *id == output.id => {
+                    if let Some(prelock) = &mut output.prelock {
+                        prelock.waiting = false;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+delegate_noop!(App: ignore WlSurface);
+delegate_noop!(App: wayland_client::protocol::wl_region::WlRegion);
+delegate_noop!(App: WpViewporter);
+delegate_noop!(App: WpViewport);
+delegate_noop!(App: WpFractionalScaleManagerV1);
+delegate_noop!(App: WpAlphaModifierV1);
+delegate_noop!(App: WpAlphaModifierSurfaceV1);
+delegate_noop!(App: ZwlrLayerShellV1);
