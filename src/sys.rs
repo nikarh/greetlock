@@ -26,7 +26,14 @@ pub fn close_memory() -> io::Result<()> {
 
 /// Opens it for as long as `f` runs, before there is anything secret in it. A compositor may look into `/proc/<pid>`
 /// for who is connecting, which is closed along with the memory.
+///
+/// With Yama other programs of the user can't use that moment. Without it they could, and keep the access they got, so
+/// then the compositor doesn't get to know.
 pub fn with_open_proc<T>(f: impl FnOnce() -> T) -> T {
+    let scope = std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope");
+    if !scope.is_ok_and(|scope| matches!(scope.trim(), "1" | "2" | "3")) {
+        return f();
+    }
     let _ = rustix::process::set_dumpable_behavior(DumpableBehavior::Dumpable);
     let result = f();
     if let Err(error) = rustix::process::set_dumpable_behavior(DumpableBehavior::NotDumpable) {
