@@ -46,6 +46,8 @@ libxkbcommon, and then from `dist/`:
 | `greeter/` | `/etc/greetd/` | the compositor of the login screen, see below |
 | `greetlock.rules` | `/usr/share/polkit-1/rules.d/50-greetlock.rules` | switching the user |
 
+Never install the polkit rule without the unit.
+
 ## Log in
 
 greetd starts a compositor, which starts `greetlock greeter`. In `/etc/greetd/config.toml`:

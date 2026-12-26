@@ -1,11 +1,22 @@
 // Goes to /usr/share/polkit-1/rules.d/50-greetlock.rules
 // Whoever sits in front of the machine may open another login screen from the lock screen. Nothing else.
 
+// The same permission lets start a unit that somebody makes up, as root, as long as there is no file for that name. So
+// this rule is worth nothing without the file.
+function has_unit() {
+    try {
+        polkit.spawn(["/usr/bin/test", "-f", "/usr/lib/systemd/system/greetlock-greeter@.service"]);
+        return true;
+    } catch (error) {
+        return false;
+    }
+}
+
 polkit.addRule(function (action, subject) {
     if (action.id == "org.freedesktop.systemd1.manage-units" &&
         action.lookup("verb") == "start" &&
         /^greetlock-greeter@[^\/]+\.service$/.test(action.lookup("unit")) &&
-        subject.local && subject.active) {
+        subject.local && subject.active && has_unit()) {
         return polkit.Result.YES;
     }
 });
