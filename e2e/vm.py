@@ -257,6 +257,11 @@ class VM:
         subprocess.run([*self.ssh_command(), "arch@127.0.0.1", f"sudo bash -c {shlex.quote(command)}"], check=True,
                        input=data)
 
+    def get(self, remote, local):
+        result = subprocess.run([*self.ssh_command(), "arch@127.0.0.1", f"sudo cat {shlex.quote(remote)}"], check=True,
+                                capture_output=True)
+        Path(local).write_bytes(result.stdout)
+
     def wait_for(self, command, seconds=20, every=0.2):
         """Until the command succeeds."""
         deadline = time.monotonic() + seconds
@@ -308,6 +313,14 @@ class VM:
             shift = c.isupper() or c in SHIFTED
             c = SHIFTED.get(c, c.lower())
             self.press(*(["shift"] if shift else []), KEYS.get(c, c))
+
+    def click(self, x, y):
+        """At a place given in parts of the screen."""
+        where = [{"type": "abs", "data": {"axis": axis, "value": int(part * 0x7FFF)}} for axis, part in [("x", x), ("y", y)]]
+        self.command("input-send-event", events=where)
+        for down in [True, False]:
+            time.sleep(0.05)
+            self.command("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": down}}])
 
     def screen(self, name="screen"):
         path = self.dir / f"{name}.ppm"

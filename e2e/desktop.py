@@ -7,7 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from vm import USERS, VM, Failed
+from vm import USERS, VM, Failed, Screen
 
 HERE = Path(__file__).parent
 ROOT = HERE.parent
@@ -108,9 +108,45 @@ def install_module(vm):
     vm.put(module, "/usr/lib/security/pam_question.so")
 
 
+FPRINT_POLICY = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <policy user="root"><allow own="net.reactivated.Fprint"/></policy>
+  <policy context="default"><allow send_destination="net.reactivated.Fprint"/></policy>
+</busconfig>
+"""
+
+
+class Reader:
+    """The fingerprint reader of fprintd.py."""
+
+    def __init__(self, vm):
+        self.vm = vm
+
+    def __enter__(self):
+        self.vm.put(HERE / "fprintd.py", "/opt/e2e/fprintd.py", "644")
+        self.vm.write("/usr/share/dbus-1/system.d/net.reactivated.Fprint.conf", FPRINT_POLICY)
+        self.vm.root("busctl call org.freedesktop.DBus / org.freedesktop.DBus ReloadConfig; "
+                     "systemctl reset-failed fake-fprintd 2> /dev/null; rm -f /tmp/fprintd.log; "
+                     "systemd-run -q --unit fake-fprintd python3 -I /opt/e2e/fprintd.py")
+        self.wait_for("ready")
+        return self
+
+    def __exit__(self, *_):
+        self.vm.root("systemctl stop fake-fprintd", check=False)
+
+    def say(self, command):
+        self.vm.root(f"echo {command} > /run/finger")
+
+    def wait_for(self, line, times=1):
+        self.vm.wait_for(f"test $(grep -c '^{line}' /tmp/fprintd.log) -ge {times}")
+
+
 class Desktop:
     def __init__(self, vm, compositor, user="alice"):
         self.vm, self.compositor, self.user = vm, compositor, user
+        # More variables for the compositor
+        self.environment = ""
 
     def configure(self, user=None):
         user = user or self.user
@@ -121,7 +157,7 @@ class Desktop:
         self.vm.root(f"chown -R {user}: /home/{user}")
 
     def command(self):
-        return f"{ENVIRONMENT} {COMPOSITORS[self.compositor][0]}"
+        return f"{ENVIRONMENT} {self.environment} {COMPOSITORS[self.compositor][0]}"
 
     def greeter(self, compositor="sway"):
         """The command of a login screen, which offers this desktop to everybody."""
@@ -198,6 +234,13 @@ user = "{self.user}"
                 self.vm.png(self.vm.dir / "failed.png")
                 raise Failed(f"{seen} pixels of the desktop of {name} are visible, see {self.vm.dir}/failed.png")
 
+    def output(self, name):
+        """What the compositor draws for one of several outputs."""
+        self.run(f"grim -t ppm -o {name} /tmp/{name}.ppm")
+        path = self.vm.dir / f"{name}.ppm"
+        self.vm.get(f"/tmp/{name}.ppm", path)
+        return Screen(path)
+
     def enter(self, text):
         self.vm.type(text)
         self.vm.press("ret")
@@ -233,4 +276,4 @@ user = "{self.user}"
             time.sleep(0.1)
 
 
-__all__ = ["BACKGROUND", "COLORS", "COMPOSITORS", "FAILED", "GREETERS", "MAGENTA", "ROOT", "USERS", "VM", "Desktop", "Failed", "install", "install_module"]
+__all__ = ["BACKGROUND", "COLORS", "COMPOSITORS", "FAILED", "GREETERS", "MAGENTA", "ROOT", "Reader", "USERS", "VM", "Desktop", "Failed", "install", "install_module"]

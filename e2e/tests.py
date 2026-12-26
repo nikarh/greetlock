@@ -2,7 +2,7 @@
 
 import time
 
-from desktop import BACKGROUND, COMPOSITORS, GREETERS, Failed, install_module
+from desktop import BACKGROUND, COLORS, COMPOSITORS, GREETERS, Failed, Reader, install_module
 
 ALL = []
 
@@ -290,6 +290,38 @@ def outputs_come_and_go(d):
     d.unlock()
 
 
+@test("robust", keeps_clean=False)
+def several_outputs(d):
+    d.environment = "WLR_BACKENDS=drm,libinput,headless WLR_HEADLESS_OUTPUTS=1"
+    try:
+        d.start()
+        size = d.output("HEADLESS-1")
+        expect(size.count(COLORS["alice"]) > size.width * size.height / 2, "the second output isn't used")
+
+        def is_covered(name):
+            screen = d.output(name)
+            seen = screen.count(COLORS["alice"], 40)
+            expect(not seen, f"{seen} pixels of the desktop are visible on {name}")
+            return screen.count(BACKGROUND) > screen.width * screen.height / 2
+
+        d.lock()
+        expect(is_covered("HEADLESS-1"), "there is no lock screen on the second output")
+        # One more while it is locked. Before greetlock draws there the compositor has to keep it blank
+        d.run("swaymsg create_output")
+        deadline = time.monotonic() + 5
+        while not is_covered("HEADLESS-2"):
+            expect(time.monotonic() < deadline, "there is no lock screen on the new output")
+        # The first ones go, and with the last one the keyboard still works
+        d.run("swaymsg output HEADLESS-1 unplug")
+        d.run("swaymsg output HEADLESS-2 disable")
+        d.assert_locked()
+        d.enter("wrong")
+        d.wait_for_failure()
+        d.unlock()
+    finally:
+        d.environment = ""
+
+
 @test("robust")
 def locks_without_an_output(d):
     d.run("swaymsg 'output Virtual-1 disable'")
@@ -382,6 +414,79 @@ def logind_can_lock(d):
     d.vm.root("pkill -x greetlock")
 
 
+def with_fingerprint(d):
+    d.vm.write("/etc/greetlock/config.toml",
+               d.vm.root("cat /etc/greetlock/config.toml").replace("fingerprint = false", "fingerprint = true"))
+
+
+@test("auth", keeps_clean=False)
+def a_finger_unlocks(d):
+    with_fingerprint(d)
+    with Reader(d.vm) as reader:
+        d.lock()
+        reader.wait_for("VerifyStart")
+        reader.say("signal 0 verify-retry-scan")
+        reader.say("signal 0 verify-no-match")
+        d.wait_for_failure()
+        reader.wait_for("VerifyStart", 2)
+        reader.say("signal 0 verify-match")
+        d.wait_for_desktop()
+        # The password works as well, and lets go of the reader for the next time
+        d.lock()
+        reader.wait_for("VerifyStart", 3)
+        d.unlock()
+        d.lock()
+        reader.wait_for("VerifyStart", 4)
+        # After four wrong ones only the password is left
+        for scan in range(4):
+            reader.wait_for("VerifyStart", 4 + scan)
+            reader.say("signal 0 verify-no-match")
+            d.wait_for_failure()
+        reader.say("signal 0 verify-match")
+        time.sleep(1)
+        d.assert_locked()
+        d.unlock()
+
+
+@test("auth", keeps_clean=False)
+def only_the_own_scan_unlocks(d):
+    with_fingerprint(d)
+    with Reader(d.vm) as reader:
+        # Somebody else's scan ends while the lock screen waits for the reader
+        reader.say("busy")
+        d.lock()
+        reader.wait_for("Claim .* refused")
+        reader.say("signal 0 verify-match")
+        reader.wait_for("VerifyStatus verify-match")
+        reader.say("free")
+        reader.wait_for("VerifyStart")
+        time.sleep(1)
+        d.assert_locked()
+        # Another reader
+        reader.say("signal 1 verify-match")
+        # Another program, which claims to be fprintd
+        path = "/net/reactivated/Fprint/Device/0"
+        d.run(f"busctl --system emit {path} net.reactivated.Fprint.Device VerifyStatus sb verify-match true", check=False)
+        d.vm.root(f"busctl --system emit {path} net.reactivated.Fprint.Device VerifyStatus sb verify-match true")
+        time.sleep(1)
+        d.assert_locked()
+        reader.say("signal 0 verify-match")
+        d.wait_for_desktop()
+
+
+@test("auth", keeps_clean=False)
+def the_waiting_one_follows_the_config(d):
+    d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
+    d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
+    time.sleep(1.5)
+    config = d.vm.root("cat /etc/greetlock/config.toml")
+    d.vm.write("/etc/greetlock/config.toml", config.replace("#1e1f29", "#204060"))
+    time.sleep(1.5)
+    d.lock()
+    d.wait_for_color((0x20, 0x40, 0x60))
+    d.unlock()
+
+
 # The login screen
 
 
@@ -405,6 +510,38 @@ def logs_in(d):
     finally:
         d.greeter = original
         d.compositor = compositor
+
+
+@test("greeter", keeps_clean=False, prepare=lambda d: None)
+def everything_with_the_pointer(d):
+    d.vm.root("rm -f /var/lib/greetlock/state.toml")
+    d.greeter()
+    d.vm.write("/opt/e2e/sessions/other.desktop", """[Desktop Entry]
+Name=Another desktop
+Exec=env E2E_OTHER=1 /opt/e2e/session.sh
+DesktopNames=other
+""")
+    d.start(login=False)
+    # The sessions are in the order of their names: from "Another desktop" to "Test desktop" and back. Then bob
+    for _ in range(2):
+        d.vm.click(0.04, 0.955)
+        time.sleep(0.3)
+    d.vm.click(0.5, 0.745)
+    time.sleep(0.3)
+    d.vm.png(d.vm.dir / "greeter-clicked.png")
+    d.enter("bob-pass")
+    d.wait_for_desktop("bob")
+    d.wait_for_agent("bob")
+    expect(d.run("echo $XDG_CURRENT_DESKTOP $E2E_OTHER", user="bob") == "other 1", "the wrong session")
+    # Next time that is where it starts
+    d.vm.root("loginctl kill-user -s KILL bob", check=False)
+    d.wait_for_color(BACKGROUND)
+    time.sleep(1)
+    d.enter("bob-pass")
+    d.wait_for_desktop("bob")
+    d.wait_for_agent("bob")
+    expect(d.run("echo $XDG_CURRENT_DESKTOP", user="bob") == "other", "the session isn't remembered")
+    d.vm.root("rm /opt/e2e/sessions/other.desktop")
 
 
 # Several users
