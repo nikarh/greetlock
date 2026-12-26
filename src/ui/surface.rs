@@ -120,6 +120,8 @@ impl Drop for Prelock {
 /// Which frame callback it is.
 pub enum FrameOf {
     View(u32),
+    /// The first one that isn't faded
+    Complete(u32),
     Prelock(u32),
 }
 
@@ -474,10 +476,11 @@ impl App {
         if !view.waiting {
             view.waiting = true;
             view.surface.frame(qh, FrameOf::View(id));
-            // Before this one there may have been others that are drawn only now
-            if !view.shows_desktop && view.complete == Complete::No {
-                view.complete = Complete::HandedOver;
-            }
+        }
+        // Not the callback above, which may still be about a frame before this one
+        if !view.shows_desktop && view.complete == Complete::No {
+            view.complete = Complete::HandedOver;
+            view.surface.frame(qh, FrameOf::Complete(id));
         }
         view.drawn = None;
         match (&view.canvas, &self.painter) {
@@ -675,9 +678,11 @@ impl Dispatch<WlCallback, FrameOf> for App {
                 FrameOf::View(id) if *id == output.id => {
                     if let Some(view) = &mut output.view {
                         view.waiting = false;
-                        if view.complete == Complete::HandedOver {
-                            view.complete = Complete::Drawn;
-                        }
+                    }
+                }
+                FrameOf::Complete(id) if *id == output.id => {
+                    if let Some(view) = &mut output.view {
+                        view.complete = Complete::Drawn;
                     }
                 }
                 FrameOf::Prelock(id) if *id == output.id => {

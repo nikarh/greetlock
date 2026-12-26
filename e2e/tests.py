@@ -349,6 +349,27 @@ def a_monitor_that_goes_off(d):
     d.unlock()
 
 
+@test("robust")
+def returns_once_it_is_shown(d):
+    """Also when the compositor is slow: its answer to the last frame of the fade is the one that counts, whenever that
+    frame was handed over. Without it there is only a timeout, 1.5 s after the fade."""
+    d.run("swaymsg 'output Virtual-1 mode --custom 1280x800@8Hz'")
+    time.sleep(1)
+    d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
+    d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
+    time.sleep(1.5)
+    for _ in range(3):
+        took = int(d.run("start=$(date +%s%3N); greetlock; echo $(($(date +%s%3N) - start))"))
+        expect(took < 1300, f"it took {took} ms")
+        d.assert_locked()
+        d.unlock()
+        d.vm.wait_for("test $(pgrep -u alice -x greetlock | wc -l) = 4", 10)
+        time.sleep(1)
+    d.vm.root("pkill -x greetlock")
+    d.run("swaymsg reload")
+    d.vm.wait_for("! pgrep -x greetlock", 5)
+
+
 @test("robust", keeps_clean=False)
 def says_when_it_did_not_work(d):
     """Who runs it before a suspend has to know."""
