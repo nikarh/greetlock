@@ -3,20 +3,27 @@
 ## Processes
 
 ```text
-greetlock ── supervisor ── lock screen ── PAM
+greetlock ── supervisor ─┬─ lock screen ── PAM
+                         └─ watcher (only of `greetlock standby`)
 ```
 
 - **greetlock** returns once the screen is locked.
 - **The supervisor** does nothing but start lock screens. When one dies while the screen is locked, the compositor keeps
   it locked but nothing is left to unlock it with, so the next one takes the lock over: at once, then without the GPU,
-  then without the config. It never gives up on a screen that was locked.
+  then without the config, unless they last a minute. It never gives up on a screen that was locked, and only believes
+  that it was unlocked when the lock screen says so: an exit code can also come from some library.
+- **The watcher** waits for the `Lock` signal of logind and then asks for the lock over the socket like everybody else.
+  It is there all the time, so no request is lost while one lock screen ends and the next one starts.
 - **The lock screen** is the Wayland client. One thread around one loop, other threads only for what may block.
 - **PAM** has its own process: modules run arbitrary code, may block and may crash. It is forked before the lock screen
   has threads, and gets answers over a socket pair, one packet each. If it dies, so does the lock screen, and the
   supervisor starts both again.
 
+The login screen is started again in the same way. When it doesn't come up at all, it ends its compositor, and greetd
+starts over.
+
 `greetlock standby` is a supervisor whose lock screen has everything ready (fonts, images on the GPU, blurs) and waits for
-a connection to `$XDG_RUNTIME_DIR/greetlock-<display>.sock`, or for the `Lock` signal of logind. `greetlock` connects, gets
+a connection to `$XDG_RUNTIME_DIR/greetlock-<display>.sock`. `greetlock` connects, gets
 an `A` when the request arrived and an `L` when the screen is locked. Without one of them in time it locks by itself. The
 supervisor owns the socket, so that requests wait while a lock screen is replaced.
 
@@ -29,6 +36,10 @@ supervisor owns the socket, so that requests wait while a lock screen is replace
 4. Passwords are checked only after `locked`. Then the compositor guarantees that nothing of the desktop is visible.
 
 Outputs that appear later get a lock surface. Until then the compositor shows them blank.
+
+The fade is drawn over a picture of the desktop, so frames of it have the desktop in them. An output that is turned off
+in the middle doesn't ask for more frames, but shows the last one first when it is turned on again. So once the time of
+the fade is over, every output gets a frame without the desktop whether it asked or not.
 
 ## What unlocks
 
@@ -57,10 +68,12 @@ switching never asks for it here:
 - Otherwise `greetlock-greeter@<session>:<user>.service` starts, a second greetd on the next free virtual terminal with
   the config of the first. greetd itself only serves one terminal, with one session at a time. polkit allows starting
   this unit, and nothing else, to whoever is active at the machine. `greetlock greetd-config` makes its config, as root,
-  and takes nothing but a session id and the name of an existing user.
+  and takes nothing but the id of the session on the screen and the name of an existing user, and only if no other login
+  screen waits. polkit can't tell starting a unit from making one up with the same name, which systemd only refuses if
+  there is a file for it. So the rule checks for the file.
 
 On the login screen, a user who has a session gets that instead of a second one. If it isn't locked, only after the
-password was checked by greetd.
+password was checked by greetd. Escape goes back without a password, so only to a session that is locked.
 
 ## Drawing
 
@@ -71,3 +84,12 @@ needs nothing but memory: for broken graphics drivers, and later for a boot spla
 
 Programs that run as the user are not kept out by a lock screen: they can read the desktop, replace what the lock key
 starts, or draw a fake. It protects against whoever sits in front of the machine.
+
+logind lets a background session bring itself to the front. So a program that another user left running can put a fake
+lock screen of theirs in front of yours: look at the name before typing.
+
+PAM's `account` rules (expired accounts, times of day) aren't asked when unlocking: who is locked out of a session they
+have open loses their work. They count for the login screen.
+
+Closed memory relies on Yama (`kernel.yama.ptrace_scope` of at least 1, the default of most distributions) for the moment
+in which the compositor may look who connects. Without it the compositor can't look.
