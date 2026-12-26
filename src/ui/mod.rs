@@ -1093,6 +1093,7 @@ impl App {
             Key::Escape if self.secret.is_empty() && !self.people.asked => return self.back(),
             Key::Up => return self.move_user(false),
             Key::Down => return self.move_user(true),
+            Key::Tab => return,
             Key::Left => return self.move_session(false),
             Key::Right => return self.move_session(true),
             // Nobody asks for a password

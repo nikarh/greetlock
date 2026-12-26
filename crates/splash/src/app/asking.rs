@@ -5,6 +5,7 @@ use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
 
 use greetlock_scene::scene::Status;
+use zeroize::Zeroize;
 
 use super::App;
 use crate::prompts::{self, From, Prompt};
@@ -20,6 +21,12 @@ pub struct Answered {
 impl App {
     pub(super) fn typed(&mut self) {
         let silent = self.prompt.as_ref().is_some_and(|p| p.silent);
+        let shown = self.reveal || self.prompt.as_ref().is_some_and(|p| p.echo);
+        let text = || String::from_utf8_lossy(self.secret.bytes()).into_owned();
+        if let Some(mut before) = self.state.field.shown.take() {
+            before.zeroize();
+        }
+        self.state.field.shown = (shown && !silent && !self.secret.is_empty()).then(text);
         self.state.field.typed = if silent { 0 } else { self.secret.count() };
     }
 
@@ -43,6 +50,8 @@ impl App {
             }
         };
         self.secret.clear();
+        self.reveal = false;
+        self.typed();
         match sent {
             Ok(()) => {
                 // Without knowing who asked there is nothing to wait for
@@ -112,6 +121,7 @@ impl App {
             Status::Ready
         };
         self.failed_until = None;
+        self.reveal = false;
         self.prompt = prompt;
         self.typed();
         self.redraw();

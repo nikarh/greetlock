@@ -7,6 +7,7 @@ mod boot;
 mod client;
 mod control;
 mod devices;
+mod journal;
 mod keyboards;
 mod prompts;
 mod protocol;
@@ -22,9 +23,10 @@ use std::process::ExitCode;
 const HELP: &str = "\
 The boot splash of greetlock, started by systemd in the initramfs
 
-Usage: greetlock-splash
+Usage: greetlock-splash [--console]
 
 Options:
+  --console      Make the text console draw again, after the splash
   -h, --help
   -V, --version
 ";
@@ -46,6 +48,9 @@ fn main() -> ExitCode {
     let mut arguments = pico_args::Arguments::from_env();
     let help = arguments.contains(["-h", "--help"]);
     let version = arguments.contains(["-V", "--version"]);
+    if arguments.contains("--console") {
+        return console();
+    }
     if help || version || !arguments.finish().is_empty() {
         let text = if version {
             concat!("greetlock-splash ", env!("CARGO_PKG_VERSION"), "\n")
@@ -66,6 +71,20 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             tracing::error!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs after every end of the splash, also a bad one. With a login screen there is nothing to do.
+fn console() -> ExitCode {
+    let drawn = devices::Devices::new()
+        .and_then(|devices| devices.open("tty0"))
+        .and_then(greetlock_os::console::draw_again);
+    match drawn {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::warn!("the console may stay dark: {error}");
             ExitCode::FAILURE
         }
     }

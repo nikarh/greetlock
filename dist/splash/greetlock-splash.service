@@ -12,7 +12,8 @@ SurviveFinalKillSignal=yes
 [Service]
 Type=notify
 ExecStart=/usr/bin/greetlock-splash
-# No Restart=: if it dies, systemd's prompt on the console is there already
+# No Restart=: if it dies, systemd's prompt on the console is there already, and only has to be drawn
+ExecStopPost=-/usr/bin/greetlock-splash --console
 
 [Install]
 WantedBy=sysinit.target

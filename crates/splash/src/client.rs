@@ -38,8 +38,6 @@ const LONGEST: usize = 4096;
 #[derive(Debug, PartialEq, Eq)]
 enum Action {
     Tell(char, Option<String>),
-    /// Without a splash there is nothing to wait for
-    Wait,
     Ask {
         command: char,
         prompt: String,
@@ -75,7 +73,6 @@ fn parse(arguments: &[String]) -> Option<Action> {
     };
     Some(match name.strip_prefix("--").unwrap_or(name) {
         "ping" => Action::Tell('P', None),
-        "wait" => Action::Wait,
         "quit" if has("--retain-splash") => Action::Tell('Q', Some("\u{1}".into())),
         "quit" => Action::Tell('Q', None),
         "deactivate" => Action::Tell('D', None),
@@ -108,16 +105,31 @@ pub fn run(arguments: &[String]) -> ExitCode {
         let _ = io::stdout().write_all(HELP.as_bytes());
         return ExitCode::SUCCESS;
     }
-    let Some(action) = parse(arguments) else {
+    // `plymouth --wait quit` does both, one after the other
+    let commands: Vec<_> = arguments
+        .iter()
+        .filter(|a| *a != "--wait")
+        .cloned()
+        .collect();
+    let waits = commands.len() < arguments.len();
+    let action = match commands.is_empty() && waits {
+        true => Some(Action::Nothing),
+        false => parse(&commands),
+    };
+    let Some(action) = action else {
         let _ = io::stderr().write_all(HELP.as_bytes());
         return ExitCode::from(2);
     };
     let stream = SocketAddr::from_abstract_name(protocol::SOCKET)
         .and_then(|address| UnixStream::connect_addr(&address));
     let done = match (action, stream) {
-        (Action::Wait, Err(_)) => Ok(true),
+        // Without a splash there is nothing to wait for
+        (_, Err(_)) if waits => Ok(true),
         (_, Err(error)) => Err(error),
-        (action, Ok(mut stream)) => carry_out(&mut stream, action),
+        (action, Ok(mut stream)) => carry_out(&mut stream, action).and_then(|done| {
+            while waits && stream.read(&mut [0; 16])? > 0 {}
+            Ok(done)
+        }),
     };
     match done {
         Ok(true) => ExitCode::SUCCESS,
@@ -129,10 +141,6 @@ pub fn run(arguments: &[String]) -> ExitCode {
 fn carry_out(stream: &mut UnixStream, action: Action) -> io::Result<bool> {
     match action {
         Action::Nothing => Ok(true),
-        Action::Wait => {
-            while stream.read(&mut [0; 16])? > 0 {}
-            Ok(true)
-        }
         Action::Tell(command, argument) => Ok(send(stream, command, argument.as_deref())? == DONE),
         Action::Ask {
             command,
@@ -217,7 +225,6 @@ mod tests {
         assert_eq!(action("--ping"), tell('P', ""));
         assert_eq!(action("quit --retain-splash"), tell('Q', "\u{1}"));
         assert_eq!(action("--quit"), tell('Q', ""));
-        assert_eq!(action("--wait"), Some(Action::Wait));
         assert_eq!(action("--newroot=/sysroot"), tell('R', "/sysroot"));
         let root = "update-root-fs --new-root-dir=/sysroot";
         assert_eq!(action(root), tell('R', "/sysroot"));

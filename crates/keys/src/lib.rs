@@ -15,6 +15,7 @@ pub enum Key {
     Escape,
     Delete,
     Clear,
+    Tab,
     Up,
     Down,
     Left,
@@ -25,7 +26,7 @@ impl Key {
     /// Whether holding it down does it again.
     #[must_use]
     pub fn repeats(self) -> bool {
-        !matches!(self, Self::Enter | Self::Escape | Self::Clear)
+        !matches!(self, Self::Enter | Self::Escape | Self::Clear | Self::Tab)
     }
 }
 
@@ -165,6 +166,7 @@ impl Keys {
         let key = match symbol.raw() {
             keysyms::KEY_Return | keysyms::KEY_KP_Enter | keysyms::KEY_ISO_Enter => Key::Enter,
             keysyms::KEY_Escape => Key::Escape,
+            keysyms::KEY_Tab => Key::Tab,
             keysyms::KEY_BackSpace | keysyms::KEY_Delete | keysyms::KEY_u | keysyms::KEY_a
                 if control =>
             {

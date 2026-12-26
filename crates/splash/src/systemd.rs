@@ -32,6 +32,8 @@ const RETRY: Duration = Duration::from_millis(50);
 /// Names that others have as well, in the order in which they count. The first one is the login screen.
 const GOALS: [&str; 2] = [LOGIN, "default.target"];
 const LOGIN: &str = "display-manager.service";
+/// dist/splash/greetd.service.d belongs to it
+const GREETD: &str = "greetd.service";
 
 /// What an answer is about.
 enum About {
@@ -50,6 +52,8 @@ pub enum Happened {
     Ended { unit: String, needed: bool },
     /// Which jobs there are has changed
     Listed,
+    /// No login screen will come, and nobody else takes over
+    Hopeless,
     /// systemd changed over to the real system
     StartedOver,
 }
@@ -180,10 +184,18 @@ impl Systemd {
                             continue;
                         };
                         let needed = self.boot.job_ended(id, &unit, &result);
-                        if !["done", "canceled", "skipped"].contains(&result.as_str()) {
+                        if !["done", "canceled", "skipped", "collected"].contains(&result.as_str())
+                        {
                             tracing::info!("{unit}: {result}, needed: {needed}");
                         }
+                        let last = self.goals.iter().flatten().next();
+                        let hopeless = last == Some(&unit)
+                            && ["failed", "timeout", "dependency", "assert"]
+                                .contains(&result.as_str());
                         happened.push(Happened::Ended { unit, needed });
+                        if hopeless {
+                            happened.push(Happened::Hopeless);
+                        }
                     }
                     Some("PropertiesChanged") => self.changed(&signal),
                     _ => {}
@@ -324,10 +336,24 @@ impl Systemd {
         self.boot.words(limit, now)
     }
 
-    /// The login screen is on its way.
-    pub fn login_comes(&self) -> bool {
-        let [login, _] = &self.goals;
-        login.as_ref().is_some_and(|unit| self.boot.has_job(unit))
+    /// greetd is on its way, and says when it starts.
+    pub fn greetd_comes(&self) -> bool {
+        self.boot.has_job(GREETD)
+    }
+
+    /// A shell for root is on its way.
+    pub fn shell_comes(&self) -> bool {
+        let shells = ["emergency.service", "rescue.service"];
+        shells.iter().any(|unit| self.boot.has_job(unit))
+    }
+
+    /// For when nothing else would start one.
+    pub fn start_console(&mut self) {
+        let Some(peer) = &mut self.peer else { return };
+        let console = ("getty@tty1.service", "replace");
+        if let Err(error) = peer.call(SERVICE, PATH, MANAGER, "StartUnit", console) {
+            tracing::warn!("no console: {error}");
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 //! The splash: one loop around the displays, the keyboards, who asks for a password, and who tells it something.
 
 mod asking;
+mod log;
 mod news;
 mod requests;
 
@@ -23,6 +24,7 @@ use rustix::event::{PollFd, PollFlags, Timespec};
 
 use crate::control::Control;
 use crate::devices::Devices;
+use crate::journal::Journal;
 use crate::keyboards::{Keyboards, Pressed};
 use crate::prompts::{self, Prompt, Prompts};
 use crate::protocol;
@@ -67,6 +69,10 @@ pub struct App {
     prompt: Option<Prompt>,
     answered: Vec<Answered>,
     secret: Secret,
+    /// Somebody wants to see what they type
+    reveal: bool,
+    /// The journal is on the screen
+    log: Option<Journal>,
     state: State,
     /// When a failure has been shown long enough
     failed_until: Option<Instant>,
@@ -119,6 +125,8 @@ impl App {
             prompt: None,
             answered: Vec::new(),
             secret: Secret::new(),
+            reveal: false,
+            log: None,
             state: State {
                 variables: Variables::default(),
                 commands: vec![String::new(); config.label.len()],
@@ -169,6 +177,9 @@ impl App {
             PollFd::new(&self.control, events),
         ];
         fds.extend(self.systemd.poll_fds());
+        let first_journal = fds.len();
+        let journals = self.journals().filter_map(Journal::fd);
+        fds.extend(journals.map(|fd| PollFd::from_borrowed_fd(fd, events)));
         let first_card = fds.len();
         fds.extend(
             self.cards
@@ -213,15 +224,13 @@ impl App {
         for index in (first_process..ready.len()).rev().filter(|i| is_ready(*i)) {
             self.checked(index - first_process);
         }
+        if (first_journal..first_card).any(is_ready) {
+            self.read_journals();
+        }
         if is_ready(1) {
             self.next_prompt();
         }
-        if is_ready(2) {
-            for asked in self.control.read() {
-                self.asked(asked);
-            }
-            self.next_prompt();
-        }
+        // Before the requests, which depend on it
         if is_ready(3)
             || is_ready(4)
             || self
@@ -230,6 +239,12 @@ impl App {
                 .is_some_and(|at| at <= Instant::now())
         {
             self.read_systemd();
+        }
+        if is_ready(2) {
+            for asked in self.control.read() {
+                self.asked(asked);
+            }
+            self.next_prompt();
         }
         if is_ready(0) {
             while let Some(event) = self.uevents.next() {
@@ -313,10 +328,13 @@ impl App {
                     desktop: None,
                     now,
                 };
-                let ops = screen
-                    .content
-                    .scene
-                    .draw(&self.state, screen.size, &mut tools);
+                let ops = match &self.log {
+                    Some(log) => log::draw(log, &self.state, screen.size, tools.fonts),
+                    None => screen
+                        .content
+                        .scene
+                        .draw(&self.state, screen.size, &mut tools),
+                };
                 let (width, height) = (screen.size.width as usize, screen.size.height as usize);
                 self.picture.resize(width * height * 4, 0);
                 let mut target = Target {
@@ -410,6 +428,22 @@ impl App {
             return;
         }
         match key {
+            Key::Enter if self.news.hopeless && self.prompt.is_none() => {
+                self.systemd.start_console();
+                return self.over();
+            }
+            Key::Escape if self.secret.is_empty() => {
+                self.log = match self.log.take() {
+                    Some(_) => None,
+                    None => Journal::follow(),
+                };
+                return self.redraw();
+            }
+            Key::Tab => {
+                self.reveal = !self.reveal;
+                self.typed();
+                return self.redraw();
+            }
             Key::Enter => return self.answer(),
             Key::Character(c) => {
                 if !self.secret.push(c) {

@@ -41,6 +41,8 @@ pub struct Field {
     pub hidden: bool,
     /// How many characters were typed
     pub typed: usize,
+    /// What was typed, for somebody who wants to see it
+    pub shown: Option<String>,
     /// How often a key changed what was typed
     pub strokes: usize,
     pub status: Status,
@@ -671,14 +673,21 @@ impl InputView {
         let room = (inside.width - radius.max(inside.height * 0.4)).max(1.0);
         let hidden =
             input.hide_length || (field.status == Status::Checking && !input.check_text.is_empty());
-        let typed = if hidden { 0 } else { field.typed };
+        let shown = field.shown.as_deref().filter(|shown| !shown.is_empty());
+        let typed = match shown {
+            None if !hidden => field.typed,
+            _ => 0,
+        };
         let (dots, typing) = self.dots.to(typed as f32, animations.dots, tools.now);
         draw_dots(input, inside, room, dots, ops);
 
         let quiet = input.hide_length && field.typed > 0 && field.status != Status::Checking;
         let template = if quiet { "" } else { field_text(input, state) };
         template::expand(text, template, &state.variables, &state.time);
-        let opacity = if *text == input.check_text {
+        if let Some(shown) = shown {
+            shown.clone_into(text);
+        }
+        let opacity = if shown.is_some() || *text == input.check_text {
             1.0
         } else {
             1.0 - dots.min(1.0)

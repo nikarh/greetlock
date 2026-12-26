@@ -155,6 +155,8 @@ fn fonts(config: &Config) -> BTreeSet<(String, u16)> {
                 weight,
             )
         })
+        // For the log
+        .chain([("monospace".into(), 400)])
         .collect()
 }
 
@@ -292,6 +294,7 @@ mod tests {
             pictures(&config),
             BTreeSet::from(["/a.png".into(), "/c.png".into()])
         );
-        assert_eq!(fonts(&config), BTreeSet::from([("Mono".into(), 700)]));
+        let log = ("monospace".into(), 400);
+        assert_eq!(fonts(&config), BTreeSet::from([("Mono".into(), 700), log]));
     }
 }

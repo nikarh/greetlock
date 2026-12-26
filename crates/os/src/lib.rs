@@ -2,6 +2,7 @@
 #![allow(unsafe_code)]
 
 pub mod accounts;
+pub mod console;
 pub mod input;
 pub mod process;
 pub mod screen;

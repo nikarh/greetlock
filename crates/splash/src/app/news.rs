@@ -1,15 +1,19 @@
 //! What the boot is doing, how long it still takes, and the way to the login screen.
 
 use std::collections::HashSet;
+use std::fmt::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::{App, Phase};
+use crate::journal::Journal;
 use crate::systemd::{Happened, now};
 use crate::times;
 
 /// So that nothing flashes by.
 const SHOWN_AT_LEAST: Duration = Duration::from_millis(700);
+/// The others are in the log.
+const MOST_FAILURES: usize = 3;
 /// How often the bar moves.
 const BAR: Duration = Duration::from_millis(50);
 /// The login screen should be there by then, or else the console is more use than an old picture.
@@ -20,6 +24,12 @@ pub struct News {
     /// Since when the step on the screen is there
     step_since: Option<Instant>,
     next: Option<Instant>,
+    /// The boot is, and only greetd may still come
+    done: bool,
+    /// No login screen will come
+    pub hopeless: bool,
+    /// The last words of what failed, by the name of the unit
+    words: Vec<(String, Journal)>,
     /// When it is over even if no login screen says that it is there
     pub over: Option<Instant>,
 }
@@ -29,9 +39,7 @@ impl App {
         for happened in self.systemd.read() {
             match happened {
                 Happened::Ended { unit, needed } => {
-                    if needed {
-                        self.times.done(&unit, now());
-                    }
+                    self.times.done(&unit, needed, now());
                 }
                 Happened::StartedOver => self.real_system = true,
                 Happened::Listed if std::mem::take(&mut self.real_system) => {
@@ -39,10 +47,49 @@ impl App {
                     self.times.real_system(&jobs);
                 }
                 Happened::Listed => {}
+                Happened::Hopeless => self.news.hopeless = true,
             }
         }
+        if self.news.hopeless && self.news.words.is_empty() {
+            let failures = self
+                .systemd
+                .boot
+                .failures()
+                .iter()
+                .rev()
+                .take(MOST_FAILURES);
+            let words = failures.filter_map(|f| Some((f.unit.clone(), Journal::of_unit(&f.unit)?)));
+            self.news.words = words.collect();
+        }
+        self.show_failures();
+        // Somebody took it away again
+        let waits = self.news.done && self.phase == Phase::Shown && !self.news.hopeless;
+        if waits && !self.systemd.greetd_comes() {
+            self.over();
+        }
+        self.news.next = Some(Instant::now());
+    }
+
+    pub(super) fn journals(&self) -> impl Iterator<Item = &Journal> {
+        let words = self.news.words.iter().map(|(_, journal)| journal);
+        words.chain(&self.log)
+    }
+
+    pub(super) fn read_journals(&mut self) {
+        for (_, journal) in &mut self.news.words {
+            journal.read();
+        }
+        if self.log.as_mut().is_some_and(Journal::read) {
+            self.redraw();
+        }
+        self.show_failures();
+    }
+
+    /// How many there are, or all about them if that is why nothing else happens.
+    fn show_failures(&mut self) {
         let failed = self.systemd.boot.failures().len();
         let failures = match failed {
+            _ if self.news.hopeless => self.about_failures(),
             0 => String::new(),
             1 => "1 service failed".into(),
             _ => format!("{failed} services failed"),
@@ -51,7 +98,35 @@ impl App {
             self.state.variables.failures = failures;
             self.redraw();
         }
-        self.news.next = Some(Instant::now());
+    }
+
+    fn about_failures(&self) -> String {
+        let mut text = "The login screen can't start\n".to_owned();
+        for failure in self
+            .systemd
+            .boot
+            .failures()
+            .iter()
+            .rev()
+            .take(MOST_FAILURES)
+        {
+            let what = if failure.late {
+                "took too long"
+            } else {
+                "failed"
+            };
+            let _ = write!(text, "\n{}: {what}\n", failure.description);
+            let words = self
+                .news
+                .words
+                .iter()
+                .find(|(unit, _)| *unit == failure.unit);
+            for line in words.iter().flat_map(|(_, journal)| journal.last(3)) {
+                text.extend(line.chars().take(110));
+                text.push('\n');
+            }
+        }
+        text + "\nEscape: the log. Enter: the console"
     }
 
     pub(super) fn next_news(&self) -> Option<Instant> {
@@ -83,7 +158,7 @@ impl App {
         let mut next: Option<Duration> = None;
         let mut wake = |after: Duration| next = Some(next.map_or(after, |n| n.min(after)));
 
-        let step = if self.asks() {
+        let step = if self.asks() || self.news.hopeless {
             String::new()
         } else {
             match self.systemd.step() {
@@ -116,7 +191,7 @@ impl App {
         let progress = self
             .times
             .progress(clock)
-            .filter(|_| self.state.field.hidden);
+            .filter(|_| self.state.field.hidden && !self.news.hopeless);
         let (part, left) = match progress {
             Some((part, left)) => {
                 wake(BAR);
@@ -133,9 +208,19 @@ impl App {
         self.news.next = next.map(|after| at + after);
     }
 
-    /// The boot is done. If a login screen comes, the picture stays until it says that it is there.
-    pub(super) fn boot_done(&mut self) {
-        if self.config.splash.handover && self.systemd.login_comes() {
+    /// Somebody says that the splash isn't needed any more.
+    pub(super) fn quit(&mut self) {
+        // It can still wait for something, and the splash says for what
+        self.news.done = true;
+        let stays = self.systemd.greetd_comes() || self.news.hopeless;
+        if !stays || self.systemd.shell_comes() {
+            self.over();
+        }
+    }
+
+    /// Lets a login screen draw. The picture stays until it says that it is there.
+    pub(super) fn hand_over(&mut self) {
+        if self.config.splash.handover {
             tracing::info!("the login screen can come");
             self.deactivate();
             self.control.for_all = true;
@@ -148,9 +233,8 @@ impl App {
     /// Somebody else is on the screen now, or the console can be.
     pub(super) fn over(&mut self) {
         self.phase = Phase::Over;
-        if self.in_real_system
-            && let Err(error) = self.times.save(Path::new(times::FILE), now())
-        {
+        let finished = self.in_real_system && !self.news.hopeless && !self.systemd.shell_comes();
+        if finished && let Err(error) = self.times.save(Path::new(times::FILE), now()) {
             tracing::warn!("this boot can't be remembered: {error}");
         }
     }

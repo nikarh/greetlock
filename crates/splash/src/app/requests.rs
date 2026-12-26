@@ -17,6 +17,7 @@ impl App {
             request,
         } = asked;
         tracing::debug!("client {client}, process {pid:?}: {request:?}");
+        let before = self.phase;
         let reply = match request {
             // Others may only say that the login screen is there
             Request::Quit { .. } if self.news.over.is_some() => {
@@ -56,7 +57,7 @@ impl App {
                 }
             },
             Request::Deactivate => {
-                self.deactivate();
+                self.hand_over();
                 DONE
             }
             Request::Reactivate | Request::Show => {
@@ -69,7 +70,7 @@ impl App {
                 DONE
             }
             Request::Quit { retain: false } => {
-                self.boot_done();
+                self.quit();
                 DONE
             }
             Request::Ping
@@ -86,7 +87,7 @@ impl App {
         };
         self.control.reply(client, reply);
         // `plymouth --wait` waits for the end of the connection, and the login screen for that
-        if self.phase != Phase::Shown && self.control.for_all {
+        if self.phase == Phase::Inactive && before == Phase::Shown {
             self.control.close_all();
         }
     }
@@ -119,6 +120,8 @@ impl App {
     fn activate(&mut self) {
         if self.phase == Phase::Inactive {
             self.phase = Phase::Shown;
+            self.control.for_all = false;
+            self.news.over = None;
             self.cards.activate();
             self.find_displays(None);
             self.keyboards.find();

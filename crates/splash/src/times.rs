@@ -31,7 +31,10 @@ pub struct Times {
     /// What the boots before this one say, in the order of time
     expected: Vec<(String, u64)>,
     whole: u64,
+    /// What the login screen waited for
     done: BTreeMap<String, u64>,
+    /// That, and all the rest
+    ended: HashSet<String>,
     in_real_system: bool,
     waited: Duration,
     waits_since: Option<Duration>,
@@ -110,9 +113,14 @@ impl Times {
         }
     }
 
-    /// Something that the login screen waited for is done.
-    pub fn done(&mut self, unit: &str, now: Duration) {
-        self.done.insert(self.key(unit), self.clock(now));
+    /// Something is done. Only what the login screen waited for goes into the record. Whether it did may not be known yet
+    /// for what ends right after the list of jobs came, but the bar must not wait for that either.
+    pub fn done(&mut self, unit: &str, needed: bool, now: Duration) {
+        let key = self.key(unit);
+        if needed {
+            self.done.insert(key.clone(), self.clock(now));
+        }
+        self.ended.insert(key);
     }
 
     /// The real system has begun, with these jobs. What isn't among them doesn't happen this time.
@@ -131,7 +139,7 @@ impl Times {
         let open = self
             .expected
             .iter()
-            .position(|(u, _)| !self.done.contains_key(u));
+            .position(|(u, _)| !self.ended.contains(u));
         let time = |index: usize| self.expected.get(index).map(|(_, at)| *at);
         let next = open.and_then(time).unwrap_or(self.whole);
         let last = match open {
@@ -185,13 +193,13 @@ mod tests {
 
     /// The disk after 1 s, the root after 2 s, a service after 4 s, the login screen after 5 s.
     fn boot(times: &mut Times, slower: u64) {
-        times.done("disk", at(1000 + slower));
+        times.done("disk", true, at(1000 + slower));
         times.wait(true, at(1500 + slower));
         // Somebody looks for their glasses
         times.wait(false, at(9500 + slower));
-        times.done("root", at(10_000 + slower));
+        times.done("root", true, at(10_000 + slower));
         times.real_system(&HashSet::from(["service", "login"]));
-        times.done("service", at(12_000 + slower));
+        times.done("service", true, at(12_000 + slower));
     }
 
     #[test]
@@ -236,13 +244,13 @@ mod tests {
         assert_eq!(left(&mut times, 400), 4600);
         // The disk isn't there yet, so it isn't further than that
         assert_eq!(left(&mut times, 1400), 4000);
-        times.done("disk", at(1500));
+        times.done("disk", true, at(1500));
         assert_eq!(left(&mut times, 1700), 3700);
         times.wait(true, at(1700));
         assert_eq!(left(&mut times, 60_000), 3700);
         times.wait(false, at(60_000));
         // Sooner than usual: it jumps there
-        times.done("root", at(60_100));
+        times.done("root", true, at(60_100));
         assert_eq!(left(&mut times, 60_100), 3000);
         times.real_system(&HashSet::from(["login"]));
         // The service doesn't start this time, and only the login screen is missing
@@ -261,12 +269,25 @@ mod tests {
             in_real_system: true,
             ..Times::default()
         };
-        times.done("b", at(900));
+        times.done("b", true, at(900));
         assert_eq!(times.progress(at(900)).unwrap().1, at(3100));
         // Everything waits for a
         assert_eq!(times.progress(at(5000)).unwrap().1, at(3000));
-        times.done("a", at(5000));
+        times.done("a", true, at(5000));
         assert_eq!(times.progress(at(5000)).unwrap().1, at(2000));
+    }
+
+    #[test]
+    fn what_ends_before_it_is_known_to_be_needed() {
+        let mut times = Times {
+            expected: vec![("a".into(), 1000)],
+            whole: 4000,
+            in_real_system: true,
+            ..Times::default()
+        };
+        times.done("a", false, at(900));
+        assert_eq!(times.progress(at(3000)).unwrap().1, at(1000));
+        assert!(times.done.is_empty(), "it isn't in the record");
     }
 
     #[test]
