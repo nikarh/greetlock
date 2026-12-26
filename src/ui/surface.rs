@@ -70,6 +70,21 @@ pub struct View {
     pub dirty: bool,
     /// The compositor will say when it wants the next frame
     waiting: bool,
+    /// A frame that isn't faded was handed over, and the compositor drew it
+    complete: Complete,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Complete {
+    No,
+    HandedOver,
+    Drawn,
+}
+
+impl View {
+    pub fn is_complete(&self) -> bool {
+        self.complete == Complete::Drawn
+    }
 }
 
 /// A transparent pixel over the desktop: tells the scale of the output and when the compositor draws.
@@ -202,6 +217,7 @@ impl App {
             drawn: None,
             dirty: true,
             waiting: false,
+            complete: Complete::No,
         });
     }
 
@@ -325,7 +341,9 @@ impl App {
             if view.drawn != Some(size) {
                 self.draw(id, size, now)?;
             }
-            self.show(id, logical, size, qh)?;
+            // Before this one there may have been others that are drawn only now
+            let complete = self.shown.is_some() && self.opacity(now) >= 1.0;
+            self.show(id, logical, size, complete, qh)?;
             self.shown.get_or_insert(now);
         }
         Ok(())
@@ -421,6 +439,7 @@ impl App {
         id: u32,
         logical: (u32, u32),
         size: Size,
+        complete: bool,
         qh: &QueueHandle<Self>,
     ) -> Result<(), Error> {
         let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) else {
@@ -445,6 +464,9 @@ impl App {
         if !view.waiting {
             view.waiting = true;
             view.surface.frame(qh, FrameOf::View(id));
+            if complete && view.complete == Complete::No {
+                view.complete = Complete::HandedOver;
+            }
         }
         view.drawn = None;
         match (&view.canvas, &self.painter) {
@@ -642,6 +664,9 @@ impl Dispatch<WlCallback, FrameOf> for App {
                 FrameOf::View(id) if *id == output.id => {
                     if let Some(view) = &mut output.view {
                         view.waiting = false;
+                        if view.complete == Complete::HandedOver {
+                            view.complete = Complete::Drawn;
+                        }
                     }
                 }
                 FrameOf::Prelock(id) if *id == output.id => {

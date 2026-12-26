@@ -61,6 +61,8 @@ use crate::users::{self, Session, User};
 /// How long the first frame may wait for images before the screen locks without them.
 const IMAGES_TIMEOUT: Duration = Duration::from_secs(1);
 const CAPTURE_TIMEOUT: Duration = Duration::from_millis(300);
+/// After the lock, for the first frames and the fade.
+const SHOWN_TIMEOUT: Duration = Duration::from_millis(1500);
 /// For the compositor to draw a frame with the transparent pixels.
 const PRELOCK_TIMEOUT: Duration = Duration::from_millis(50);
 
@@ -286,6 +288,7 @@ pub struct App {
     repeat: Option<Repeat>,
     /// When the first frame was shown
     shown: Option<Instant>,
+    locked_at: Option<Instant>,
     said_shown: bool,
     fail_until: Option<Instant>,
     next_clock: Option<Instant>,
@@ -418,6 +421,7 @@ impl Ui {
             said: String::new(),
             repeat: None,
             shown: None,
+            locked_at: None,
             said_shown: false,
             fail_until: None,
             next_clock: None,
@@ -830,6 +834,15 @@ impl App {
         }
     }
 
+    /// The lock screen is there on all outputs, without the desktop behind it. One that is off never draws it.
+    fn is_complete(&self, now: Instant) -> bool {
+        let mut views = self.outputs.iter().filter_map(|o| o.view.as_ref());
+        let late = self
+            .locked_at
+            .is_some_and(|locked| now > locked + SHOWN_TIMEOUT);
+        late || self.shown.is_some() && views.all(View::is_complete)
+    }
+
     fn fade_out_time(&self) -> Duration {
         match self.fade {
             Fade::None => Duration::ZERO,
@@ -885,7 +898,7 @@ impl App {
             self.next_clock = Some(now + next);
             self.redraw();
         }
-        if self.phase == Phase::Locked && !self.said_shown && !self.is_fading() {
+        if self.phase == Phase::Locked && !self.said_shown && self.is_complete(now) {
             self.said_shown = true;
             (self.progress)(Progress::Shown);
             self.answer_clients();
@@ -918,6 +931,7 @@ impl App {
             return;
         }
         self.phase = Phase::Locked;
+        self.locked_at = Some(Instant::now());
         (self.progress)(Progress::Locked);
         for output in &mut self.outputs {
             output.prelock = None;
