@@ -1,5 +1,7 @@
 # greetlock
 
+[![CI](https://github.com/nikarh/greetlock/actions/workflows/ci.yml/badge.svg)](https://github.com/nikarh/greetlock/actions/workflows/ci.yml)
+
 A lock screen and a login screen for Wayland that look the same, from one config.
 
 - **Lock screen** for every compositor with `ext-session-lock-v1`: sway, Hyprland, niri, labwc and others.
@@ -8,7 +10,8 @@ A lock screen and a login screen for Wayland that look the same, from one config
 - Password, fingerprint (fprintd), and whatever else PAM asks for, such as one-time codes.
 - Drawn with OpenGL ES, or without a GPU when that doesn't work.
 
-It is young: there is no release yet.
+It is young: there is no release yet, and it was mostly run in the virtual machines of its tests. Keep a way in that
+doesn't need it, such as another virtual terminal or SSH, while you try it.
 
 ## Lock
 
@@ -33,8 +36,11 @@ On Hyprland set `misc:allow_session_lock_restore = true`. Without it a lock scre
 
 ## Install
 
-There are no packages yet. `cargo build --release`, which needs glibc 2.36 and the development files of
-fontconfig, libdbus, PAM and libxkbcommon, and then from `dist/`:
+**Arch Linux**: `greetlock-git` from [my package repository](https://github.com/nikarh/arch-repo#using-the-repository),
+built every night from `main`.
+
+**Anything else**: `cargo build --release`, which needs Rust 1.101, glibc 2.36 and the development files of fontconfig,
+libdbus, PAM, Wayland and libxkbcommon. The binary goes to `/usr/bin`, and these come from `dist/`:
 
 | File | Goes to | For |
 |---|---|---|
@@ -42,8 +48,8 @@ fontconfig, libdbus, PAM and libxkbcommon, and then from `dist/`:
 | `greetlock.pam` | `/etc/pam.d/greetlock` | how the lock screen checks the password |
 | `greetlock-standby.service` | `/usr/lib/systemd/user/` | locking without a delay |
 | `greetlock.tmpfiles` | `/usr/lib/tmpfiles.d/greetlock.conf` | remembering the last user and session |
+| `greeter/` | `/usr/share/greetlock/greeter/` | the compositor of the login screen, see below |
 | `greetlock-greeter@.service` | `/usr/lib/systemd/system/` | switching the user |
-| `greeter/` | `/etc/greetd/` | the compositor of the login screen, see below |
 | `greetlock.rules` | `/usr/share/polkit-1/rules.d/50-greetlock.rules` | switching the user |
 
 Never install the polkit rule without the unit.
@@ -57,21 +63,22 @@ greetd starts a compositor, which starts `greetlock greeter`. In `/etc/greetd/co
 vt = 1
 
 [default_session]
-command = "sway --config /etc/greetd/sway.conf"
+command = "sway --config /usr/share/greetlock/greeter/sway.conf"
 user = "greeter"
 ```
 
-These work, with their files from `dist/greeter/` in `/etc/greetd/`:
+These work:
 
 | | `command` |
 |---|---|
-| sway | `sway --config /etc/greetd/sway.conf` |
-| Hyprland | `Hyprland --config /etc/greetd/hyprland.lua` |
-| labwc | `labwc --config-dir /etc/greetd/labwc` |
+| sway | `sway --config /usr/share/greetlock/greeter/sway.conf` |
+| Hyprland | `Hyprland --config /usr/share/greetlock/greeter/hyprland.lua` |
+| labwc | `labwc --config-dir /usr/share/greetlock/greeter/labwc` |
 | cage | `cage -s -- greetlock greeter` |
 
-Use these files rather than your desktop's: whoever is in front of the machine can use the key bindings of that
-compositor before they log in. labwc even starts a terminal by default, so its `rc.xml` is needed.
+Use these files, or copies of them for your monitors and keyboard, rather than your desktop's: whoever is in front of the
+machine can use the key bindings of that compositor before they log in. labwc even starts a terminal by default, so its
+`rc.xml` is needed.
 
 greetd ends the compositor when somebody logged in. The sessions are the ones in `/usr/share/wayland-sessions`.
 
