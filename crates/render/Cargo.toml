@@ -13,7 +13,6 @@ publish = false
 
 [dependencies]
 cosmic-text = { version = "0.19.0", default-features = false, features = ["std", "swash"] }
-greetlock-fontconfig = { path = "../fontconfig" }
 image-webp = "0.2.5"
 png = "0.18.1"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -23,6 +22,7 @@ zune-core = "0.5.6"
 zune-jpeg = { version = "0.5.19", default-features = false, features = ["neon", "std", "x86"] }
 
 [dev-dependencies]
+greetlock-fontconfig = { path = "../fontconfig" }
 serde_json = "1.0.157"
 
 [lints]

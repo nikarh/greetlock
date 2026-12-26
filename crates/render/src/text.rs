@@ -1,5 +1,4 @@
-//! Text to bitmaps. fontconfig says which files to use, so that the fonts are the ones of the rest of the desktop, and
-//! only those files are read.
+//! Text to bitmaps. Somebody else says which files to use, and only those are read.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -44,7 +43,11 @@ pub struct Text {
     pub margin: f32,
 }
 
+/// Says which file has the font of a family and weight, and which one in it. With characters: a font that has them.
+pub type Find = fn(&str, u16, &[char]) -> Option<(PathBuf, u32)>;
+
 pub struct Fonts {
+    find: Find,
     system: FontSystem,
     cache: SwashCache,
     faces: HashMap<(String, u16), Option<String>>,
@@ -55,7 +58,7 @@ pub struct Fonts {
 
 impl Fonts {
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(find: Find) -> Self {
         let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
             .iter()
             .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
@@ -63,6 +66,7 @@ impl Fonts {
             .filter(|locale| locale != "C" && locale != "POSIX")
             .unwrap_or_else(|| "en-US".into());
         Self {
+            find,
             system: FontSystem::new_with_locale_and_db(locale, Database::new()),
             cache: SwashCache::new(),
             faces: HashMap::new(),
@@ -77,7 +81,7 @@ impl Fonts {
         if let Some(face) = self.faces.get(&key) {
             return face.clone();
         }
-        let face = greetlock_fontconfig::find(family, weight, &[]).and_then(|(file, index)| {
+        let face = (self.find)(family, weight, &[]).and_then(|(file, index)| {
             let ids = self.load(file);
             let db = self.system.db();
             let faces = || ids.iter().filter_map(|id| db.face(*id));
@@ -143,9 +147,7 @@ impl Fonts {
             .filter(|c| !self.missing.contains(c))
             .collect();
         if !lacking.is_empty() {
-            if let Some((file, _)) =
-                greetlock_fontconfig::find(style.family, style.weight, &lacking)
-            {
+            if let Some((file, _)) = (self.find)(style.family, style.weight, &lacking) {
                 self.load(file);
                 buffer = self.shape(text, style);
             }
@@ -230,12 +232,6 @@ impl Fonts {
             height,
             margin,
         }
-    }
-}
-
-impl Default for Fonts {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -363,7 +359,7 @@ mod tests {
 
     #[test]
     fn draws_in_the_color() {
-        let text = Fonts::new().draw("Hello\nl", &style(None));
+        let text = Fonts::new(greetlock_fontconfig::find).draw("Hello\nl", &style(None));
         assert!(
             text.width > 40.0 && text.height > 80.0,
             "{} {}",
@@ -383,7 +379,7 @@ mod tests {
 
     #[test]
     fn a_shadow_does_not_change_the_size() {
-        let mut fonts = Fonts::new();
+        let mut fonts = Fonts::new(greetlock_fontconfig::find);
         let plain = fonts.draw("Hello", &style(None));
         let shadow = Shadow {
             size: 5.0,
@@ -409,7 +405,7 @@ mod tests {
 
     #[test]
     fn empty_text() {
-        let text = Fonts::new().draw("", &style(None));
+        let text = Fonts::new(greetlock_fontconfig::find).draw("", &style(None));
         assert!(text.width.abs() < f32::EPSILON);
     }
 }

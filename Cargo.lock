@@ -252,6 +252,7 @@ dependencies = [
  "greetlock-bus",
  "greetlock-fontconfig",
  "greetlock-gl",
+ "greetlock-keys",
  "greetlock-os",
  "greetlock-pam",
  "greetlock-render",
@@ -268,7 +269,6 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
- "xkbcommon",
  "zeroize",
 ]
 
@@ -294,6 +294,14 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-egl",
+]
+
+[[package]]
+name = "greetlock-keys"
+version = "0.1.0"
+dependencies = [
+ "xkbcommon",
+ "zeroize",
 ]
 
 [[package]]
@@ -333,6 +341,7 @@ dependencies = [
 name = "greetlock-scene"
 version = "0.1.0"
 dependencies = [
+ "greetlock-fontconfig",
  "greetlock-os",
  "greetlock-render",
  "serde",
@@ -1164,7 +1173,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a7a974f48060a14e95705c01f24ad9c3345022f4d97441b8a36beb7ed5c4a02d"
 dependencies = [
  "libc",
- "memmap2",
  "xkeysym",
 ]
 

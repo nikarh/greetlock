@@ -115,6 +115,7 @@ The binary is the package at the root: the processes, the lock and the users. Be
 | `gl` | EGL and drawing with OpenGL ES | yes |
 | `render` | The operations to draw, drawing them without a GPU, text and pictures | forbidden |
 | `scene` | The config, and what is on the screen according to it | forbidden |
+| `keys` | What the keys of a keyboard mean, over xkbcommon | forbidden |
 | `bus` | Calls and signals on the system bus, over libdbus | forbidden |
 
 Each crate with `unsafe` can be read by itself: what it offers is safe to call, whatever the caller does. Everything that

@@ -21,6 +21,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use greetlock_bus as bus;
 use greetlock_gl::Gl;
+use greetlock_keys::Key;
 use greetlock_os::LocalTime;
 use greetlock_os::process;
 use greetlock_render::text::Fonts;
@@ -49,7 +50,7 @@ use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
 use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
 
-use self::seat::{Key, Repeat, Seat};
+use self::seat::{Repeat, Seat};
 use self::surface::{Prelock, View};
 use crate::auth::greetd::{Greetd, Login, Outcome};
 use crate::auth::pam::Pam;
@@ -430,7 +431,7 @@ impl Ui {
             lock: None,
             window_size: (0, 0),
             painter: Painter::Cpu(cpu::Painter::default()),
-            fonts: Fonts::new(),
+            fonts: Fonts::new(greetlock_fontconfig::find),
             images,
             state: State {
                 variables: Variables::default(),

@@ -19,5 +19,8 @@ thiserror = "2.0.24"
 toml = "1.2.3"
 tracing = "0.1.45"
 
+[dev-dependencies]
+greetlock-fontconfig = { path = "../fontconfig" }
+
 [lints]
 workspace = true

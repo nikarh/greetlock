@@ -26,6 +26,7 @@ publish = false
 greetlock-bus = { path = "crates/bus" }
 greetlock-fontconfig = { path = "crates/fontconfig" }
 greetlock-gl = { path = "crates/gl" }
+greetlock-keys = { path = "crates/keys" }
 greetlock-os = { path = "crates/os" }
 greetlock-pam = { path = "crates/pam" }
 greetlock-render = { path = "crates/render" }
@@ -42,7 +43,6 @@ tracing-subscriber = { version = "0.3.24", default-features = false, features = 
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
-xkbcommon = { version = "0.9.0", default-features = false, features = ["wayland"] }
 zeroize = "1.9.2"
 
 [lints]

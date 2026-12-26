@@ -784,7 +784,7 @@ mod tests {
             Self {
                 scene: Scene::new(&config, Mode::Lock, &output),
                 state: state(),
-                fonts: Fonts::new(),
+                fonts: Fonts::new(greetlock_fontconfig::find),
                 images: Images::for_tests(),
                 now: Instant::now(),
             }
