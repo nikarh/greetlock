@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<!-- The compositor of the login screen: labwc -C /etc/greetd/labwc
+
+  Without this file, or with an error in it, or without any binding labwc uses its own, which start a terminal and open a menu, for whoever is in front of the
+  machine. So there has to be one of each kind, that does nothing -->
+<labwc_config>
+  <keyboard>
+    <keybind key="W-F35"><action name="None" /></keybind>
+  </keyboard>
+  <mouse>
+    <context name="Root">
+      <mousebind button="Right" action="Press"><action name="None" /></mousebind>
+    </context>
+  </mouse>
+</labwc_config>

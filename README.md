@@ -43,11 +43,12 @@ libxkbcommon, and then from `dist/`:
 | `greetlock-standby.service` | `/usr/lib/systemd/user/` | locking without a delay |
 | `greetlock.tmpfiles` | `/usr/lib/tmpfiles.d/greetlock.conf` | remembering the last user and session |
 | `greetlock-greeter@.service` | `/usr/lib/systemd/system/` | switching the user |
+| `greeter/` | `/etc/greetd/` | the compositor of the login screen, see below |
 | `greetlock.rules` | `/usr/share/polkit-1/rules.d/50-greetlock.rules` | switching the user |
 
 ## Log in
 
-greetd starts a compositor, which starts `greetlock greeter`. With sway, in `/etc/greetd/config.toml`:
+greetd starts a compositor, which starts `greetlock greeter`. In `/etc/greetd/config.toml`:
 
 ```toml
 [terminal]
@@ -58,13 +59,19 @@ command = "sway --config /etc/greetd/sway.conf"
 user = "greeter"
 ```
 
-and in `/etc/greetd/sway.conf`:
+These work, with their files from `dist/greeter/` in `/etc/greetd/`:
 
-```
-exec greetlock greeter
-```
+| | `command` |
+|---|---|
+| sway | `sway --config /etc/greetd/sway.conf` |
+| Hyprland | `Hyprland --config /etc/greetd/hyprland.lua` |
+| labwc | `labwc --config-dir /etc/greetd/labwc` |
+| cage | `cage -s -- greetlock greeter` |
 
-It ends the compositor when somebody logged in. The sessions are the ones in `/usr/share/wayland-sessions`.
+Use these files rather than your desktop's: whoever is in front of the machine can use the key bindings of that
+compositor before they log in. labwc even starts a terminal by default, so its `rc.xml` is needed.
+
+greetd ends the compositor when somebody logged in. The sessions are the ones in `/usr/share/wayland-sessions`.
 
 ## Switch the user
 
