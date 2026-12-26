@@ -67,16 +67,12 @@ exec niri
 """
 AUTOSTART = {"labwc": (".config/labwc/autostart", f"{START} &\n")}
 
-# The compositor of the login screen: how to start it, and its config
+# The compositor of the login screen: how to start it, with the configs of dist/greeter
 GREETERS = {
-    "sway": ("sway --config /etc/greetd/sway.conf", "/etc/greetd/sway.conf", "exec greetlock greeter\n"),
-    "hyprland": ("Hyprland --config /etc/greetd/hyprland.lua", "/etc/greetd/hyprland.lua", """
-hl.config({ misc = { disable_hyprland_logo = true, disable_splash_rendering = true },
-            ecosystem = { no_update_news = true, no_donation_nag = true } })
-hl.on("hyprland.start", function() hl.exec_cmd("greetlock greeter") end)
-"""),
-    "labwc": ("labwc --config-dir /etc/greetd/labwc", "/etc/greetd/labwc/autostart", "greetlock greeter &\n"),
-    "cage": ("cage -s -- greetlock greeter", "/etc/greetd/unused", ""),
+    "sway": "sway --config /etc/greetd/sway.conf",
+    "hyprland": "Hyprland --config /etc/greetd/hyprland.lua",
+    "labwc": "labwc --config-dir /etc/greetd/labwc",
+    "cage": "cage -s -- greetlock greeter",
 }
 
 
@@ -92,6 +88,8 @@ def install(vm, binary):
         "config.toml": "/etc/greetlock/config.toml",
     }.items():
         vm.put(ROOT / "dist" / name, path, "644")
+    for name in ["sway.conf", "hyprland.lua", "labwc/rc.xml", "labwc/autostart"]:
+        vm.put(ROOT / "dist/greeter" / name, f"/etc/greetd/{name}", "644")
     vm.put(HERE / "agent.py", "/opt/e2e/agent.py", "644")
     vm.write(START, START_SCRIPT, "755")
     vm.write("/opt/e2e/niri-in-sway.conf", NIRI_IN_SWAY)
@@ -174,9 +172,7 @@ exec {self.command()} > /tmp/{self.compositor}-$USER.log 2>&1
         # The user the tests connect as isn't one of them
         config = (ROOT / "dist/config.toml").read_text().replace("[general]", '[general]\nhidden_users = ["arch"]')
         self.vm.write("/etc/greetlock/config.toml", '[greeter]\nsessions = ["/opt/e2e/sessions"]\n\n' + config)
-        command, path, text = GREETERS[compositor]
-        self.vm.write(path, text)
-        return f"{ENVIRONMENT} {command} > /tmp/greeter.log 2>&1"
+        return f"{ENVIRONMENT} {GREETERS[compositor]} > /tmp/greeter.log 2>&1"
 
     def start(self, login=True):
         """Logs the user in at boot, without a password, or shows the login screen."""
@@ -194,7 +190,7 @@ command = "{self.command()} > {log} 2>&1"
 user = "{self.user}"
 """ if login else ""))
         self.vm.root("systemctl stop greetd 'greetlock-greeter@*'; "
-                     + "".join(f"loginctl kill-user -s KILL {user}; " for user in USERS)
+                     + "".join(f"loginctl kill-user -s KILL {user}; " for user in [*USERS, "greeter"])
                      + "rm -f /tmp/agent-*.sock /tmp/*.log /run/greetd.run; chvt 1", check=False)
         self.vm.root("systemctl start greetd")
         if login:

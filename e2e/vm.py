@@ -314,13 +314,13 @@ class VM:
             c = SHIFTED.get(c, c.lower())
             self.press(*(["shift"] if shift else []), KEYS.get(c, c))
 
-    def click(self, x, y):
+    def click(self, x, y, button="left"):
         """At a place given in parts of the screen."""
         where = [{"type": "abs", "data": {"axis": axis, "value": int(part * 0x7FFF)}} for axis, part in [("x", x), ("y", y)]]
         self.command("input-send-event", events=where)
         for down in [True, False]:
             time.sleep(0.05)
-            self.command("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": down}}])
+            self.command("input-send-event", events=[{"type": "btn", "data": {"button": button, "down": down}}])
 
     def screen(self, name="screen"):
         path = self.dir / f"{name}.ppm"

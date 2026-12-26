@@ -1,5 +1,6 @@
 """What has to hold. Each test gets a desktop with nothing locked."""
 
+import contextlib
 import time
 
 from desktop import BACKGROUND, COLORS, COMPOSITORS, GREETERS, Failed, Reader, install_module
@@ -490,14 +491,23 @@ def the_waiting_one_follows_the_config(d):
 # The login screen
 
 
+@contextlib.contextmanager
+def greeter_of(d):
+    """`d.compositor` for the login screen, and sway for the desktop."""
+    compositor, original = d.compositor, d.greeter
+    d.compositor, d.greeter_name = "sway", compositor
+    d.greeter = lambda: original(compositor)
+    d.vm.root("rm -f /var/lib/greetlock/state.toml")
+    try:
+        d.start(login=False)
+        yield
+    finally:
+        d.greeter, d.compositor = original, compositor
+
+
 @test("greeter", GREETERS, keeps_clean=False, prepare=lambda d: None)
 def logs_in(d):
-    compositor, d.compositor = d.compositor, "sway"
-    original = d.greeter
-    d.greeter = lambda: original(compositor)
-    try:
-        d.vm.root("rm -f /var/lib/greetlock/state.toml")
-        d.start(login=False)
+    with greeter_of(d):
         d.enter("wrong")
         d.wait_for_failure()
         time.sleep(0.5)
@@ -506,10 +516,32 @@ def logs_in(d):
         d.wait_for_agent()
         expect(d.run("id -un; echo $XDG_CURRENT_DESKTOP $XDG_SESSION_TYPE") == "alice\ne2e wayland", "the session is wrong")
         expect('user = "alice"' in d.vm.root("cat /var/lib/greetlock/state.toml"), "alice isn't remembered")
-        expect("greetlock" not in d.vm.root("ps -u greeter -o comm=", check=False), "the login screen is still there")
-    finally:
-        d.greeter = original
-        d.compositor = compositor
+        d.vm.wait_for("! pgrep -u greeter 'greetlock|sway|Hyprland|labwc|cage'", 10)
+
+
+@test("greeter", GREETERS, keeps_clean=False, prepare=lambda d: None)
+def the_compositor_offers_nothing(d):
+    """No terminal, menu or launcher, by any of the keys that compositors have for them."""
+    programs = "ps -u greeter -o comm= | grep -v 'systemd\\|sd-pam\\|dbus' | sort | uniq"
+    names = {"sway": {"sway", "swaybg"}, "hyprland": {"Hyprland", "start-hyprland"}, "labwc": {"labwc"}, "cage": {"cage"}}
+    with greeter_of(d):
+        time.sleep(1)
+        allowed = names[d.greeter_name] | {"greetlock", "sh"}
+        before = set(d.vm.root(programs).split())
+        expect(before <= allowed, f"there is more than the login screen: {before - allowed}")
+        for modifiers in [["meta_l"], ["alt"], ["meta_l", "shift"], ["alt", "shift"], ["ctrl", "alt"]]:
+            for key in ["ret", "d", "e", "f2", "f3", "f4", "q", "r", "spc", "t", "tab", "c", "m", "esc"]:
+                if modifiers == ["ctrl", "alt"] and key[1:].isdigit():
+                    continue  # The text logins on the other terminals
+                d.vm.press(*modifiers, key)
+        for button in ["right", "middle", "left"]:
+            d.vm.click(0.2, 0.6, button)
+        time.sleep(1)
+        after = set(d.vm.root(programs).split())
+        expect(after <= before, f"there is something new: {after - before}")
+        expect(d.vm.screen().count(BACKGROUND) > 500_000, "something covers the login screen")
+        d.vm.press("ctrl", "u")
+        d.unlock()
 
 
 @test("greeter", keeps_clean=False, prepare=lambda d: None)
