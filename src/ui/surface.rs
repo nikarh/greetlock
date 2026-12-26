@@ -70,6 +70,10 @@ pub struct View {
     pub dirty: bool,
     /// The compositor will say when it wants the next frame
     waiting: bool,
+    /// How opaque the frame of `drawn` is over the picture of the desktop
+    opacity: f32,
+    /// The last frame that was handed over still shows the desktop
+    pub shows_desktop: bool,
     /// A frame that isn't faded was handed over, and the compositor drew it
     complete: Complete,
 }
@@ -217,6 +221,8 @@ impl App {
             drawn: None,
             dirty: true,
             waiting: false,
+            opacity: 0.0,
+            shows_desktop: false,
             complete: Complete::No,
         });
     }
@@ -325,25 +331,28 @@ impl App {
     /// Draws what changed, wherever the compositor is ready for it.
     pub fn render(&mut self, now: Instant, qh: &QueueHandle<Self>) -> Result<(), Error> {
         let ids: Vec<u32> = self.outputs.iter().map(|o| o.id).collect();
+        let faded_in = self.opacity(now) >= 1.0;
         for id in ids {
             let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) else {
                 continue;
             };
             let Some(view) = &output.view else { continue };
+            // An output that is off doesn't ask for frames. Once the fade is over the desktop must not wait there for
+            // somebody to wake it up
+            let late = faded_in && view.shows_desktop;
             // A new size can't wait, the compositor does
-            if !view.dirty || (view.waiting && view.configured.is_none()) {
+            if !view.dirty || (view.waiting && view.configured.is_none() && !late) {
                 continue;
             }
             let Some(logical) = view.size else { continue };
             let Some(size) = output.size(Some(logical)) else {
                 continue;
             };
-            if view.drawn != Some(size) {
+            // What was drawn ahead is the start of the fade, which may be over
+            if view.drawn != Some(size) || (faded_in && view.opacity < 1.0) {
                 self.draw(id, size, now)?;
             }
-            // Before this one there may have been others that are drawn only now
-            let complete = self.shown.is_some() && self.opacity(now) >= 1.0;
-            self.show(id, logical, size, complete, qh)?;
+            self.show(id, logical, size, qh)?;
             self.shown.get_or_insert(now);
         }
         Ok(())
@@ -431,6 +440,7 @@ impl App {
         }
         view.dirty = view.scene.is_animating() || fading;
         view.drawn = Some(size);
+        view.opacity = opacity;
         Ok(())
     }
 
@@ -439,7 +449,6 @@ impl App {
         id: u32,
         logical: (u32, u32),
         size: Size,
-        complete: bool,
         qh: &QueueHandle<Self>,
     ) -> Result<(), Error> {
         let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) else {
@@ -461,10 +470,12 @@ impl App {
         } else {
             view.surface.set_buffer_scale(size.scale as i32);
         }
+        view.shows_desktop = view.opacity < 1.0;
         if !view.waiting {
             view.waiting = true;
             view.surface.frame(qh, FrameOf::View(id));
-            if complete && view.complete == Complete::No {
+            // Before this one there may have been others that are drawn only now
+            if !view.shows_desktop && view.complete == Complete::No {
                 view.complete = Complete::HandedOver;
             }
         }

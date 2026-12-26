@@ -61,7 +61,7 @@ use crate::users::{self, Session, User};
 /// How long the first frame may wait for images before the screen locks without them.
 const IMAGES_TIMEOUT: Duration = Duration::from_secs(1);
 const CAPTURE_TIMEOUT: Duration = Duration::from_millis(300);
-/// After the lock, for the first frames and the fade.
+/// After the lock and the fade, for outputs that don't show anything.
 const SHOWN_TIMEOUT: Duration = Duration::from_millis(1500);
 /// For the compositor to draw a frame with the transparent pixels.
 const PRELOCK_TIMEOUT: Duration = Duration::from_millis(50);
@@ -842,10 +842,11 @@ impl App {
         let mut views = self.outputs.iter().filter_map(|o| o.view.as_ref());
         let late = self
             .locked_at
-            .is_some_and(|locked| now > locked + SHOWN_TIMEOUT);
+            .is_some_and(|locked| now > locked + fade + SHOWN_TIMEOUT);
         late || self.shown.is_some() && views.all(View::is_complete)
     }
 
+        let fade = Duration::from_millis(self.config.animation.fade_in.ms.into());
     fn fade_out_time(&self) -> Duration {
         match self.fade {
             Fade::None => Duration::ZERO,
@@ -862,7 +863,9 @@ impl App {
             Phase::Leaving(start) => Some(start + self.fade_out_time()),
             _ => None,
         };
-        let shown = (!self.said_shown).then(|| now + Duration::from_millis(20));
+        let mut views = self.outputs.iter().filter_map(|o| o.view.as_ref());
+        let fading = !self.said_shown || views.any(|v| v.shows_desktop);
+        let shown = fading.then(|| now + Duration::from_millis(20));
         let repeat = self.repeat.as_ref().map(|r| r.next);
         [leaving, shown, repeat, self.fail_until, self.next_clock]
             .into_iter()
