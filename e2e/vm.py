@@ -158,6 +158,8 @@ class VM:
         self.disk = self.dir / "disk.qcow2"
         self.process = None
         self.qmp = None
+        # What QEMU said, such as "RESET"
+        self.events = []
 
     def __enter__(self):
         try:
@@ -310,6 +312,7 @@ class VM:
                 return answer["return"]
             if "error" in answer:
                 raise Failed(f"{name}: {answer['error']['desc']}")
+            self.events.append(answer.get("event"))
 
     def press(self, *keys, hold=30):
         """Presses keys together, by QEMU's names for them."""
