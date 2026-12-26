@@ -17,7 +17,6 @@ cosmic-text = { version = "0.19.0", default-features = false, features = ["std",
 futures-lite = "2.7.0"
 glow = "0.18.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
-jiff = "1.1.1"
 khronos-egl = { version = "6.0.0", default-features = false, features = ["1_5", "dynamic"] }
 libc = "0.2.192"
 pico-args = "0.5.0"

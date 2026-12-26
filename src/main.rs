@@ -11,6 +11,7 @@ mod secret;
 mod supervisor;
 mod sys;
 mod template;
+mod time;
 mod ui;
 mod users;
 

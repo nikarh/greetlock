@@ -19,8 +19,8 @@ use super::{Bitmap, Pixels};
 use crate::config::{Align, Color};
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Style {
-    pub family: String,
+pub struct Style<'a> {
+    pub family: &'a str,
     pub weight: u16,
     /// In physical pixels
     pub size: f32,
@@ -113,7 +113,7 @@ impl Fonts {
     }
 
     fn shape(&mut self, text: &str, style: &Style) -> Buffer {
-        let family = self.face(&style.family, style.weight);
+        let family = self.face(style.family, style.weight);
         // Digits of the same width: a clock must not move while it runs
         let mut features = FontFeatures::new();
         features.enable(FeatureTag::new(b"tnum"));
@@ -146,7 +146,7 @@ impl Fonts {
             .filter(|c| !self.missing.contains(c))
             .collect();
         if !lacking.is_empty() {
-            if let Some((file, _)) = find_font(&style.family, style.weight, &lacking) {
+            if let Some((file, _)) = find_font(style.family, style.weight, &lacking) {
                 self.load(file);
                 buffer = self.shape(text, style);
             }
@@ -237,7 +237,8 @@ impl Fonts {
 struct Canvas {
     width: usize,
     height: usize,
-    pixels: Vec<[f32; 4]>,
+    /// As in a `Bitmap`
+    pixels: Vec<u8>,
 }
 
 impl Canvas {
@@ -247,12 +248,12 @@ impl Canvas {
         Self {
             width,
             height,
-            pixels: vec![[0.0; 4]; width * height],
+            pixels: vec![0; width * height * 4],
         }
     }
 
     /// The `i`th pixel of an image that is `stride` wide and starts at `x`, `y`.
-    fn blend(&mut self, x: i32, y: i32, i: usize, stride: usize, source: [f32; 4]) {
+    fn blend(&mut self, x: i32, y: i32, i: usize, stride: usize, mut source: [f32; 4]) {
         let (x, y) = (x + (i % stride) as i32, y + (i / stride) as i32);
         let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) else {
             return;
@@ -260,26 +261,27 @@ impl Canvas {
         if x >= self.width || source[3] <= 0.0 {
             return;
         }
-        if let Some(pixel) = self.pixels.get_mut(y * self.width + x) {
-            for (below, above) in pixel.iter_mut().zip(source) {
-                *below = above + *below * (1.0 - source[3]);
-            }
+        let pixels = self.pixels.as_chunks_mut::<4>().0;
+        if let Some(pixel) = pixels.get_mut(y * self.width + x) {
+            add_below(&mut source, *pixel);
+            *pixel = source.map(to_byte);
         }
     }
 
     fn add_shadow(&mut self, shadow: Shadow) {
-        let mut alpha = vec![0.0; self.pixels.len()];
+        let pixels = self.pixels.as_chunks_mut::<4>().0;
+        let mut alpha = vec![0.0; pixels.len()];
         let (dx, dy) = (shadow.x.round() as isize, shadow.y.round() as isize);
-        for (i, pixel) in self.pixels.iter().enumerate() {
+        for (i, pixel) in pixels.iter().enumerate() {
             let x = (i % self.width) as isize + dx;
             let y = (i / self.width) as isize + dy;
-            if pixel[3] > 0.0
+            if pixel[3] > 0
                 && (0..self.width as isize).contains(&x)
                 && let Some(alpha) = usize::try_from(y)
                     .ok()
                     .and_then(|y| alpha.get_mut(y * self.width + x as usize))
             {
-                *alpha = pixel[3];
+                *alpha = f32::from(pixel[3]) / 255.0;
             }
         }
         // Three boxes come close to a Gaussian
@@ -289,13 +291,25 @@ impl Canvas {
             alpha = blur_transposed(&alpha, self.height, radius);
         }
         let color = shadow.color;
-        for (pixel, alpha) in self.pixels.iter_mut().zip(alpha) {
-            let alpha = alpha * color.a * (1.0 - pixel[3]);
-            for (channel, c) in pixel.iter_mut().zip([color.r, color.g, color.b, 1.0]) {
-                *channel += c * alpha;
-            }
+        for (pixel, alpha) in pixels.iter_mut().zip(alpha) {
+            let alpha = alpha * color.a;
+            let shadow = [color.r, color.g, color.b, 1.0].map(|c| to_byte(c * alpha));
+            let mut above = pixel.map(|c| f32::from(c) / 255.0);
+            add_below(&mut above, shadow);
+            *pixel = above.map(to_byte);
         }
     }
+}
+
+fn add_below(above: &mut [f32; 4], below: [u8; 4]) {
+    let rest = (1.0 - above[3]) / 255.0;
+    for (above, below) in above.iter_mut().zip(below) {
+        *above += f32::from(below) * rest;
+    }
+}
+
+fn to_byte(channel: f32) -> u8 {
+    (channel.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
 fn blur_transposed(values: &[f32], width: usize, radius: usize) -> Vec<f32> {
@@ -318,15 +332,10 @@ fn blur_transposed(values: &[f32], width: usize, radius: usize) -> Vec<f32> {
 
 impl From<Canvas> for Bitmap {
     fn from(canvas: Canvas) -> Self {
-        let data = canvas
-            .pixels
-            .iter()
-            .flat_map(|p| p.map(|c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8))
-            .collect();
         Pixels {
             width: canvas.width as u32,
             height: canvas.height as u32,
-            data,
+            data: canvas.pixels,
         }
         .into()
     }
@@ -417,9 +426,9 @@ fn find_font(family: &str, weight: u16, characters: &[char]) -> Option<(PathBuf,
 mod tests {
     use super::*;
 
-    fn style(shadow: Option<Shadow>) -> Style {
+    fn style(shadow: Option<Shadow>) -> Style<'static> {
         Style {
-            family: "sans-serif".into(),
+            family: "sans-serif",
             weight: 400,
             size: 40.0,
             color: Color::new(255, 0, 0, 255),

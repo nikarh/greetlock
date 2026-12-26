@@ -5,6 +5,8 @@
 
 use std::time::Duration;
 
+use crate::time::LocalTime;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Variables {
     pub user: String,
@@ -45,8 +47,9 @@ impl Variables {
     }
 }
 
-pub fn expand(template: &str, variables: &Variables, now: &jiff::ZonedDateTime) -> String {
-    let mut out = String::with_capacity(template.len());
+/// Replaces what is in `out`.
+pub fn expand(out: &mut String, template: &str, variables: &Variables, now: &LocalTime) {
+    out.clear();
     let mut rest = template;
     while let Some(at) = rest.find(['{', '}']) {
         let (before, from) = rest.split_at(at);
@@ -64,13 +67,17 @@ pub fn expand(template: &str, variables: &Variables, now: &jiff::ZonedDateTime) 
                 .split_once(':')
                 .map_or((variable, None), |(n, f)| (n, Some(f)));
             if name == "time" {
-                let format = format.unwrap_or("%H:%M");
-                out.push_str(
-                    &jiff::fmt::strtime::format(format, now).unwrap_or_else(|_| format.into()),
-                );
+                now.format(format.unwrap_or("%H:%M"), out);
             } else if let Some(value) = variables.get(name) {
                 match format {
-                    Some(format) if !value.is_empty() => out.push_str(&format.replace("%s", value)),
+                    Some(format) if !value.is_empty() => {
+                        for (i, part) in format.split("%s").enumerate() {
+                            if i > 0 {
+                                out.push_str(value);
+                            }
+                            out.push_str(part);
+                        }
+                    }
                     Some(_) => {}
                     None => out.push_str(value),
                 }
@@ -87,29 +94,26 @@ pub fn expand(template: &str, variables: &Variables, now: &jiff::ZonedDateTime) 
         }
     }
     out.push_str(rest);
-    out
 }
 
 /// How long until a text with the time in it changes, if it has any.
-pub fn next_change(template: &str, now: &jiff::ZonedDateTime) -> Option<Duration> {
+pub fn next_change(template: &str, now: &LocalTime) -> Option<Duration> {
     let formats = template
         .split("{time")
         .skip(1)
         .filter_map(|t| t.split('}').next());
     let mut found = None;
     for format in formats {
-        let seconds = ["%S", "%s", "%T", "%c", "%X", "%r", "%-S", "%f"]
+        let seconds = ["%S", "%s", "%T", "%c", "%X", "%r", "%-S", "%_S"]
             .iter()
             .any(|s| format.contains(s));
         found = Some(found.unwrap_or(false) || seconds);
     }
-    let into_second = Duration::from_nanos(u64::try_from(now.subsec_nanosecond()).unwrap_or(0));
-    let second = Duration::from_secs(1).saturating_sub(into_second);
     found.map(|seconds| {
         if seconds {
-            second
+            now.until_next_second()
         } else {
-            second + Duration::from_secs(u64::try_from(59 - now.second()).unwrap_or(0))
+            now.until_next_minute()
         }
     })
 }
@@ -118,8 +122,11 @@ pub fn next_change(template: &str, now: &jiff::ZonedDateTime) -> Option<Duration
 mod tests {
     use super::*;
 
-    fn at(text: &str) -> jiff::ZonedDateTime {
-        text.parse().unwrap()
+    fn expanded(template: &str, variables: &Variables) -> String {
+        let mut out = "something else".into();
+        let now = LocalTime::at(9, 5, 7, Duration::ZERO);
+        expand(&mut out, template, variables, &now);
+        out
     }
 
     #[test]
@@ -129,7 +136,6 @@ mod tests {
             prompt: "Code:".into(),
             ..Variables::default()
         };
-        let now = at("2026-12-26T09:05:07[UTC]");
         for (template, expected) in [
             ("", ""),
             ("plain", "plain"),
@@ -142,7 +148,7 @@ mod tests {
             ("{name", "{name"),
             ("}ü{", "}ü{"),
         ] {
-            assert_eq!(expand(template, &variables, &now), expected, "{template}");
+            assert_eq!(expanded(template, &variables), expected, "{template}");
         }
     }
 
@@ -153,15 +159,12 @@ mod tests {
             user: "root".into(),
             ..Variables::default()
         };
-        assert_eq!(
-            expand("{name}", &variables, &at("2026-12-26T09:05:07[UTC]")),
-            "{user}"
-        );
+        assert_eq!(expanded("{name}", &variables), "{user}");
     }
 
     #[test]
     fn changes_with_the_clock() {
-        let now = at("2026-12-26T09:05:07.25[UTC]");
+        let now = LocalTime::at(9, 5, 7, Duration::from_millis(250));
         assert_eq!(next_change("{name}", &now), None);
         assert_eq!(
             next_change("{time:%S}", &now),

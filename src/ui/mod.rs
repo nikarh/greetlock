@@ -56,6 +56,7 @@ use crate::scene::{self, Field, OutputName, Size, State, Status};
 use crate::secret::Secret;
 use crate::sys::{self, Inbox, Mailbox};
 use crate::template::Variables;
+use crate::time::LocalTime;
 use crate::users::{self, Session, User};
 
 /// How long the first frame may wait for images before the screen locks without them.
@@ -426,7 +427,7 @@ impl Ui {
                 variables: Variables::default(),
                 commands: vec![String::new(); config.label.len()],
                 field: Field::default(),
-                time: jiff::ZonedDateTime::now(),
+                time: LocalTime::now(),
             },
             secret: Secret::new()?,
             auth,
@@ -531,7 +532,7 @@ impl Ui {
         self.app.accept(self.listener.as_ref());
         let qh = self.queue.handle();
         let ids: Vec<u32> = self.app.outputs.iter().map(|o| o.id).collect();
-        self.app.state.time = jiff::ZonedDateTime::now();
+        self.app.state.time = LocalTime::now();
 
         if !self.app.is_lock() {
             self.wait_until(Instant::now() + IMAGES_TIMEOUT, |app| {
@@ -907,7 +908,7 @@ impl App {
             }
         }
         if self.next_clock.is_none_or(|next| now >= next) {
-            self.state.time = jiff::ZonedDateTime::now();
+            self.state.time = LocalTime::now();
             let views = self.outputs.iter().filter_map(|o| o.view.as_ref());
             let next = views
                 .filter_map(|v| v.scene.next_change(&self.state.time))

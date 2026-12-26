@@ -11,8 +11,6 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use jiff::ZonedDateTime;
-
 use crate::config::{
     Action, Anchor, Animation, Color, Config, Gradient, Input, Label, Mode, Place, SCREENSHOT,
     Shadow,
@@ -21,6 +19,7 @@ use crate::images::Images;
 use crate::render::text::{self, Fonts, Style, Text};
 use crate::render::{Bitmap, Op, Rect};
 use crate::template::{self, Variables};
+use crate::time::LocalTime;
 
 /// What all outputs show.
 #[derive(Debug, Clone)]
@@ -29,7 +28,7 @@ pub struct State {
     /// What the commands of the labels printed, by the position of the label in the config
     pub commands: Vec<String>,
     pub field: Field,
-    pub time: ZonedDateTime,
+    pub time: LocalTime,
 }
 
 /// The password field.
@@ -82,6 +81,10 @@ pub struct Scene {
     widgets: Vec<Widget>,
     clickable: Vec<(Rect, Action)>,
     animating: bool,
+    /// How many operations the last frame took
+    ops: usize,
+    /// For the text of one widget after the other
+    text: String,
 }
 
 enum Kind {
@@ -180,6 +183,8 @@ impl Scene {
             widgets: widgets.into_iter().map(|(_, w)| w).collect(),
             clickable: Vec::new(),
             animating: false,
+            ops: 0,
+            text: String::new(),
         }
     }
 
@@ -199,7 +204,7 @@ impl Scene {
     }
 
     /// When a text with the time in it changes next.
-    pub fn next_change(&self, time: &ZonedDateTime) -> Option<Duration> {
+    pub fn next_change(&self, time: &LocalTime) -> Option<Duration> {
         let labels = self.widgets.iter().filter_map(|w| match w.kind {
             Kind::Label(_) => self.config.label.get(w.index),
             _ => None,
@@ -211,24 +216,27 @@ impl Scene {
 
     pub fn draw(&mut self, state: &State, size: Size, tools: &mut Tools) -> Vec<Op> {
         // Nothing of what is behind may show, whatever the config says
-        let mut ops = vec![Op::fill(size.rect(), Color::new(0, 0, 0, 255))];
+        let mut ops = Vec::with_capacity(self.ops + 4);
+        ops.push(Op::fill(size.rect(), Color::new(0, 0, 0, 255)));
         self.clickable.clear();
         self.animating = false;
-        let config = self.config.clone();
+        let config = &self.config;
+        let text = &mut self.text;
         for widget in &mut self.widgets {
             let clickable = match &mut widget.kind {
                 Kind::Background => {
-                    background(&config, widget.index, size, tools, &mut ops);
+                    background(config, widget.index, size, tools, &mut ops);
                     None
                 }
-                Kind::Shape => shape(&config, widget.index, size, &mut ops),
-                Kind::Image => image(&config, widget.index, state, size, tools, &mut ops),
+                Kind::Shape => shape(config, widget.index, size, &mut ops),
+                Kind::Image => image(config, widget.index, state, size, tools, &mut ops),
                 Kind::Label(cached) => config.label.get(widget.index).and_then(|l| {
                     label(
-                        &config,
+                        config,
                         l,
                         widget.index,
                         cached,
+                        text,
                         state,
                         size,
                         tools,
@@ -237,13 +245,15 @@ impl Scene {
                 }),
                 Kind::Input(view) => {
                     if let Some(input) = config.input.get(widget.index) {
-                        self.animating |= view.draw(&config, input, state, size, tools, &mut ops);
+                        self.animating |=
+                            view.draw(config, input, text, state, size, tools, &mut ops);
                     }
                     None
                 }
             };
             self.clickable.extend(clickable);
         }
+        self.ops = ops.len();
         ops
     }
 }
@@ -319,7 +329,7 @@ fn shape(config: &Config, index: usize, size: Size, ops: &mut Vec<Op>) -> Option
         radius,
         color: shape.color,
         border: shape.border * size.scale,
-        border_color: shape.border_color.clone(),
+        border_color: shape.border_color,
     });
     shape.on_click.map(|action| (rect, action))
 }
@@ -358,7 +368,7 @@ fn image(
             color: Color::new(0, 0, 0, 0),
             // One more, or the background shows through between the two
             border: border + 1.0,
-            border_color: image.border_color.clone(),
+            border_color: image.border_color,
         });
     }
     ops.push(Op::Image {
@@ -373,20 +383,35 @@ fn image(
 
 /// The last text that was drawn, most frames show the same.
 #[derive(Default)]
-struct Cached(Option<(String, Style, Text)>);
+struct Cached(Option<Drawn>);
+
+struct Drawn {
+    text: String,
+    /// The style is always the same for a widget, but for this and the size
+    scale: f32,
+    /// How wide it may be
+    room: f32,
+    drawn: Text,
+}
 
 impl Cached {
-    fn draw(&mut self, text: String, style: Style, fonts: &mut Fonts) -> Text {
-        match &self.0 {
-            Some((old_text, old_style, drawn)) if *old_text == text && *old_style == style => {
-                drawn.clone()
-            }
-            _ => {
-                let drawn = fonts.draw(&text, &style);
-                self.0 = Some((text, style, drawn.clone()));
-                drawn
-            }
+    /// Only calls `draw` for something else than last time.
+    fn get(&mut self, text: &str, scale: f32, room: f32, draw: impl FnOnce() -> Text) -> &Text {
+        let same = |d: &Drawn| {
+            d.text == text
+                && d.scale.to_bits() == scale.to_bits()
+                && d.room.to_bits() == room.to_bits()
+        };
+        if !self.0.as_ref().is_some_and(same) {
+            self.0 = None;
         }
+        let new = || Drawn {
+            text: text.into(),
+            scale,
+            room,
+            drawn: draw(),
+        };
+        &self.0.get_or_insert_with(new).drawn
     }
 }
 
@@ -408,22 +433,24 @@ fn label(
     label: &Label,
     index: usize,
     cached: &mut Cached,
+    text: &mut String,
     state: &State,
     size: Size,
     tools: &mut Tools,
     ops: &mut Vec<Op>,
 ) -> Option<(Rect, Action)> {
     let text = if label.command.is_empty() {
-        template::expand(&label.text, &state.variables, &state.time)
+        template::expand(text, &label.text, &state.variables, &state.time);
+        text.as_str()
     } else {
-        state.commands.get(index).cloned().unwrap_or_default()
+        state.commands.get(index)?
     };
     if text.trim().is_empty() {
         return None;
     }
     let scale = size.scale;
-    let style = Style {
-        family: label.font.as_ref().unwrap_or(&config.general.font).clone(),
+    let style = || Style {
+        family: label.font.as_ref().unwrap_or(&config.general.font),
         weight: label.weight,
         size: label.size * scale,
         color: label.color,
@@ -435,9 +462,9 @@ fn label(
             y: s.y * scale,
         }),
     };
-    let text = cached.draw(text, style, tools.fonts);
+    let text = cached.get(text, scale, f32::MAX, || tools.fonts.draw(text, &style()));
     let rect = place(label.at, text.width, text.height, size);
-    ops.push(text_op(&text, rect, 1.0, None));
+    ops.push(text_op(text, rect, 1.0, None));
     label
         .on_click
         .map(|action| (rect.grow(8.0 * scale), action))
@@ -451,7 +478,7 @@ struct Tween<T> {
     start: Option<Instant>,
 }
 
-trait Mix: Clone + PartialEq {
+trait Mix: Copy + PartialEq {
     fn mix(&self, other: &Self, t: f32) -> Self;
 }
 
@@ -470,7 +497,7 @@ impl Mix for Gradient {
 impl<T: Mix> Tween<T> {
     fn new(value: T) -> Self {
         Self {
-            from: value.clone(),
+            from: value,
             to: value,
             start: None,
         }
@@ -492,11 +519,11 @@ impl<T: Mix> Tween<T> {
 
     fn value(&self, animation: Animation, now: Instant) -> (T, bool) {
         let Some(start) = self.start else {
-            return (self.to.clone(), false);
+            return (self.to, false);
         };
         let progress = progress(animation, now.saturating_duration_since(start));
         if progress >= 1.0 {
-            (self.to.clone(), false)
+            (self.to, false)
         } else {
             (
                 self.from.mix(&self.to, ease(animation.curve, progress)),
@@ -542,7 +569,7 @@ impl InputView {
     fn new(input: &Input) -> Self {
         Self {
             dots: Tween::new(0.0),
-            border: Tween::new(input.border_color.clone()),
+            border: Tween::new(input.border_color),
             text: Cached::default(),
         }
     }
@@ -552,6 +579,7 @@ impl InputView {
         &mut self,
         config: &Config,
         input: &Input,
+        text: &mut String,
         state: &State,
         size: Size,
         tools: &mut Tools,
@@ -591,19 +619,17 @@ impl InputView {
         let (dots, typing) = self.dots.to(typed as f32, animations.dots, tools.now);
         draw_dots(input, inside, room, dots, ops);
 
-        let text = if input.hide_length && field.typed > 0 && field.status != Status::Checking {
-            String::new()
-        } else {
-            template::expand(field_text(input, state), &state.variables, &state.time)
-        };
-        let opacity = if text == input.check_text {
+        let quiet = input.hide_length && field.typed > 0 && field.status != Status::Checking;
+        let template = if quiet { "" } else { field_text(input, state) };
+        template::expand(text, template, &state.variables, &state.time);
+        let opacity = if *text == input.check_text {
             1.0
         } else {
             1.0 - dots.min(1.0)
         };
         if opacity > 0.0 && !text.trim().is_empty() {
             self.draw_text(
-                config, input, &text, inside, room, opacity, scale, tools, ops,
+                config, input, text, inside, room, opacity, scale, tools, ops,
             );
         }
         coloring || typing
@@ -622,26 +648,29 @@ impl InputView {
         tools: &mut Tools,
         ops: &mut Vec<Op>,
     ) {
-        let mut style = Style {
-            family: input.font.as_ref().unwrap_or(&config.general.font).clone(),
-            weight: input.weight,
-            size: input.font_size * scale,
-            color: input.text_color,
-            align: crate::config::Align::Center,
-            shadow: None,
-        };
-        // PAM's messages can be long. In one line, and smaller if that helps
-        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let mut drawn = self.text.draw(line.clone(), style.clone(), tools.fonts);
-        if drawn.width > room {
+        let drawn = self.text.get(text, scale, room, || {
+            let mut style = Style {
+                family: input.font.as_ref().unwrap_or(&config.general.font),
+                weight: input.weight,
+                size: input.font_size * scale,
+                color: input.text_color,
+                align: crate::config::Align::Center,
+                shadow: None,
+            };
+            // PAM's messages can be long. In one line, and smaller if that helps
+            let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let drawn = tools.fonts.draw(&line, &style);
+            if drawn.width <= room {
+                return drawn;
+            }
             style.size *= (room / drawn.width).max(0.6);
-            drawn = tools.fonts.draw(&line, &style);
-        }
+            tools.fonts.draw(&line, &style)
+        });
         let x = inside.x + (inside.width - drawn.width.min(room)) / 2.0;
         let y = inside.y + (inside.height - drawn.height) / 2.0;
         let rect = Rect::new(x, y, drawn.width, drawn.height).round();
         let clip = (drawn.width > room).then(|| Rect::new(x, inside.y, room, inside.height));
-        ops.push(text_op(&drawn, rect, opacity, clip));
+        ops.push(text_op(drawn, rect, opacity, clip));
     }
 }
 
@@ -657,8 +686,8 @@ fn field_text<'a>(input: &'a Input, state: &'a State) -> &'a str {
 
 fn border_color(input: &Input, field: &Field) -> Gradient {
     match field.status {
-        Status::Checking => input.check_color.clone(),
-        Status::Failed => input.fail_color.clone(),
+        Status::Checking => input.check_color,
+        Status::Failed => input.fail_color,
         _ if input.hide_length && field.typed > 0 => {
             // Says that a key arrived, but not which or how many
             const COLORS: [Color; 5] = [
@@ -672,8 +701,8 @@ fn border_color(input: &Input, field: &Field) -> Gradient {
             Gradient::solid(color.copied().unwrap_or(COLORS[0]))
         }
         _ => match &input.caps_color {
-            Some(caps) if field.caps_lock => caps.clone(),
-            _ => input.border_color.clone(),
+            Some(caps) if field.caps_lock => *caps,
+            _ => input.border_color,
         },
     }
 }
@@ -720,7 +749,7 @@ mod tests {
             },
             commands: Vec::new(),
             field: Field::default(),
-            time: "2026-12-26T09:05:07[UTC]".parse().unwrap(),
+            time: LocalTime::at(9, 5, 7, Duration::ZERO),
         }
     }
 
@@ -858,8 +887,8 @@ mod tests {
     fn a_clock_does_not_move() {
         let mut stage = Stage::new("[[label]]\ntext = \"{time:%H:%M:%S}\"\nfont = \"sans-serif\"");
         let mut places = Vec::new();
-        for time in ["2026-12-26T11:11:11[UTC]", "2026-12-26T08:08:08[UTC]"] {
-            stage.state.time = time.parse().unwrap();
+        for time in [11, 8] {
+            stage.state.time = LocalTime::at(time, time, time, Duration::ZERO);
             let ops = stage.draw(0);
             let Some(Op::Image { rect, .. }) = ops.last() else {
                 panic!("no text");

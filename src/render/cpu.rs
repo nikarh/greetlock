@@ -153,7 +153,7 @@ fn paint(target: &mut Target, ops: &[Op]) {
                 op,
                 area: rect.grow(1.0),
                 pixels: None,
-                gradient: border_color.colors.iter().map(|c| to_oklab(*c)).collect(),
+                gradient: border_color.colors().iter().map(|c| to_oklab(*c)).collect(),
             },
             Op::Shadow { rect, size, .. } => Prepared {
                 op,

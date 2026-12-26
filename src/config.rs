@@ -323,27 +323,41 @@ impl<'de> Deserialize<'de> for Color {
 }
 
 /// One color, or several with the angle they run at, in degrees.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Gradient {
-    pub colors: Vec<Color>,
+    /// Those after `count` are always the same
+    colors: [Color; Self::MAX],
+    count: usize,
     pub angle: f32,
 }
 
 impl Gradient {
     pub const MAX: usize = 8;
 
-    pub fn solid(color: Color) -> Self {
-        Self {
-            colors: vec![color],
-            angle: 0.0,
+    /// The first eight of them.
+    fn new(colors: impl IntoIterator<Item = Color>, angle: f32) -> Self {
+        let mut gradient = Self {
+            colors: [Color::new(0, 0, 0, 0); Self::MAX],
+            count: 0,
+            angle,
+        };
+        for (place, color) in gradient.colors.iter_mut().zip(colors) {
+            *place = color;
+            gradient.count += 1;
         }
+        gradient
+    }
+
+    pub fn solid(color: Color) -> Self {
+        Self::new([color], 0.0)
+    }
+
+    pub fn colors(&self) -> &[Color] {
+        self.colors.get(..self.count).unwrap_or_default()
     }
 
     pub fn first(&self) -> Color {
-        self.colors
-            .first()
-            .copied()
-            .unwrap_or(Color::new(0, 0, 0, 0))
+        self.colors[0]
     }
 
     #[allow(
@@ -352,27 +366,24 @@ impl Gradient {
         clippy::cast_sign_loss
     )]
     fn at(&self, position: f32) -> Color {
-        let last = self.colors.len().saturating_sub(1);
+        let last = self.count.saturating_sub(1);
         let scaled = position * last as f32;
         let index = (scaled as usize).min(last);
-        let from = self
-            .colors
-            .get(index)
-            .copied()
-            .unwrap_or_else(|| self.first());
-        let to = self.colors.get(index + 1).copied().unwrap_or(from);
+        let colors = self.colors();
+        let from = colors.get(index).copied().unwrap_or_else(|| self.first());
+        let to = colors.get(index + 1).copied().unwrap_or(from);
         from.mix(to, scaled - index as f32)
     }
 
     #[allow(clippy::cast_precision_loss)]
     pub fn mix(&self, other: &Self, t: f32) -> Self {
         if t <= 0.0 || self == other {
-            return self.clone();
+            return *self;
         }
         if t >= 1.0 {
-            return other.clone();
+            return *other;
         }
-        let stops = match (self.colors.len(), other.colors.len()) {
+        let stops = match (self.count, other.count) {
             (a, b) if a == b => a,
             _ => Self::MAX,
         };
@@ -383,12 +394,10 @@ impl Gradient {
                 0.0
             }
         };
-        Self {
-            colors: (0..stops)
-                .map(|i| self.at(position(i)).mix(other.at(position(i)), t))
-                .collect(),
-            angle: self.angle + (other.angle - self.angle) * t,
-        }
+        Self::new(
+            (0..stops).map(|i| self.at(position(i)).mix(other.at(position(i)), t)),
+            self.angle + (other.angle - self.angle) * t,
+        )
     }
 }
 
@@ -410,7 +419,7 @@ impl<'de> Deserialize<'de> for Gradient {
         match Repr::deserialize(deserializer)? {
             Repr::One(color) => Ok(Self::solid(color)),
             Repr::Many { colors, angle } if (1..=Self::MAX).contains(&colors.len()) => {
-                Ok(Self { colors, angle })
+                Ok(Self::new(colors, angle))
             }
             Repr::Many { colors, .. } => {
                 Err(de::Error::invalid_length(colors.len(), &"1 to 8 colors"))
@@ -844,7 +853,7 @@ mod tests {
         let gradient = &config.input[0].border_color;
         assert!((gradient.at(0.5).r - 0.5).abs() < 0.01);
         let mixed = gradient.mix(&Gradient::solid(Color::new(255, 0, 0, 255)), 0.5);
-        assert_eq!(mixed.colors.len(), Gradient::MAX);
+        assert_eq!(mixed.colors().len(), Gradient::MAX);
         assert!((mixed.colors[0].r - 0.5).abs() < 0.01);
         assert!(parse("[[input]]\nborder_color = { colors = [] }").is_err());
     }

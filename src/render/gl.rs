@@ -405,11 +405,12 @@ impl Gl {
     ) {
         let gl = &self.gl;
         let program = &self.rounded_box;
-        let stops: Vec<f32> = border_color
-            .colors
-            .iter()
-            .flat_map(|c| to_oklab(*c))
-            .collect();
+        let colors = border_color.colors();
+        let mut stops = [[0.0; 4]; Gradient::MAX];
+        for (stop, color) in stops.iter_mut().zip(colors) {
+            *stop = to_oklab(*color);
+        }
+        let used = stops.get(..colors.len()).unwrap_or_default();
         let (sin, cos) = border_color.angle.to_radians().sin_cos();
         let length = sin.abs() + cos.abs();
         // SAFETY: the context is current.
@@ -425,8 +426,8 @@ impl Gl {
                 color.a,
             );
             gl.uniform_1_f32(program.at("border"), border);
-            gl.uniform_4_f32_slice(program.at("gradient"), &stops);
-            gl.uniform_1_i32(program.at("stops"), border_color.colors.len() as i32);
+            gl.uniform_4_f32_slice(program.at("gradient"), used.as_flattened());
+            gl.uniform_1_i32(program.at("stops"), colors.len() as i32);
             gl.uniform_2_f32(program.at("direction"), cos / length, sin / length);
             gl.uniform_1_f32(program.at("softness"), softness);
             program.draw(gl, size, rect, softness + 1.0, true);
