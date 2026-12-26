@@ -132,7 +132,6 @@ enum Message {
     Image(Decoded),
     Auth(Event),
     Fingerprint(fingerprint::Event),
-    LockRequested,
     Command(usize, String),
     Presence(String, Presence),
     /// The other session or login screen is shown, or why not
@@ -294,7 +293,6 @@ pub struct App {
     /// What the fingerprint reader says
     reader: String,
     next_clock: Option<Instant>,
-    lock_again: bool,
     clients: Vec<UnixStream>,
     progress: Box<dyn Fn(Progress)>,
     hint: Option<(mpsc::Sender<bool>, JoinHandle<()>)>,
@@ -334,6 +332,19 @@ pub fn lock(options: Options) -> Result<Exit, Error> {
 }
 
 /// Shows the login screen until a session starts.
+/// For a login screen that doesn't come up.
+pub fn end_compositor() -> Result<(), Error> {
+    Ok(end_compositor_of(&Connection::connect_to_env()?)?)
+}
+
+fn end_compositor_of(connection: &Connection) -> io::Result<()> {
+    let compositor = sys::peer_pid(connection.as_fd())?;
+    Ok(rustix::process::kill_process(
+        compositor,
+        rustix::process::Signal::TERM,
+    )?)
+}
+
 pub fn greet(options: Options) -> Result<Exit, Error> {
     let config = &options.config;
     let users = users::all(&config.general.hidden_users);
@@ -428,7 +439,6 @@ impl Ui {
             fail_until: None,
             reader: String::new(),
             next_clock: None,
-            lock_again: false,
             clients: Vec::new(),
             progress: options.progress,
             hint: None,
@@ -474,7 +484,6 @@ impl Ui {
 
     fn show(&mut self) -> Result<Exit, Error> {
         if self.app.phase == Phase::Standby {
-            login1::watch_lock_requests(self.app.mailbox.clone(), || Message::LockRequested);
             self.app.warm_up(Instant::now())?;
         } else {
             self.app.warm_up_images();
@@ -483,18 +492,15 @@ impl Ui {
         loop {
             let deadline = self.app.deadline(Instant::now());
             self.wait(deadline)?;
-            if self.app.phase == Phase::Standby {
-                let asked = std::mem::take(&mut self.app.lock_again) || self.is_asked();
-                if asked {
-                    if self
-                        .files
-                        .iter()
-                        .any(|(file, then)| modified(file) != *then)
-                    {
-                        return Ok(Exit::LockAgain);
-                    }
-                    self.begin()?;
+            if self.app.phase == Phase::Standby && self.is_asked() {
+                if self
+                    .files
+                    .iter()
+                    .any(|(file, then)| modified(file) != *then)
+                {
+                    return Ok(Exit::LockAgain);
                 }
+                self.begin()?;
             }
             let now = Instant::now();
             self.app.tick(now);
@@ -518,7 +524,9 @@ impl Ui {
     /// Locks the screen, or shows the login screen.
     fn begin(&mut self) -> Result<(), Error> {
         (self.app.progress)(Progress::Asked);
-        sys::outlive_parent();
+        if self.app.is_lock() {
+            sys::outlive_parent();
+        }
         self.app.phase = Phase::Locking;
         self.app.accept(self.listener.as_ref());
         let qh = self.queue.handle();
@@ -599,9 +607,7 @@ impl Ui {
 
     /// greetd starts the session when the login screen is gone, with the compositor it runs in.
     fn end_compositor(&mut self) -> Result<(), Error> {
-        let compositor = sys::peer_pid(self.connection.as_fd())?;
-        rustix::process::kill_process(compositor, rustix::process::Signal::TERM)
-            .map_err(io::Error::from)?;
+        end_compositor_of(&self.connection)?;
         // Keeps the last frame until it is gone
         while self.queue.blocking_dispatch(&mut self.app).is_ok() {}
         Ok(())
@@ -840,13 +846,13 @@ impl App {
     /// The lock screen is there on all outputs, without the desktop behind it. One that is off never draws it.
     fn is_complete(&self, now: Instant) -> bool {
         let mut views = self.outputs.iter().filter_map(|o| o.view.as_ref());
+        let fade = Duration::from_millis(self.config.animation.fade_in.ms.into());
         let late = self
             .locked_at
             .is_some_and(|locked| now > locked + fade + SHOWN_TIMEOUT);
         late || self.shown.is_some() && views.all(View::is_complete)
     }
 
-        let fade = Duration::from_millis(self.config.animation.fade_in.ms.into());
     fn fade_out_time(&self) -> Duration {
         match self.fade {
             Fade::None => Duration::ZERO,
@@ -877,11 +883,7 @@ impl App {
         if let Phase::Leaving(start) = self.phase
             && now >= start + self.fade_out_time()
         {
-            self.exit = Some(if self.lock_again {
-                Exit::LockAgain
-            } else {
-                Exit::Done
-            });
+            self.exit = Some(Exit::Done);
         }
         if self.phase == Phase::Standby {
             return;
@@ -992,9 +994,6 @@ impl App {
                 }
                 fingerprint::Event::Match => self.unlock(),
             },
-            Message::LockRequested => {
-                self.lock_again |= matches!(self.phase, Phase::Standby | Phase::Leaving(_));
-            }
             Message::Command(index, text) => {
                 if let Some(command) = self.state.commands.get_mut(index) {
                     *command = text;
@@ -1159,7 +1158,7 @@ impl App {
                 self.select_user(0);
             }
         } else if let Some(from) = self.people.from.clone() {
-            self.switch(move || login1::show_session_id(&from));
+            self.switch(move || login1::show_locked_session(&from));
         }
     }
 

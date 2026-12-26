@@ -8,8 +8,6 @@ use std::time::Duration;
 use futures_lite::StreamExt;
 use zbus::{Connection, MatchRule, MessageStream, OwnedObjectPath, OwnedVariant, Variant};
 
-use crate::sys::Mailbox;
-
 const SERVICE: &str = "org.freedesktop.login1";
 const MANAGER_PATH: &str = "/org/freedesktop/login1";
 const MANAGER: &str = "org.freedesktop.login1.Manager";
@@ -91,6 +89,10 @@ struct Session {
 }
 
 impl Session {
+    fn is_greeter(&self, seat: &str) -> bool {
+        self.class == "greeter" && self.seat == seat && self.state != "closing"
+    }
+
     fn is_desktop_of(&self, user: &str, seat: &str) -> bool {
         self.user == user
             && self.seat == seat
@@ -210,9 +212,33 @@ pub fn show_session(user: &str, authenticated: bool) -> Result<bool> {
     })
 }
 
-/// From the login screen, back to the session it was called from.
-pub fn show_session_id(id: &str) -> Result<()> {
-    zbus::block_on(async { activate(&connect().await?, id).await })
+/// From the login screen, back to the session it was called from, without a password. It was locked then, but its user
+/// may have come back in the meantime.
+pub fn show_locked_session(id: &str) -> Result<()> {
+    zbus::block_on(async {
+        let connection = connect().await?;
+        let sessions = sessions(&connection).await?;
+        if !sessions.iter().any(|s| s.id == id && s.locked) {
+            return Err(zbus::Error::Failure(format!("session {id} isn't locked")));
+        }
+        activate(&connection, id).await
+    })
+}
+
+/// Whether another login screen may be started from this session: it is the one on the screen of its seat, and there is
+/// no login screen that waits already. Otherwise anybody could fill all virtual terminals with them.
+pub fn may_open_greeter(from: &str) -> Result<bool> {
+    zbus::block_on(async {
+        let sessions = sessions(&connect().await?).await?;
+        Ok(may_open(&sessions, from))
+    })
+}
+
+fn may_open(sessions: &[Session], from: &str) -> bool {
+    let from = sessions
+        .iter()
+        .find(|s| s.id == from && s.state == "active");
+    from.is_some_and(|from| !sessions.iter().any(|s| s.is_greeter(&from.seat)))
 }
 
 /// From the lock screen: shows the locked session of another user, or a login screen for them.
@@ -229,10 +255,7 @@ pub fn switch_to(user: &str) -> Result<()> {
             return activate(&connection, &session.id).await;
         }
         // One that waits already, so that there is never more than one of them
-        if let Some(greeter) = sessions
-            .iter()
-            .find(|s| s.class == "greeter" && s.seat == seat && s.state != "closing")
-        {
+        if let Some(greeter) = sessions.iter().find(|s| s.is_greeter(&seat)) {
             return activate(&connection, &greeter.id).await;
         }
         let own = property(&connection, OWN_SESSION, SESSION, "Id").await?;
@@ -296,41 +319,39 @@ pub fn set_locked(locked: bool) {
     }
 }
 
-/// Sends a message when logind wants this session to lock, as with `loginctl lock-session`.
+/// Calls `lock` whenever logind wants this session to lock, as with `loginctl lock-session`. Only returns when that
+/// doesn't work any more.
 ///
 /// There is no counterpart for unlocking: any program of the user can ask logind for that.
-pub fn watch_lock_requests<M: Send + 'static>(mailbox: Mailbox<M>, message: fn() -> M) {
-    std::thread::spawn(move || {
-        let watch = async {
-            let connection = connect().await?;
-            let reply = connection
-                .call_method(
-                    Some(SERVICE),
-                    MANAGER_PATH,
-                    Some(MANAGER),
-                    "GetSession",
-                    &"auto",
-                )
-                .await?;
-            let own: OwnedObjectPath = reply.body().deserialize()?;
-            let mut requests = signals(&connection, SERVICE, SESSION, "Lock").await?;
-            while let Some(request) = requests.next().await {
-                let request = request?;
-                if request
-                    .header()
-                    .path()
-                    .is_some_and(|path| path.as_str() == own.as_str())
-                    && is_from(&connection, &request, SERVICE).await
-                {
-                    mailbox.send(message());
-                }
+pub fn watch_lock_requests(lock: impl Fn()) -> Result<()> {
+    zbus::block_on(async {
+        let connection = connect().await?;
+        let reply = connection
+            .call_method(
+                Some(SERVICE),
+                MANAGER_PATH,
+                Some(MANAGER),
+                "GetSession",
+                &"auto",
+            )
+            .await?;
+        let own: OwnedObjectPath = reply.body().deserialize()?;
+        let mut requests = signals(&connection, SERVICE, SESSION, "Lock").await?;
+        while let Some(request) = requests.next().await {
+            let request = request?;
+            if request
+                .header()
+                .path()
+                .is_some_and(|path| path.as_str() == own.as_str())
+                && is_from(&connection, &request, SERVICE).await
+            {
+                lock();
             }
-            Result::Ok(())
-        };
-        if let Err(error) = zbus::block_on(watch) {
-            tracing::warn!("logind can't ask for locking: {error}");
         }
-    });
+        Err(zbus::Error::Failure(
+            "the connection to D-Bus is gone".into(),
+        ))
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -364,6 +385,29 @@ mod tests {
         assert_eq!(escape("4:alice"), "4:alice");
         assert_eq!(escape("c1:a.b-c"), "c1:a.b\\x2dc");
         assert_eq!(escape(".ü"), "\\x2e\\xc3\\xbc");
+    }
+
+    #[test]
+    fn login_screens_only_from_the_session_on_the_screen() {
+        let session = |id: &str, class: &str, state: &str| Session {
+            id: id.into(),
+            user: "alice".into(),
+            seat: "seat0".into(),
+            kind: "wayland".into(),
+            class: class.into(),
+            state: state.into(),
+            locked: false,
+        };
+        let mut all = vec![
+            session("2", "user", "active"),
+            session("3", "user", "online"),
+            session("4", "greeter", "closing"),
+        ];
+        assert!(may_open(&all, "2"));
+        assert!(!may_open(&all, "3"), "it isn't on the screen");
+        assert!(!may_open(&all, "9"), "there is no such session");
+        all.push(session("5", "greeter", "online"));
+        assert!(!may_open(&all, "2"), "one waits already");
     }
 
     #[test]

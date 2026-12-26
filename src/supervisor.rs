@@ -13,9 +13,11 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use rustix::process::{WaitOptions, WaitStatus};
+use rustix::event::{PollFd, PollFlags};
+use rustix::process::{Pid, PidfdFlags, WaitOptions, WaitStatus};
 
 use crate::config::{Config, Renderer, SCREENSHOT};
+use crate::login1;
 use crate::sys::{self, Fork};
 use crate::ui::{self, Exit, Progress};
 
@@ -36,7 +38,8 @@ const CRASHES_WITH_GPU: u32 = 2;
 const CRASHES_WITH_CONFIG: u32 = 4;
 /// A screen that was never locked isn't worth more. One that was gets tried for as long as it takes.
 const CRASHES_UNLOCKED: u32 = 6;
-const REFUSALS: u32 = 5;
+/// One that ran this long and then crashed says nothing about the next one.
+const WORKS: Duration = Duration::from_mins(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -74,8 +77,7 @@ impl Lock {
             ASKED => self.asked = true,
             LOCKED => {
                 self.locked = true;
-                // Whatever went wrong before, this one works
-                self.crashes = 0;
+                self.refusals = 0;
             }
             UNLOCKED => *self = Self::default(),
             _ => {}
@@ -85,7 +87,8 @@ impl Lock {
     /// None as code: killed by a signal.
     fn ended(&mut self, code: Option<i32>) -> Next {
         match code {
-            Some(DONE) => {
+            // Without saying that it unlocked, it is some library that ended the process
+            Some(DONE) if !self.locked => {
                 *self = Self::default();
                 Next::Over
             }
@@ -99,9 +102,9 @@ impl Lock {
             Some(NO_COMPOSITOR) => Next::Failed(Error::NoCompositor),
             Some(UNSUPPORTED) => Next::Failed(Error::Unsupported),
             // The compositor may need a moment to notice that the last one is gone
-            Some(REFUSED) if self.locked && self.refusals < REFUSALS => {
+            Some(REFUSED) if self.locked => {
                 self.refusals += 1;
-                Next::Again(Duration::from_millis(200))
+                Next::Again(Duration::from_millis(200) * self.refusals.min(5))
             }
             Some(REFUSED) => {
                 *self = Self::default();
@@ -128,6 +131,66 @@ pub struct Supervisor {
     pub standby: Option<UnixListener>,
     /// Told once that the lock screen is there
     pub waiting: Option<OwnedFd>,
+    /// Asks for a lock when logind wants one, only with `standby`
+    pub watcher: Option<Watcher>,
+}
+
+/// A process that waits for `loginctl lock-session` and asks for the lock like everybody else, over the socket. So no
+/// request is lost while a lock screen ends and the next one starts.
+pub struct Watcher {
+    socket: PathBuf,
+    process: Option<(Pid, OwnedFd)>,
+}
+
+impl Watcher {
+    pub fn new(socket: PathBuf) -> Self {
+        Self {
+            socket,
+            process: None,
+        }
+    }
+
+    /// Must be called while there is only one thread.
+    fn start(&mut self, delay: Duration) {
+        let start = || {
+            let pid = match sys::fork()? {
+                Fork::Child => {
+                    sys::die_with_parent();
+                    std::thread::sleep(delay);
+                    let error = login1::watch_lock_requests(|| {
+                        if !ask_standby(&self.socket) {
+                            tracing::error!("logind wanted a lock, but there was no answer");
+                        }
+                    });
+                    if let Err(error) = error {
+                        tracing::error!("logind can't ask for locking: {error}");
+                    }
+                    std::process::exit(1);
+                }
+                Fork::Parent(pid) => pid,
+            };
+            let handle = rustix::process::pidfd_open(pid, PidfdFlags::empty())?;
+            std::io::Result::Ok((pid, handle))
+        };
+        self.process = match start() {
+            Ok(process) => Some(process),
+            Err(error) => {
+                tracing::error!("logind can't ask for locking: {error}");
+                None
+            }
+        };
+    }
+
+    /// Starts another one if it ended.
+    fn check(&mut self) {
+        let Some((pid, _)) = &self.process else {
+            return self.start(Duration::ZERO);
+        };
+        let ended = rustix::process::waitpid(Some(*pid), WaitOptions::NOHANG);
+        if !matches!(ended, Ok(None)) {
+            self.start(Duration::from_secs(1));
+        }
+    }
 }
 
 impl Supervisor {
@@ -144,8 +207,7 @@ impl Supervisor {
                     (None, Duration::ZERO)
                 }
             };
-            // One that waited for hours and then crashed says nothing about the next one
-            if !lock.asked && lived > Duration::from_mins(1) {
+            if lived > WORKS {
                 lock.crashes = 0;
             }
             match lock.ended(code) {
@@ -163,6 +225,9 @@ impl Supervisor {
     /// Runs one lock screen until it ends. Returns its exit code, and how long it ran.
     fn child(&mut self, lock: &mut Lock) -> std::io::Result<(Option<i32>, Duration)> {
         let start = Instant::now();
+        if let Some(watcher) = &mut self.watcher {
+            watcher.check();
+        }
         let (progress, says) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
         let child = match sys::fork()? {
             Fork::Child => {
@@ -175,7 +240,11 @@ impl Supervisor {
         let mut progress = std::fs::File::from(progress);
         let mut byte = [0];
         // Until it ends, and its processes with it
-        while progress.read_exact(&mut byte).is_ok() {
+        loop {
+            self.watch_until(&progress);
+            if progress.read_exact(&mut byte).is_err() {
+                break;
+            }
             lock.progress(byte[0]);
             if byte[0] == SHOWN
                 && let Some(waiting) = self.waiting.take()
@@ -183,18 +252,33 @@ impl Supervisor {
                 let _ = rustix::io::write(&waiting, &[SHOWN]);
             }
         }
-        let status = loop {
-            match rustix::process::waitpid(Some(child), WaitOptions::empty()) {
-                Ok(Some((_, status))) => break status,
-                Ok(None) | Err(rustix::io::Errno::INTR) => {}
-                Err(error) => return Err(error.into()),
-            }
-        };
+        let status = wait_for(child)?;
         let code = status.exit_status();
         if !matches!(code, Some(DONE | LOCK_AGAIN)) {
             log_end(status);
         }
         Ok((code, start.elapsed()))
+    }
+
+    /// Until there is something to read. Sees to it that there is a watcher.
+    fn watch_until(&mut self, progress: &std::fs::File) {
+        while let Some(watcher) = &mut self.watcher {
+            let Some((_, handle)) = &watcher.process else {
+                return;
+            };
+            let mut polls = [
+                PollFd::new(progress, PollFlags::IN),
+                PollFd::new(handle, PollFlags::IN),
+            ];
+            let polled = rustix::event::poll(&mut polls, None);
+            let [progress, ended] = polls.map(|p| !p.revents().is_empty());
+            if progress || !matches!(polled, Ok(_) | Err(rustix::io::Errno::INTR)) {
+                return;
+            }
+            if ended {
+                watcher.check();
+            }
+        }
     }
 
     /// The child.
@@ -203,14 +287,7 @@ impl Supervisor {
         if waits {
             sys::die_with_parent();
         }
-        let mut config = if lock.crashes >= CRASHES_WITH_CONFIG {
-            Config::built_in()
-        } else {
-            Config::load_or_built_in(&self.config)
-        };
-        if lock.crashes >= CRASHES_WITH_GPU {
-            config.general.renderer = Renderer::Cpu;
-        }
+        let config = config_after(lock.crashes, &self.config);
         let images = config
             .background
             .iter()
@@ -249,12 +326,89 @@ impl Supervisor {
     }
 }
 
+fn config_after(crashes: u32, file: &Path) -> Config {
+    let mut config = if crashes >= CRASHES_WITH_CONFIG {
+        Config::built_in()
+    } else {
+        Config::load_or_built_in(file)
+    };
+    if crashes >= CRASHES_WITH_GPU {
+        config.general.renderer = Renderer::Cpu;
+    }
+    config
+}
+
+fn wait_for(child: Pid) -> std::io::Result<WaitStatus> {
+    loop {
+        match rustix::process::waitpid(Some(child), WaitOptions::empty()) {
+            Ok(Some((_, status))) => return Ok(status),
+            Ok(None) | Err(rustix::io::Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// The login screen. One that crashes is replaced by another one, in the end without the GPU and the config, because
+/// without a login screen nobody can use the machine.
+pub fn greet(config: &Path) -> Result<(), Error> {
+    let mut crashes = 0;
+    loop {
+        let start = Instant::now();
+        let child = match sys::fork() {
+            Ok(Fork::Child) => {
+                sys::die_with_parent();
+                let options = ui::Options {
+                    config: config_after(crashes, config),
+                    files: Vec::new(),
+                    relock: false,
+                    waits: false,
+                    requests: None,
+                    progress: Box::new(|_| {}),
+                };
+                std::process::exit(match ui::greet(options) {
+                    Ok(_) => DONE,
+                    Err(error) => {
+                        tracing::error!("{error}");
+                        match error {
+                            ui::Error::Connect(_) => NO_COMPOSITOR,
+                            _ => 1,
+                        }
+                    }
+                });
+            }
+            Ok(Fork::Parent(child)) => child,
+            Err(error) => {
+                tracing::error!("can't start the login screen: {error}");
+                return Err(Error::Crashed);
+            }
+        };
+        let status = wait_for(child).map_err(|_| Error::Crashed)?;
+        match status.exit_status() {
+            Some(DONE) => return Ok(()),
+            Some(NO_COMPOSITOR) => return Err(Error::NoCompositor),
+            _ => log_end(status),
+        }
+        crashes = if start.elapsed() > WORKS {
+            1
+        } else {
+            crashes + 1
+        };
+        if crashes >= CRASHES_UNLOCKED {
+            // Then greetd starts everything again
+            if let Err(error) = ui::end_compositor() {
+                tracing::error!("can't end the compositor: {error}");
+            }
+            return Err(Error::Crashed);
+        }
+    }
+}
+
 fn log_end(status: WaitStatus) {
     if let Some(signal) = status.terminating_signal() {
-        tracing::error!("the lock screen was killed by signal {signal}");
+        tracing::error!("the screen was killed by signal {signal}");
     } else {
         let code = status.exit_status().unwrap_or(-1);
-        tracing::error!("the lock screen exited with {code}");
+        tracing::error!("the screen exited with {code}");
     }
 }
 
@@ -321,10 +475,13 @@ pub fn lock_in_background(config: PathBuf) -> Result<(), Error> {
                     config,
                     standby: None,
                     waiting: Some(writer),
+                    watcher: None,
                 };
-                if let Err(error) = supervisor.run() {
+                let result = supervisor.run();
+                let byte = result.map_or_else(error_byte, |()| UNLOCKED);
+                let _ = std::fs::File::from(failed).write_all(&[byte]);
+                if let Err(error) = result {
                     tracing::error!("{error}");
-                    let _ = std::fs::File::from(failed).write_all(&[error_byte(error)]);
                     std::process::exit(1);
                 }
                 std::process::exit(0);
@@ -337,10 +494,11 @@ pub fn lock_in_background(config: PathBuf) -> Result<(), Error> {
     })?;
     let mut byte = [0];
     match reader.map(|reader| std::fs::File::from(reader).read_exact(&mut byte)) {
-        Some(Ok(())) if byte[0] == SHOWN => Ok(()),
+        // It may be unlocked before the lock screen had faded in
+        Some(Ok(())) if matches!(byte[0], SHOWN | UNLOCKED) => Ok(()),
         Some(Ok(())) => Err(error_from(byte[0])),
-        // Unlocked before the lock screen had faded in
-        _ => Ok(()),
+        // It was killed, and who called this may be about to suspend the machine
+        _ => Err(Error::Crashed),
     }
 }
 
@@ -383,10 +541,22 @@ mod tests {
         lock.progress(ASKED);
         lock.progress(LOCKED);
         assert_eq!(lock.ended(None), NOW);
-        for _ in 0..100 {
-            assert!(matches!(lock.ended(Some(101)), Next::Again(_)));
+        for code in [Some(101), Some(DONE), Some(REFUSED), None].repeat(50) {
+            assert!(matches!(lock.ended(code), Next::Again(_)));
             assert!(lock.asked && lock.locked);
+            // The next one took over, and crashes as well
+            lock.progress(LOCKED);
         }
+        assert!(lock.crashes >= CRASHES_WITH_CONFIG, "{lock:?}");
+    }
+
+    #[test]
+    fn it_ends_when_it_was_unlocked() {
+        let mut lock = Lock::default();
+        for byte in [ASKED, LOCKED, SHOWN, UNLOCKED] {
+            lock.progress(byte);
+        }
+        assert_eq!(lock.ended(Some(DONE)), Next::Over);
     }
 
     #[test]

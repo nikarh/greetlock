@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use crate::config::Config;
-use crate::supervisor::Supervisor;
+use crate::supervisor::{Supervisor, Watcher};
 
 const HELP: &str = "\
 A lock screen, and the same as a login screen for greetd
@@ -144,6 +144,7 @@ fn lock(config: PathBuf, foreground: bool) -> Result<(), Error> {
         config,
         standby: None,
         waiting: None,
+        watcher: None,
     };
     Ok(supervisor.run()?)
 }
@@ -156,6 +157,7 @@ fn standby(config: PathBuf) -> Result<(), Error> {
         config,
         standby: Some(supervisor::listen(&path)?),
         waiting: None,
+        watcher: Some(Watcher::new(path.clone())),
     };
     let result = supervisor.run();
     let _ = std::fs::remove_file(path);
@@ -164,15 +166,7 @@ fn standby(config: PathBuf) -> Result<(), Error> {
 
 fn greeter(config: &std::path::Path) -> Result<(), Error> {
     sys::close_memory()?;
-    ui::greet(ui::Options {
-        config: Config::load_or_built_in(config),
-        files: Vec::new(),
-        relock: false,
-        waits: false,
-        requests: None,
-        progress: Box::new(|_| {}),
-    })?;
-    Ok(())
+    Ok(supervisor::greet(config)?)
 }
 
 fn check(file: &std::path::Path) -> Result<(), Error> {

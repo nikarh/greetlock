@@ -13,6 +13,10 @@ const GREETD: &str = "/etc/greetd/config.toml";
 pub enum Error {
     #[error("{0:?} isn't SESSION:USER")]
     Instance(String),
+    #[error("logind: {0}")]
+    Logind(String),
+    #[error("session {0:?} isn't on the screen, or there is a login screen already")]
+    From(String),
     #[error("there is no user {0:?}")]
     User(String),
     #[error("{}: {error}", path.display())]
@@ -32,6 +36,9 @@ pub fn write(instance: &str, output: &Path) -> Result<(), Error> {
     let (from, user) = parse(instance)?;
     if !crate::users::all(&[]).iter().any(|u| u.name == user) {
         return Err(Error::User(user.into()));
+    }
+    if !crate::login1::may_open_greeter(from).map_err(|e| Error::Logind(e.to_string()))? {
+        return Err(Error::From(from.into()));
     }
     let text = std::fs::read_to_string(GREETD).map_err(|e| file(Path::new(GREETD))(&e))?;
     let config = convert(&text, from, user)?;
