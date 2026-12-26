@@ -33,8 +33,8 @@ On Hyprland set `misc:allow_session_lock_restore = true`. Without it a lock scre
 
 ## Install
 
-There are no packages yet. `cargo build --release`, which needs the development files of fontconfig, PAM and
-libxkbcommon, and then from `dist/`:
+There are no packages yet. `cargo build --release`, which needs glibc 2.36 and the development files of
+fontconfig, libdbus, PAM and libxkbcommon, and then from `dist/`:
 
 | File | Goes to | For |
 |---|---|---|

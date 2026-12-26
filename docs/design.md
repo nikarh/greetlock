@@ -93,3 +93,13 @@ have open loses their work. They count for the login screen.
 
 Closed memory relies on Yama (`kernel.yama.ptrace_scope` of at least 1, the default of most distributions) for the moment
 in which the compositor may look who connects. Without it the compositor can't look.
+
+## Dependencies
+
+What the system has anyway, and has to agree with the rest of the desktop, comes from the system: Wayland, EGL and the
+driver, PAM, fontconfig, xkbcommon, libdbus, and the time zone from the C library. The rest is compiled in:
+
+- The decoders for PNG, JPEG and WebP. They read files that users choose, on the login screen, so they are in Rust. A
+  picture that makes one panic is only a missing picture, which is why the release build still unwinds.
+- Shaping and drawing text (cosmic-text). Pango would be another 24 libraries in the process that holds the password,
+  and all of them would have to be in the initramfs for a boot screen.
