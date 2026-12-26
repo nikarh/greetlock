@@ -91,7 +91,7 @@ fn run() -> Result<(), Error> {
         return say(HELP);
     }
     if arguments.contains(["-V", "--version"]) {
-        return say(concat!("greetlock ", env!("CARGO_PKG_VERSION"), "\n"));
+        return say(concat!("greetlock ", env!("GREETLOCK_VERSION"), "\n"));
     }
     let file: PathBuf = arguments
         .opt_value_from_os_str("--config", |path| {
