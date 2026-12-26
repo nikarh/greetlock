@@ -1,0 +1,333 @@
+"""Disposable virtual machines for the end-to-end tests.
+
+Everything that needs root, a seat or a real login (greetd, PAM, logind, polkit, the compositors) only ever runs in
+these, never on the machine that runs the tests. QEMU runs as the current user and reaches the host only through
+user-mode networking, for SSH.
+
+Keys are pressed on the virtual keyboard and the screen is read from the virtual graphics card, both from outside of
+the VM: a test sees and does what a person in front of the machine would, whatever the compositor says about itself.
+
+    python3 e2e/vm.py provision      make the image (once, a few minutes)
+    python3 e2e/vm.py shell NAME     boot a VM and open a shell in it
+    python3 e2e/vm.py up NAME        keep one running, for VM.attach
+"""
+
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+IMAGE_URL = "https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2"
+STATE = Path(os.environ.get("GREETLOCK_VM_DIR", Path.home() / ".cache/greetlock-e2e"))
+KEY = STATE / "id_ed25519"
+
+# swaybg shows the "desktop" whose color must never be seen while locked. python-dbus is for the fake fprintd.
+PACKAGES = """
+sway hyprland niri labwc cage swaybg swaylock foot grim wlr-randr greetd polkit pam mesa ttf-dejavu cantarell-fonts
+fontconfig python-dbus python-gobject strace gdb jq wayland-utils
+""".split()
+
+USERS = {"alice": "Alice Liddell", "bob": "Bob Builder", "carol": "Carol Danvers"}
+
+# US layout: what to press for a character
+SHIFTED = dict(zip('!@#$%^&*()_+{}|:"<>?~', "1234567890-=[]\\;',./`"))
+KEYS = {
+    " ": "spc", "\n": "ret", "-": "minus", "=": "equal", "[": "bracket_left", "]": "bracket_right", ";": "semicolon",
+    "'": "apostrophe", ",": "comma", ".": "dot", "/": "slash", "\\": "backslash", "`": "grave_accent", "\t": "tab",
+}
+
+
+def log(text):
+    print(f"[vm] {text}", file=sys.stderr, flush=True)
+
+
+def run(*args, **kwargs):
+    return subprocess.run([str(a) for a in args], check=True, **kwargs)
+
+
+def user_data():
+    users = "\n".join(
+        f"  - {{name: {name}, gecos: {gecos}, shell: /bin/bash, lock_passwd: true}}" for name, gecos in USERS.items()
+    )
+    passwords = "\n".join(f"  - echo '{name}:{name}-pass' | chpasswd" for name in USERS)
+    packages = "\n".join(f"  - {p}" for p in PACKAGES)
+    return f"""#cloud-config
+users:
+  - name: arch
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    ssh_authorized_keys: [{KEY.with_suffix(".pub").read_text().strip()}]
+{users}
+package_update: true
+package_upgrade: true
+packages:
+{packages}
+runcmd:
+{passwords}
+  - systemctl set-default multi-user.target
+  # Provisioned once: later boots of the image don't run cloud-init again
+  - touch /etc/cloud/cloud-init.disabled
+  - touch /var/lib/greetlock-e2e-ready
+"""
+
+
+def image_path():
+    if not KEY.exists():
+        STATE.mkdir(parents=True, exist_ok=True)
+        run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", KEY)
+    digest = hashlib.sha256((user_data() + IMAGE_URL).encode()).hexdigest()[:16]
+    return STATE / f"arch-{digest}.qcow2"
+
+
+def provision():
+    """The image all VMs start from. Made again when what goes into it changes."""
+    image = image_path()
+    with open(STATE / "provision.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if image.exists():
+            return image
+        base = STATE / "arch-cloud.qcow2"
+        if not base.exists():
+            log(f"downloading {IMAGE_URL}")
+            run("curl", "-fL", "--no-progress-meter", "-o", f"{base}.part", IMAGE_URL)
+            os.rename(f"{base}.part", base)
+        log(f"provisioning {image.name}, a few minutes, once")
+        with VM("provision", backing=base, seed=True) as vm:
+            vm.wait_for("test -f /var/lib/greetlock-e2e-ready", 1500, 5)
+            vm.root("cloud-init clean --logs >/dev/null 2>&1; fstrim -a; systemctl poweroff", check=False)
+            vm.process.wait(120)
+            run("qemu-img", "convert", "-O", "qcow2", vm.disk, f"{image}.part")
+        os.rename(f"{image}.part", image)
+        log("provisioned")
+    return image
+
+
+class Failed(Exception):
+    pass
+
+
+class Screen:
+    """What the virtual graphics card shows."""
+
+    def __init__(self, path):
+        self.path = path
+        data = path.read_bytes()
+        magic, size, _, self.pixels = data.split(b"\n", 3)
+        assert magic == b"P6", magic
+        self.width, self.height = map(int, size.split())
+
+    def at(self, x, y):
+        """The color at a place given in parts of the screen, or in pixels."""
+        x = int(x * self.width) if isinstance(x, float) else x
+        y = int(y * self.height) if isinstance(y, float) else y
+        i = (y * self.width + x) * 3
+        return tuple(self.pixels[i : i + 3])
+
+    def count(self, color, tolerance=0):
+        """How many pixels have this color."""
+        if tolerance == 0:
+            wanted, count, i = bytes(color), 0, self.pixels.find(bytes(color))
+            while i != -1:
+                if i % 3 == 0:
+                    count += 1
+                    i = self.pixels.find(wanted, i + 3)
+                else:
+                    i = self.pixels.find(wanted, i + 1)
+            return count
+        r, g, b = self.pixels[0::3], self.pixels[1::3], self.pixels[2::3]
+        return sum(
+            abs(x - color[0]) <= tolerance and abs(y - color[1]) <= tolerance and abs(z - color[2]) <= tolerance
+            for x, y, z in zip(r, g, b)
+        )
+
+
+class VM:
+    def __init__(self, name, backing=None, seed=False, memory="3G", cpus=2):
+        self.name, self.backing, self.seed = name, backing, seed
+        self.memory, self.cpus = memory, cpus
+        self.dir = STATE / f"vm-{name}"
+        self.disk = self.dir / "disk.qcow2"
+        self.process = None
+        self.qmp = None
+
+    def __enter__(self):
+        try:
+            self.boot()
+        except BaseException:
+            self.stop()
+            raise
+        return self
+
+    def __exit__(self, *_):
+        self.stop()
+
+    def boot(self):
+        backing = self.backing or provision()
+        shutil.rmtree(self.dir, ignore_errors=True)
+        self.dir.mkdir(parents=True)
+        run("qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", backing, self.disk, "20G")
+        with contextlib.closing(socket.socket()) as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        (self.dir / "port").write_text(str(self.port))
+        args = [
+            "qemu-system-x86_64", "-name", f"greetlock-{self.name}", "-machine", "q35,accel=kvm", "-cpu", "host",
+            "-smp", self.cpus, "-m", self.memory,
+            # Nothing in here has to survive the VM
+            "-drive", f"file={self.disk},if=virtio,discard=unmap,cache=unsafe",
+            "-netdev", f"user,id=net,hostfwd=tcp:127.0.0.1:{self.port}-:22", "-device", "virtio-net-pci,netdev=net",
+            "-vga", "none", "-device", "virtio-gpu-pci,xres=1280,yres=800", "-device", "virtio-keyboard-pci",
+            "-device", "virtio-tablet-pci",
+            "-display", "none", "-serial", f"file:{self.dir}/console.log",
+            "-qmp", f"unix:{self.dir}/qmp.sock,server=on,wait=off",
+        ]
+        if self.seed:
+            seed = self.dir / "seed"
+            seed.mkdir()
+            (seed / "meta-data").write_text("instance-id: greetlock-e2e\nlocal-hostname: greetlock-e2e\n")
+            (seed / "user-data").write_text(user_data())
+            iso = shutil.which("genisoimage") or shutil.which("mkisofs")
+            run(iso, "-quiet", "-output", self.dir / "seed.iso", "-volid", "cidata", "-joliet", "-rock",
+                seed / "user-data", seed / "meta-data")
+            args += ["-drive", f"file={self.dir}/seed.iso,if=virtio,media=cdrom"]
+        # From e2e/qemu-modules.sh, where QEMU's graphics card isn't installed
+        modules = {"QEMU_MODULE_DIR": str(STATE / "modules")} if (STATE / "modules").is_dir() else {}
+        self.process = subprocess.Popen([str(a) for a in args], stdin=subprocess.DEVNULL, env=os.environ | modules)
+        self.connect_qmp()
+        self.wait_for("true", 180, 0.5)
+
+    @classmethod
+    def attach(cls, name):
+        """A VM that another process keeps running, see `up`."""
+        vm = cls(name)
+        vm.port = int((vm.dir / "port").read_text())
+        vm.connect_qmp()
+        return vm
+
+    def stop(self):
+        if self.process and self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+        subprocess.run([*self.ssh_command(), "-O", "exit", "arch@127.0.0.1"], capture_output=True) if self.process else None
+        with contextlib.suppress(FileNotFoundError):
+            self.disk.unlink()
+
+    def is_over(self):
+        return self.process is not None and self.process.poll() is not None
+
+    # Commands
+
+    def ssh_command(self):
+        return [
+            "ssh", "-i", str(KEY), "-p", str(self.port), "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "IdentitiesOnly=yes",
+            "-o", "ConnectTimeout=5", "-o", "ControlMaster=auto", "-o", f"ControlPath={self.dir}/ssh.sock",
+            "-o", "ControlPersist=60",
+        ]
+
+    def sh(self, command, check=True, timeout=60, input=None):
+        """Runs a command as the user of the image, who can use sudo. Returns what it printed."""
+        result = subprocess.run([*self.ssh_command(), "arch@127.0.0.1", command], capture_output=True, text=True,
+                                timeout=timeout, input=input)
+        if check and result.returncode != 0:
+            raise Failed(f"`{command}` exited with {result.returncode}: {result.stdout}{result.stderr}")
+        return result.stdout.strip()
+
+    def root(self, command, **kwargs):
+        return self.sh(f"sudo bash -c {shlex.quote(command)}", **kwargs)
+
+    def write(self, path, text, mode="644"):
+        self.root(f"mkdir -p {shlex.quote(os.path.dirname(path))} && cat > {path} && chmod {mode} {path}", input=text)
+
+    def put(self, local, remote, mode="755"):
+        data = Path(local).read_bytes()
+        command = f"mkdir -p {os.path.dirname(remote)}; rm -f {remote}; cat > {remote} && chmod {mode} {remote}"
+        subprocess.run([*self.ssh_command(), "arch@127.0.0.1", f"sudo bash -c {shlex.quote(command)}"], check=True,
+                       input=data)
+
+    def wait_for(self, command, seconds=20, every=0.2):
+        """Until the command succeeds."""
+        deadline = time.monotonic() + seconds
+        while True:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                if subprocess.run([*self.ssh_command(), "arch@127.0.0.1", f"sudo bash -c {shlex.quote(command)}"],
+                                  capture_output=True, timeout=20).returncode == 0:
+                    return
+            if self.is_over():
+                raise Failed(f"the VM exited, see {self.dir}/console.log")
+            if time.monotonic() > deadline:
+                raise Failed(f"`{command}` didn't succeed within {seconds} s")
+            time.sleep(every)
+
+    # Keyboard and screen
+
+    def connect_qmp(self):
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                self.qmp_socket = socket.socket(socket.AF_UNIX)
+                self.qmp_socket.connect(f"{self.dir}/qmp.sock")
+                break
+            except (FileNotFoundError, ConnectionRefusedError):
+                if time.monotonic() > deadline or self.is_over():
+                    raise Failed("QEMU didn't start") from None
+                time.sleep(0.05)
+        self.qmp = self.qmp_socket.makefile("rw")
+        self.qmp.readline()
+        self.command("qmp_capabilities")
+
+    def command(self, name, **arguments):
+        self.qmp.write(json.dumps({"execute": name, "arguments": arguments}) + "\n")
+        self.qmp.flush()
+        while True:
+            answer = json.loads(self.qmp.readline())
+            if "return" in answer:
+                return answer["return"]
+            if "error" in answer:
+                raise Failed(f"{name}: {answer['error']['desc']}")
+
+    def press(self, *keys, hold=30):
+        """Presses keys together, by QEMU's names for them."""
+        self.command("send-key", keys=[{"type": "qcode", "data": k} for k in keys], **{"hold-time": hold})
+        time.sleep(hold / 1000 + 0.03)
+
+    def type(self, text):
+        for c in text:
+            shift = c.isupper() or c in SHIFTED
+            c = SHIFTED.get(c, c.lower())
+            self.press(*(["shift"] if shift else []), KEYS.get(c, c))
+
+    def screen(self, name="screen"):
+        path = self.dir / f"{name}.ppm"
+        self.command("screendump", filename=str(path))
+        return Screen(path)
+
+    def png(self, path):
+        """A picture of the screen to look at."""
+        self.command("screendump", filename=str(path), format="png")
+
+
+if __name__ == "__main__":
+    match sys.argv[1:]:
+        case ["provision"]:
+            provision()
+        case ["shell", name]:
+            with VM(name) as machine:
+                subprocess.run([*machine.ssh_command(), "arch@127.0.0.1"], check=False)
+        case ["up", name]:
+            with VM(name) as machine:
+                # QEMU talks to one client at a time
+                machine.qmp.close()
+                machine.qmp_socket.close()
+                log("up")
+                machine.process.wait()
+        case _:
+            sys.exit(__doc__)
