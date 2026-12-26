@@ -81,7 +81,7 @@ impl Painter {
 struct Prepared<'a> {
     op: &'a Op,
     area: Rect,
-    pixels: Option<std::cell::Ref<'a, Vec<u8>>>,
+    pixels: Option<std::cell::Ref<'a, [u8]>>,
     gradient: Vec<Pixel>,
 }
 

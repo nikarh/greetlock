@@ -8,11 +8,11 @@
 )]
 
 pub mod cpu;
+mod decode;
 pub mod gl;
 pub mod text;
 
 use std::cell::{Ref, RefCell};
-use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -81,13 +81,22 @@ impl Rect {
     }
 }
 
-/// An image in memory: RGBA with 8 bits each, premultiplied, from the top left corner.
+/// An image in memory, from the top left corner.
 pub struct Bitmap {
     /// Painters remember what they made of it by this
     id: u64,
     width: u32,
     height: u32,
-    pixels: RefCell<Vec<u8>>,
+    /// It is drawn smaller than it is, not pixel by pixel
+    scaled: bool,
+    pixels: RefCell<Memory>,
+}
+
+enum Memory {
+    /// RGBA with 8 bits each, premultiplied
+    Rgba(Vec<u8>),
+    /// Of the compositor, opaque and only for the GPU: 4 bytes per pixel, and which of them are red, green and blue
+    Shared(Box<dyn AsRef<[u8]>>, [usize; 3]),
 }
 
 /// What another thread can hand over.
@@ -95,34 +104,6 @@ pub struct Pixels {
     pub width: u32,
     pub height: u32,
     pub data: Vec<u8>,
-}
-
-impl Pixels {
-    /// Reads a PNG, JPEG or WebP file.
-    pub fn open(path: &Path) -> Result<Self, String> {
-        let error = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-        let image = image::ImageReader::open(path)
-            .and_then(image::ImageReader::with_guessed_format)
-            .map_err(|e| error(&e))?
-            .decode()
-            .map_err(|e| error(&e))?
-            .into_rgba8();
-        let (width, height) = image.dimensions();
-        let mut data = image.into_raw();
-        for pixel in data.as_chunks_mut::<4>().0 {
-            let alpha = u16::from(pixel[3]);
-            if alpha != 255 {
-                for channel in &mut pixel[..3] {
-                    *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
-                }
-            }
-        }
-        Ok(Self {
-            width,
-            height,
-            data,
-        })
-    }
 }
 
 impl From<Pixels> for Bitmap {
@@ -133,29 +114,57 @@ impl From<Pixels> for Bitmap {
             mut data,
         }: Pixels,
     ) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
         data.resize(width as usize * height as usize * 4, 0);
-        Self {
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
-            width,
-            height,
-            pixels: RefCell::new(data),
-        }
+        Self::new((width, height), Memory::Rgba(data))
     }
 }
 
 impl Bitmap {
+    fn new((width, height): (u32, u32), pixels: Memory) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            width,
+            height,
+            scaled: false,
+            pixels: RefCell::new(pixels),
+        }
+    }
+
+    /// Goes to the GPU as it is, without a copy on the way. None if there are too few bytes.
+    pub fn shared(
+        size: (u32, u32),
+        pixels: Box<dyn AsRef<[u8]>>,
+        channels: [usize; 3],
+    ) -> Option<Self> {
+        let length = size.0 as usize * size.1 as usize * 4;
+        let enough = (*pixels).as_ref().len() >= length && channels.iter().all(|c| *c < 4);
+        enough.then(|| Self::new(size, Memory::Shared(pixels, channels)))
+    }
+
+    /// For one that is drawn in other sizes.
+    pub fn scaled(self) -> Self {
+        Self {
+            scaled: true,
+            ..self
+        }
+    }
+
     pub fn size(&self) -> (f32, f32) {
         (self.width as f32, self.height as f32)
     }
 
-    fn pixels(&self) -> Ref<'_, Vec<u8>> {
-        self.pixels.borrow()
+    /// RGBA. Empty if only the GPU has it.
+    fn pixels(&self) -> Ref<'_, [u8]> {
+        Ref::map(self.pixels.borrow(), |pixels| match pixels {
+            Memory::Rgba(data) => data.as_slice(),
+            Memory::Shared(..) => &[],
+        })
     }
 
     /// Frees the memory once a painter has its own copy, a wallpaper is large.
     fn forget_pixels(&self) {
-        self.pixels.take();
+        self.pixels.replace(Memory::Rgba(Vec::new()));
     }
 }
 

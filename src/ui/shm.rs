@@ -95,6 +95,13 @@ impl Buffer {
     }
 }
 
+impl AsRef<[u8]> for Buffer {
+    fn as_ref(&self) -> &[u8] {
+        // SAFETY: as above, and nothing writes into it: `data` needs it exclusively, the compositor is done with it.
+        unsafe { std::slice::from_raw_parts(self.memory.as_ptr(), self.len) }
+    }
+}
+
 impl Drop for Buffer {
     fn drop(&mut self) {
         self.buffer.destroy();

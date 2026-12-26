@@ -1,0 +1,254 @@
+//! Pictures from PNG, JPEG and WebP files, straight to what the painters need.
+
+use std::fmt::Display;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Seek};
+use std::path::Path;
+
+use image_webp::WebPDecoder;
+use png::{ColorType, Transformations};
+use zune_core::colorspace::ColorSpace;
+use zune_core::options::DecoderOptions;
+use zune_jpeg::JpegDecoder;
+
+use super::Pixels;
+
+/// Of the pixels in bytes. Some of the pictures are of the user's choice
+const MOST: usize = 512 << 20;
+
+impl Pixels {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let error = |e: &dyn Display| format!("{}: {e}", path.display());
+        let file = File::open(path).map_err(|e| error(&e))?;
+        decode(BufReader::with_capacity(1 << 16, file)).map_err(|e| error(&e))
+    }
+}
+
+fn decode(mut file: impl BufRead + Seek) -> Result<Pixels, String> {
+    match file.fill_buf().map_err(|e| e.to_string())? {
+        [0x89, b'P', b'N', b'G', ..] => decode_png(file),
+        [0xFF, 0xD8, 0xFF, ..] => decode_jpeg(file),
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => decode_webp(file),
+        _ => Err("not a PNG, JPEG or WebP picture".into()),
+    }
+}
+
+/// Room for all pixels.
+fn memory(width: usize, height: usize) -> Result<Vec<u8>, String> {
+    let length = width.checked_mul(height).and_then(|p| p.checked_mul(4));
+    length
+        .filter(|length| (1..=MOST).contains(length))
+        .map(|length| vec![0; length])
+        .ok_or_else(|| format!("{width}x{height} pixels are too many"))
+}
+
+fn decode_png(file: impl BufRead + Seek) -> Result<Pixels, String> {
+    let error = |e: png::DecodingError| e.to_string();
+    let mut decoder = png::Decoder::new(file);
+    decoder.set_transformations(Transformations::normalize_to_color8() | Transformations::ALPHA);
+    decoder.set_ignore_text_chunk(true);
+    let mut reader = decoder.read_info().map_err(error)?;
+    let (width, height) = reader.info().size();
+    let mut data = memory(width as usize, height as usize)?;
+    if reader.output_buffer_size().is_none_or(|s| s > data.len()) {
+        return Err("more bytes than pixels".into());
+    }
+    let info = reader.next_frame(&mut data).map_err(error)?;
+    match info.color_type {
+        ColorType::Rgba => {}
+        ColorType::GrayscaleAlpha => {
+            widen::<2>(&mut data, |[gray, alpha]| [gray, gray, gray, alpha]);
+        }
+        other => return Err(format!("unexpected colors: {other:?}")),
+    }
+    premultiply(&mut data);
+    Ok(Pixels {
+        width,
+        height,
+        data,
+    })
+}
+
+fn decode_jpeg(file: impl BufRead + Seek) -> Result<Pixels, String> {
+    let error = |e: zune_jpeg::errors::DecodeErrors| e.to_string();
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut decoder = JpegDecoder::new_with_options(file, options);
+    decoder.decode_headers().map_err(error)?;
+    let (width, height) = decoder.dimensions().ok_or("no size")?;
+    let mut data = memory(width, height)?;
+    if decoder.output_buffer_size() != Some(data.len()) {
+        return Err("unexpected colors".into());
+    }
+    decoder.decode_into(&mut data).map_err(error)?;
+    Ok(Pixels {
+        width: width as u32,
+        height: height as u32,
+        data,
+    })
+}
+
+fn decode_webp(file: impl BufRead + Seek) -> Result<Pixels, String> {
+    let error = |e: image_webp::DecodingError| e.to_string();
+    let mut decoder = WebPDecoder::new(file).map_err(error)?;
+    decoder.set_memory_limit(MOST);
+    let (width, height) = decoder.dimensions();
+    let mut data = memory(width as usize, height as usize)?;
+    let used = decoder.output_buffer_size().ok_or("no size")?;
+    let buffer = data.get_mut(..used).ok_or("more bytes than pixels")?;
+    decoder.read_image(buffer).map_err(error)?;
+    if decoder.has_alpha() {
+        premultiply(&mut data);
+    } else {
+        widen::<3>(&mut data, |[red, green, blue]| [red, green, blue, 255]);
+    }
+    Ok(Pixels {
+        width,
+        height,
+        data,
+    })
+}
+
+/// Makes 4 bytes of each `N` at the start of `data`. From the end, so that nothing is overwritten before it is read.
+fn widen<const N: usize>(data: &mut [u8], pixel: impl Fn([u8; N]) -> [u8; 4]) {
+    for i in (0..data.len() / 4).rev() {
+        let from = data.get(i * N..).and_then(|d| d.first_chunk::<N>());
+        let Some(wide) = from.map(|from| pixel(*from)) else {
+            continue;
+        };
+        if let Some(to) = data.get_mut(i * 4..).and_then(|d| d.first_chunk_mut::<4>()) {
+            *to = wide;
+        }
+    }
+}
+
+fn premultiply(data: &mut [u8]) {
+    for pixel in data.as_chunks_mut::<4>().0 {
+        let alpha = u16::from(pixel[3]);
+        if alpha != 255 {
+            for channel in &mut pixel[..3] {
+                *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn png(colors: ColorType, data: &[u8]) -> Vec<u8> {
+        let mut file = Vec::new();
+        let mut encoder = png::Encoder::new(&mut file, 2, 1);
+        encoder.set_color(colors);
+        if colors == ColorType::Indexed {
+            encoder.set_palette(vec![1, 2, 3, 200, 100, 50]);
+            encoder.set_trns(vec![255, 51]);
+        }
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(data).unwrap();
+        writer.finish().unwrap();
+        file
+    }
+
+    fn webp(colors: image_webp::ColorType, data: &[u8]) -> Vec<u8> {
+        let mut file = Vec::new();
+        let encoder = image_webp::WebPEncoder::new(&mut file);
+        encoder.encode(data, 2, 1, colors).unwrap();
+        file
+    }
+
+    fn pixels(file: &[u8]) -> Vec<u8> {
+        let pixels = decode(Cursor::new(file)).unwrap();
+        assert_eq!(
+            pixels.data.len(),
+            pixels.width as usize * pixels.height as usize * 4
+        );
+        pixels.data
+    }
+
+    #[test]
+    fn all_kinds_of_colors() {
+        // One opaque pixel, and one with an alpha of 20 % where there is one
+        for (colors, data, expected) in [
+            (
+                ColorType::Rgb,
+                &[1, 2, 3, 200, 100, 50][..],
+                [200, 100, 50, 255],
+            ),
+            (
+                ColorType::Rgba,
+                &[1, 2, 3, 255, 200, 100, 50, 51],
+                [40, 20, 10, 51],
+            ),
+            (ColorType::Indexed, &[0, 1], [40, 20, 10, 51]),
+        ] {
+            let all = [&[1, 2, 3, 255][..], &expected].concat();
+            assert_eq!(pixels(&png(colors, data)), all, "{colors:?}");
+        }
+        assert_eq!(
+            pixels(&png(ColorType::Grayscale, &[7, 200])),
+            [7, 7, 7, 255, 200, 200, 200, 255]
+        );
+        assert_eq!(
+            pixels(&png(ColorType::GrayscaleAlpha, &[7, 255, 200, 51])),
+            [7, 7, 7, 255, 40, 40, 40, 51]
+        );
+        assert_eq!(
+            pixels(&webp(image_webp::ColorType::Rgb8, &[1, 2, 3, 200, 100, 50])),
+            [1, 2, 3, 255, 200, 100, 50, 255]
+        );
+        assert_eq!(
+            pixels(&webp(
+                image_webp::ColorType::Rgba8,
+                &[1, 2, 3, 255, 200, 100, 50, 51]
+            )),
+            [1, 2, 3, 255, 40, 20, 10, 51]
+        );
+    }
+
+    /// Each is 8x8 of one color, made by `ImageMagick`.
+    #[test]
+    fn all_kinds_of_jpeg() {
+        for (file, [r, g, b]) in [
+            (&include_bytes!("test/rgb.jpg")[..], [200, 100, 50]),
+            (include_bytes!("test/progressive.jpg"), [200, 100, 50]),
+            (include_bytes!("test/gray.jpg"), [120, 120, 120]),
+            (include_bytes!("test/cmyk.jpg"), [200, 100, 50]),
+        ] {
+            let data = pixels(file);
+            assert_eq!(data.len(), 8 * 8 * 4);
+            for pixel in data.as_chunks::<4>().0 {
+                for (is, wanted) in pixel.iter().zip([r, g, b, 255]) {
+                    assert!(is.abs_diff(wanted) <= 4, "{pixel:?}, not {r} {g} {b}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn broken_files_are_errors() {
+        let mut huge = png(ColorType::Rgba, &[0; 8]);
+        huge[16..24].copy_from_slice(&[0, 1, 0, 0, 0, 1, 0, 0]);
+        let whole = png(ColorType::Rgba, &[9; 8]);
+        for file in [&b""[..], b"GIF89a", b"RIFF1234WEBP", &huge, &whole[..60]] {
+            assert!(decode(Cursor::new(file)).is_err());
+        }
+        assert!(memory(1 << 16, 1 << 16).is_err());
+        assert!(memory(0, 5).is_err());
+    }
+}

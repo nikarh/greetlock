@@ -11,7 +11,7 @@ use std::rc::{Rc, Weak};
 use glow::HasContext;
 use khronos_egl as egl;
 
-use super::{Bitmap, Error, Op, Rect, to_oklab};
+use super::{Bitmap, Error, Memory, Op, Rect, to_oklab};
 use crate::config::{Blur, Color, Gradient};
 
 const PLATFORM_WAYLAND: egl::Enum = 0x31D8;
@@ -446,18 +446,28 @@ impl Gl {
         }
         // SAFETY: the context is current, and the bitmap has as many pixels as its size says. The other is transparent.
         let texture = unsafe {
-            let texture = if fits {
-                self.new_texture((width, height), Some(&bitmap.pixels()))?
-            } else {
+            let set = |name, value: u32| {
+                self.gl
+                    .tex_parameter_i32(glow::TEXTURE_2D, name, value.cast_signed());
+            };
+            let texture = if !fits {
                 self.new_texture((1, 1), Some(&[0; 4]))?
+            } else if let Memory::Shared(pixels, channels) = &*bitmap.pixels.borrow() {
+                let texture = self.new_texture((width, height), Some((**pixels).as_ref()))?;
+                let [red, green, blue] = channels.map(|c| glow::RED + c as u32);
+                set(glow::TEXTURE_SWIZZLE_R, red);
+                set(glow::TEXTURE_SWIZZLE_G, green);
+                set(glow::TEXTURE_SWIZZLE_B, blue);
+                set(glow::TEXTURE_SWIZZLE_A, glow::ONE);
+                texture
+            } else {
+                self.new_texture((width, height), Some(&bitmap.pixels()))?
             };
             // Otherwise a large wallpaper flickers and looks jagged on a small screen
-            self.gl.generate_mipmap(glow::TEXTURE_2D);
-            self.gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_MIN_FILTER,
-                glow::LINEAR_MIPMAP_LINEAR.cast_signed(),
-            );
+            if bitmap.scaled {
+                self.gl.generate_mipmap(glow::TEXTURE_2D);
+                set(glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR);
+            }
             texture
         };
         bitmap.forget_pixels();

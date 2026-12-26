@@ -18,8 +18,8 @@ use wayland_protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
 };
 
-use super::App;
 use super::shm::Buffer;
+use super::{App, Painter};
 use crate::render::{Bitmap, Pixels};
 
 /// What the compositor says about the picture while it is taken.
@@ -143,6 +143,7 @@ impl App {
 
     /// Takes the pictures that are ready and gives up on the others.
     pub fn finish_captures(&mut self) {
+        let on_gpu = matches!(self.painter, Painter::Gl(_));
         for output in &mut self.outputs {
             let Some(mut capture) = output.capture.take() else {
                 continue;
@@ -161,14 +162,14 @@ impl App {
                 tracing::warn!("a picture of the desktop took too long");
                 continue;
             }
-            output.desktop = capture.picture().map(Rc::new);
+            output.desktop = capture.picture(on_gpu).map(Rc::new);
         }
     }
 }
 
 impl Capture {
     #[allow(clippy::indexing_slicing)] // Fixed positions in 4 bytes
-    fn picture(mut self) -> Option<Bitmap> {
+    fn picture(mut self, on_gpu: bool) -> Option<Bitmap> {
         let (format, stride) = self.format?;
         let layout = layout(format)?;
         let mut buffer = self.buffer.take()?;
@@ -178,6 +179,16 @@ impl Capture {
         } else {
             stride as usize
         };
+        let transform = self.transform.unwrap_or(wl_output::Transform::Normal);
+        // Almost always. The picture is large, and somebody waits for the screen to be locked
+        if on_gpu
+            && let Layout::Bytes(channels) = layout
+            && stride == width * 4
+            && !self.upside_down
+            && transform == wl_output::Transform::Normal
+        {
+            return Bitmap::shared((buffer.width, buffer.height), Box::new(buffer), channels);
+        }
         let mut data = Vec::with_capacity(width * height * 4);
         let rows = buffer.data().chunks_exact(stride);
         let mut add = |row: &[u8]| {
@@ -207,13 +218,7 @@ impl Capture {
             height: buffer.height,
             data,
         };
-        Some(
-            turn(
-                pixels,
-                self.transform.unwrap_or(wl_output::Transform::Normal),
-            )
-            .into(),
-        )
+        Some(turn(pixels, transform).into())
     }
 }
 

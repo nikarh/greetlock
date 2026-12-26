@@ -54,7 +54,9 @@ impl Images {
     }
 
     pub fn loaded(&mut self, (path, pixels): Decoded) {
-        let image = pixels.map_or(Image::Broken, |pixels| Image::Ready(Rc::new(pixels.into())));
+        let image = pixels.map_or(Image::Broken, |pixels| {
+            Image::Ready(Rc::new(Bitmap::from(pixels).scaled()))
+        });
         self.images.insert(path, image);
     }
 
