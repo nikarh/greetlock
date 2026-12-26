@@ -1,0 +1,11 @@
+// Goes to /usr/share/polkit-1/rules.d/50-greetlock.rules
+// Whoever sits in front of the machine may open another login screen from the lock screen. Nothing else.
+
+polkit.addRule(function (action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("verb") == "start" &&
+        /^greetlock-greeter@[^\/]+\.service$/.test(action.lookup("unit")) &&
+        subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});

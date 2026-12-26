@@ -1,0 +1,4 @@
+# Goes to /usr/lib/tmpfiles.d/greetlock.conf
+# Who logged in last, and with which session
+
+d /var/lib/greetlock 0755 greeter greeter

@@ -1,0 +1,18 @@
+# A second login screen, started when somebody switches to another user from the lock screen.
+# The instance is the session they came from and the user they want: SESSION:USER
+
+[Unit]
+Description=Login screen to switch the user (%I)
+Documentation=https://github.com/nikarh/greetlock
+After=systemd-user-sessions.service systemd-logind.service dbus.service
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStartPre=/usr/bin/greetlock greetd-config %I /run/greetlock-greeter/%i.toml
+ExecStart=/usr/bin/greetd --config /run/greetlock-greeter/%i.toml
+ExecStopPost=/usr/bin/rm -f /run/greetlock-greeter/%i.toml
+# As in greetd.service
+IgnoreSIGPIPE=no
+SendSIGHUP=yes
+TimeoutStopSec=30s
+KeyringMode=shared

@@ -1,0 +1,4 @@
+#%PAM-1.0
+# Goes to /etc/pam.d/greetlock. The lock screen only asks who is there, it doesn't open a session
+
+auth     include  login
