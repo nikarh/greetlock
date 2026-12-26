@@ -242,9 +242,14 @@ impl Gl {
             for op in ops {
                 self.draw_op(size, op)?;
             }
-            self.gl.flush();
         }
         Ok(())
+    }
+
+    /// Lets the GPU start with what was drawn, which `present` does too.
+    pub fn flush(&self) {
+        // SAFETY: our context is the only one on this thread, so it is current.
+        unsafe { self.gl.flush() };
     }
 
     /// Does what is slow about these ahead of time: uploads the images and blurs them.
@@ -266,8 +271,7 @@ impl Gl {
                 }
             }
         }
-        // SAFETY: as above.
-        unsafe { self.gl.flush() };
+        self.flush();
         Ok(())
     }
 

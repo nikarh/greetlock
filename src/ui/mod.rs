@@ -331,7 +331,6 @@ pub fn lock(options: Options) -> Result<Exit, Error> {
     Ui::start(Mode::Lock, options, people, |_| Auth::Pam(pam))?.run()
 }
 
-/// Shows the login screen until a session starts.
 /// For a login screen that doesn't come up.
 pub fn end_compositor() -> Result<(), Error> {
     Ok(end_compositor_of(&Connection::connect_to_env()?)?)
@@ -345,6 +344,7 @@ fn end_compositor_of(connection: &Connection) -> io::Result<()> {
     )?)
 }
 
+/// Shows the login screen until a session starts.
 pub fn greet(options: Options) -> Result<Exit, Error> {
     let config = &options.config;
     let users = users::all(&config.general.hidden_users);
@@ -534,7 +534,9 @@ impl Ui {
         self.app.state.time = jiff::ZonedDateTime::now();
 
         if !self.app.is_lock() {
-            self.wait_until(IMAGES_TIMEOUT, |app| !app.images.are_loading())?;
+            self.wait_until(Instant::now() + IMAGES_TIMEOUT, |app| {
+                !app.images.are_loading()
+            })?;
             for id in ids {
                 self.app.show_greeter(id, &qh);
             }
@@ -550,27 +552,32 @@ impl Ui {
                 for id in &ids {
                     self.app.start_capture(*id, &qh);
                 }
-                self.wait_until(CAPTURE_TIMEOUT, |app| {
+                self.wait_until(Instant::now() + CAPTURE_TIMEOUT, |app| {
                     let mut captures = app.outputs.iter().filter_map(|o| o.capture.as_ref());
                     captures.all(capture::Capture::is_over)
                 })?;
                 self.app.finish_captures();
             }
-            self.wait_until(IMAGES_TIMEOUT, |app| !app.images.are_loading())?;
+            self.wait_until(Instant::now() + IMAGES_TIMEOUT, |app| {
+                !app.images.are_loading()
+            })?;
         }
+        // Right after the compositor drew a frame there is the most time to get ours into the next one. Two of them,
+        // since the first may have been on its way already. That one passes while ours is drawn
+        self.app.request_prelock_frames(&qh);
+        self.flush()?;
         for id in &ids {
             self.app.add_view(*id, &qh);
             self.app.draw_ahead(*id, Instant::now())?;
         }
-        // Right after the compositor drew a frame there is the most time to get ours into the next one. Two of them,
-        // since the first may have been on its way already
-        for _ in 0..2 {
-            self.app.request_prelock_frames(&qh);
-            let configured = |app: &App| {
+        let deadline = Instant::now() + PRELOCK_TIMEOUT;
+        // Once more for those that weren't ready for the first one before drawing
+        for _ in 0..3 {
+            self.wait_until(deadline, |app| {
                 let mut prelocks = app.outputs.iter().filter_map(|o| o.prelock.as_ref());
                 prelocks.all(|p| !p.is_waiting())
-            };
-            self.wait_until(PRELOCK_TIMEOUT, configured)?;
+            })?;
+            self.app.request_prelock_frames(&qh);
         }
 
         let manager = self.app.globals.lock.as_ref();
@@ -613,22 +620,28 @@ impl Ui {
         Ok(())
     }
 
-    fn wait_until(&mut self, timeout: Duration, over: impl Fn(&App) -> bool) -> Result<(), Error> {
-        let deadline = Instant::now() + timeout;
+    fn wait_until(&mut self, deadline: Instant, over: impl Fn(&App) -> bool) -> Result<(), Error> {
         while !over(&self.app) && Instant::now() < deadline {
             self.wait(Some(deadline))?;
         }
         Ok(())
     }
 
+    fn flush(&self) -> Result<(), Error> {
+        match self.connection.flush() {
+            Err(wayland_client::backend::WaylandError::Io(e))
+                if e.kind() == io::ErrorKind::WouldBlock =>
+            {
+                Ok(())
+            }
+            result => Ok(result?),
+        }
+    }
+
     /// Waits for something to happen, no longer than until the deadline, and handles it.
     fn wait(&mut self, deadline: Option<Instant>) -> Result<(), Error> {
         self.queue.dispatch_pending(&mut self.app)?;
-        match self.connection.flush() {
-            Err(wayland_client::backend::WaylandError::Io(e))
-                if e.kind() == io::ErrorKind::WouldBlock => {}
-            result => result?,
-        }
+        self.flush()?;
         let Some(guard) = self.queue.prepare_read() else {
             // There are events already
             self.queue.dispatch_pending(&mut self.app)?;
@@ -639,30 +652,27 @@ impl Ui {
             // Never too early, that would only go around once more
             Timespec::try_from(left + Duration::from_micros(500)).unwrap_or_default()
         });
-        let (wayland, pam) = {
+        let (wayland, pam, asked) = {
             let connection = guard.connection_fd();
             let nothing = self.inbox.fd();
             let pam: BorrowedFd = match &self.app.auth {
                 Auth::Pam(pam) => pam.fd(),
                 Auth::Greetd(_) => nothing,
             };
-            let mut polls = vec![
-                PollFd::from_borrowed_fd(connection, PollFlags::IN),
-                PollFd::from_borrowed_fd(self.inbox.fd(), PollFlags::IN),
-                PollFd::from_borrowed_fd(pam, PollFlags::IN),
-            ];
             // While it fades out, a request is for the next lock screen
-            if let Some(listener) = &self.listener
-                && !matches!(self.app.phase, Phase::Leaving(_))
-            {
-                polls.push(PollFd::new(listener, PollFlags::IN));
-            }
+            let listener = self
+                .listener
+                .as_ref()
+                .filter(|_| !matches!(self.app.phase, Phase::Leaving(_)))
+                .map_or(nothing, AsFd::as_fd);
+            let mut polls = [connection, nothing, pam, listener]
+                .map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN));
             match rustix::event::poll(&mut polls, timeout.as_ref()) {
                 Ok(_) | Err(rustix::io::Errno::INTR) => {}
                 Err(error) => return Err(Error::Io(error.into())),
             }
-            let ready = |i: usize| polls.get(i).is_some_and(|p| !p.revents().is_empty());
-            (ready(0), ready(2) && matches!(self.app.auth, Auth::Pam(_)))
+            let [wayland, _, pam, asked] = polls.map(|p| !p.revents().is_empty());
+            (wayland, pam, asked)
         };
         if wayland {
             match guard.read() {
@@ -679,12 +689,13 @@ impl Ui {
         while let Some(message) = self.inbox.next() {
             self.app.message(message);
         }
+        // Also true for `inbox`, which stands in for those that aren't there
         if pam && let Auth::Pam(pam) = &self.app.auth {
             // Without it nobody gets in any more: ends this process, and the next one starts a new one
             let event = pam.event()?;
             self.app.auth_event(event);
         }
-        if !matches!(self.app.phase, Phase::Standby | Phase::Leaving(_)) {
+        if asked && !matches!(self.app.phase, Phase::Standby | Phase::Leaving(_)) {
             self.app.accept(self.listener.as_ref());
         }
         Ok(())

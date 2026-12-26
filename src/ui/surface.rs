@@ -99,6 +99,8 @@ pub struct Prelock {
     pixel: Buffer,
     configured: bool,
     waiting: bool,
+    /// How many frames were asked for
+    frames: u8,
 }
 
 impl Prelock {
@@ -168,13 +170,17 @@ impl App {
             pixel,
             configured: false,
             waiting: false,
+            frames: 0,
         });
     }
 
+    /// Two of them, one after the other.
     pub fn request_prelock_frames(&mut self, qh: &QueueHandle<Self>) {
         for output in &mut self.outputs {
-            if let Some(prelock) = output.prelock.as_mut().filter(|p| !p.is_waiting()) {
+            let ready = |p: &&mut Prelock| !p.is_waiting() && p.frames < 2;
+            if let Some(prelock) = output.prelock.as_mut().filter(ready) {
                 prelock.waiting = true;
+                prelock.frames += 1;
                 prelock.surface.frame(qh, FrameOf::Prelock(output.id));
                 prelock.surface.attach(Some(&prelock.pixel.buffer), 0, 0);
                 prelock.surface.damage_buffer(0, 0, 1, 1);
@@ -327,17 +333,22 @@ impl App {
         else {
             return Ok(());
         };
-        self.draw(id, size, now)
+        self.draw(id, size, now)?;
+        // The GPU has something to do until it is shown
+        if let Painter::Gl(gl) = &self.painter {
+            gl.flush();
+        }
+        Ok(())
     }
 
     /// Draws what changed, wherever the compositor is ready for it.
     pub fn render(&mut self, now: Instant, qh: &QueueHandle<Self>) -> Result<(), Error> {
-        let ids: Vec<u32> = self.outputs.iter().map(|o| o.id).collect();
         let faded_in = self.opacity(now) >= 1.0;
-        for id in ids {
-            let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) else {
+        for index in 0..self.outputs.len() {
+            let Some(output) = self.outputs.get(index) else {
                 continue;
             };
+            let id = output.id;
             let Some(view) = &output.view else { continue };
             // An output that is off doesn't ask for frames. Once the fade is over the desktop must not wait there for
             // somebody to wake it up
