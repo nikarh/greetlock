@@ -9,6 +9,8 @@ use dbus::MessageType;
 use dbus::arg::AppendAll;
 use dbus::channel::{BusType, Channel};
 
+pub mod peer;
+
 pub use dbus::arg;
 pub use dbus::{Error, Message, Path};
 
