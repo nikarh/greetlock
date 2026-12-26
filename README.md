@@ -1,0 +1,163 @@
+# greetlock
+
+A lock screen and a login screen for Wayland that look the same, from one config.
+
+- **Lock screen** for every compositor with `ext-session-lock-v1`: sway, Hyprland, niri, labwc and others.
+- **Login screen** for [greetd](https://sr.ht/~kennylevinsen/greetd/), inside of any of them or cage.
+- **Several users**: switch to another one right from the lock screen. Your session stays locked.
+- Password, fingerprint (fprintd), and whatever else PAM asks for, such as one-time codes.
+- Drawn with OpenGL ES, or without a GPU when that doesn't work.
+
+It is young: there is no release yet.
+
+## Lock
+
+```sh
+greetlock                # returns once the screen is locked, for example for swayidle's before-sleep
+greetlock --foreground   # returns when it is unlocked
+greetlock check          # is the config fine?
+```
+
+`systemctl --user enable --now greetlock-standby` keeps a lock screen ready in the background, so that `greetlock` and
+`loginctl lock-session` lock without a noticeable delay.
+
+On Hyprland set `misc:allow_session_lock_restore = true`. Without it a lock screen that crashed can't come back.
+
+| Key | |
+|---|---|
+| Enter | check the password, or switch to the selected user |
+| Up, Down | another user |
+| Left, Right | another session, on the login screen |
+| Escape, Ctrl+U, Ctrl+Backspace | delete everything |
+| Escape on an empty field | back to your own lock screen or session |
+
+## Install
+
+There are no packages yet. `cargo build --release`, which needs the development files of fontconfig, PAM and
+libxkbcommon, and then from `dist/`:
+
+| File | Goes to | For |
+|---|---|---|
+| `config.toml` | `/etc/greetlock/` | the look |
+| `greetlock.pam` | `/etc/pam.d/greetlock` | how the lock screen checks the password |
+| `greetlock-standby.service` | `/usr/lib/systemd/user/` | locking without a delay |
+| `greetlock.tmpfiles` | `/usr/lib/tmpfiles.d/greetlock.conf` | remembering the last user and session |
+| `greetlock-greeter@.service` | `/usr/lib/systemd/system/` | switching the user |
+| `greetlock.rules` | `/usr/share/polkit-1/rules.d/50-greetlock.rules` | switching the user |
+
+## Log in
+
+greetd starts a compositor, which starts `greetlock greeter`. With sway, in `/etc/greetd/config.toml`:
+
+```toml
+[terminal]
+vt = 1
+
+[default_session]
+command = "sway --config /etc/greetd/sway.conf"
+user = "greeter"
+```
+
+and in `/etc/greetd/sway.conf`:
+
+```
+exec greetlock greeter
+```
+
+It ends the compositor when somebody logged in. The sessions are the ones in `/usr/share/wayland-sessions`.
+
+## Switch the user
+
+Up and Down on the lock screen select somebody else, Enter goes there: to their locked session, or to a login screen if
+they have none. Escape on that one goes back. Passwords are only ever typed into a program of the user they belong to,
+or into the login screen: your lock screen never sees the ones of others.
+
+It works by starting a second greetd on another virtual terminal, with the config of the first one. Set
+`switch_user = false` in `[lock]` to turn it off, and leave the unit and the polkit rule out.
+
+## Security
+
+- The compositor keeps the screen locked, whatever happens to greetlock. When it crashes or is killed, another one takes
+  over.
+- Nothing but a success of PAM or a match of fprintd unlocks. There is no signal, socket or D-Bus call for it, since
+  every program you run could use it.
+- PAM and its modules run in a process of their own.
+- Typed passwords stay in one page of memory that is not swapped, not dumped, not readable for other programs of yours,
+  and wiped once checked.
+- The config belongs to root: it says what is shown and run while the screen is locked.
+
+What it can't do: programs that run as you can still replace the `greetlock` in your `PATH` or your key bindings, talk to
+the compositor, or draw something that looks like a lock screen. See [docs/design.md](docs/design.md).
+
+## Config
+
+`/etc/greetlock/config.toml`, both for the lock and the login screen. [dist/config.toml](dist/config.toml) is the
+default and a good start. With a broken file greetlock logs the error and uses the default.
+
+Sizes are logical pixels, or parts of the screen like `"12%"`. Colors are `"#rrggbb"` or `"#rrggbbaa"`. A border color can
+be a gradient: `{ colors = ["#bd93f9", "#ff79c6"], angle = 45 }`.
+
+### `[general]`
+
+| Key | Default | |
+|---|---|---|
+| `font` | `"sans-serif"` | of all texts without one |
+| `hide_cursor` | `true` | show the pointer only over what can be clicked |
+| `ignore_empty` | `true` | Enter does nothing on an empty field |
+| `hidden_users` | `[]` | not offered on the login screen or for switching |
+| `fail_timeout` | `3000` | how long an error shows, in milliseconds |
+| `renderer` | `"auto"` | `"gl"`, `"cpu"`, or the GPU if it works |
+
+### `[lock]`
+
+| Key | Default | |
+|---|---|---|
+| `pam_service` | `"greetlock"` | |
+| `fingerprint` | `false` | also unlock with fprintd |
+| `switch_user` | `true` | |
+| `fade` | `"capture"` | from a picture of the desktop, `"compositor"` (alpha-modifier; others show black), or `"none"` |
+
+### `[greeter]`
+
+| Key | Default | |
+|---|---|---|
+| `state` | `"/var/lib/greetlock/state.toml"` | the last user and their sessions |
+| `sessions` | `["/usr/local/share/wayland-sessions", "/usr/share/wayland-sessions"]` | |
+
+### `[animation]`
+
+`fade_in`, `fade_out`, `greeter_fade_in`, `dots` and `colors`, each `{ ms = 200, curve = [0.25, 0.1, 0.25, 1.0] }`. The
+curve is a cubic Bézier as in CSS.
+
+### Widgets
+
+`[[background]]`, `[[shape]]`, `[[image]]`, `[[label]]` and `[[input]]`, as many as you like. All of them have:
+
+| Key | |
+|---|---|
+| `output` | only there: the name, or the start of the description |
+| `mode` | only on the `"lock"` or `"greeter"` screen |
+| `z` | what is in front, higher is closer |
+
+All but the background have `at = { anchor = "bottom", x = 0, y = "12%" }`: the distance from an edge (`top`, `bottom`,
+`left`, `right`), a corner (`top-left`, …) or the `center`. And all but the background and the input can have `on_click`:
+`next-user`, `previous-user`, `next-session`, `previous-session`, `suspend`, `reboot`, `power-off`.
+
+- **background**: `color`, `path` (PNG, JPEG or WebP, or `"screenshot"` for the desktop), `blur = { passes, size, noise,
+  contrast, brightness, vibrancy, vibrancy_darkness }`.
+- **shape**: `width`, `height`, `color`, `radius` (or `"round"`), `border`, `border_color`, `shadow = { size, color, x, y }`.
+- **image**: `path` (`{user}` is the login name), `size` of the shorter side, `radius`, `border`, `border_color`, `shadow`.
+- **label**: `text`, or `command = ["program", "argument"]` every `interval` seconds, `font`, `size`, `weight`, `color`,
+  `align`, `shadow`.
+- **input**: `width`, `height`, `radius`, `border`, `color`, `border_color`, `check_color`, `fail_color`, `caps_color`,
+  `text_color`, `font`, `font_size`, `weight`, `placeholder`, `check_text`, `fail_text`, `switch_text`, `dot_size`,
+  `dot_spacing`, `hide_length`, `shadow`.
+
+Texts can have variables: `{time:%H:%M}`, `{user}`, `{name}`, `{session}`, `{layout}`, `{other_layout}` (empty for the
+first one), `{prompt}`, `{error}`, `{info}`, `{fingerprint}`, `{attempts}`, `{back}`. `{error:Sorry: %s}` shows the text
+around `%s` only if there is an error.
+
+## License
+
+MIT or Apache 2.0, at your option. The blur shaders come from [hyprlock](https://github.com/hyprwm/hyprlock), under the
+BSD 3-Clause license ([LICENSE-hyprlock](LICENSE-hyprlock)).

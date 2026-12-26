@@ -1,0 +1,69 @@
+# Design
+
+## Processes
+
+```text
+greetlock ── supervisor ── lock screen ── PAM
+```
+
+- **greetlock** returns once the screen is locked.
+- **The supervisor** does nothing but start lock screens. When one dies while the screen is locked, the compositor keeps
+  it locked but nothing is left to unlock it with, so the next one takes the lock over: at once, then without the GPU,
+  then without the config. It never gives up on a screen that was locked.
+- **The lock screen** is the Wayland client. One thread around one loop, other threads only for what may block.
+- **PAM** has its own process: modules run arbitrary code, may block and may crash. It is forked before the lock screen
+  has threads, and gets answers over a socket pair, one packet each. If it dies, so does the lock screen, and the
+  supervisor starts both again.
+
+`greetlock standby` is a supervisor whose lock screen has everything ready (fonts, images on the GPU, blurs) and waits for
+a connection to `$XDG_RUNTIME_DIR/greetlock-<display>.sock`, or for the `Lock` signal of logind. `greetlock` connects, gets
+an `A` when the request arrived and an `L` when the screen is locked. Without one of them in time it locks by itself. The
+supervisor owns the socket, so that requests wait while a lock screen is replaced.
+
+## Locking
+
+1. Transparent layer surfaces tell the exact scale of each output, and the desktop is captured for the fade.
+2. The first frame is drawn into surfaces without a role yet.
+3. After the compositor drew a frame (by a frame callback of the transparent surfaces) the lock is requested, so that the
+   lock surfaces make it into the next one and there is no black frame.
+4. Passwords are checked only after `locked`. Then the compositor guarantees that nothing of the desktop is visible.
+
+Outputs that appear later get a lock surface. Until then the compositor shows them blank.
+
+## What unlocks
+
+Only `unlock` in `src/ui/mod.rs`, which is only called on a success of PAM and a match of fprintd, and only does
+something while the lock is confirmed. The `Unlock` signal of logind is ignored on purpose, as is every signal: programs
+of the user can send them. Messages of fprintd are checked to come from the owner of its name.
+
+## Memory
+
+The processes are not dumpable: no ptrace, no `/proc/<pid>/mem`, no core dumps. This is lifted during the first Wayland
+roundtrip, before anything was typed, since compositors may look into `/proc/<pid>` for who is connecting. Typed text
+lives in `Secret`, a page of its own (locked, not dumped, wiped in forks), and is wiped once it was handed over. The
+kernel's and libwayland's buffers with the key codes are out of reach.
+
+## Users
+
+A user's password goes to a process of that user, or to the login screen, never to the lock screen of somebody else. So
+switching never asks for it here:
+
+- They have a session that is locked: logind shows it (`ActivateSession`), and its own lock screen asks.
+- A login screen waits already: logind shows that.
+- Otherwise `greetlock-greeter@<session>:<user>.service` starts, a second greetd on the next free virtual terminal with
+  the config of the first. greetd itself only serves one terminal, with one session at a time. polkit allows starting
+  this unit, and nothing else, to whoever is active at the machine. `greetlock greetd-config` makes its config, as root,
+  and takes nothing but a session id and the name of an existing user.
+
+On the login screen, a user who has a session gets that instead of a second one. If it isn't locked, only after the
+password was checked by greetd.
+
+## Drawing
+
+`scene.rs` turns widgets and state into a list of operations, `render/gl.rs` or `render/cpu.rs` draws them. The second one
+needs nothing but memory: for broken graphics drivers, and later for a boot splash that runs before there are any.
+
+## Limits
+
+Programs that run as the user are not kept out by a lock screen: they can read the desktop, replace what the lock key
+starts, or draw a fake. It protects against whoever sits in front of the machine.
