@@ -167,32 +167,60 @@ print(found)
 """
 
 
+def copies(d, text):
+    """How often root finds it in the memory of greetlock."""
+    d.vm.write("/opt/e2e/read_memory.py", READ_MEMORY)
+    pids = " ".join(map(str, d.processes()))
+    return int(d.vm.root(f"python3 -I /opt/e2e/read_memory.py {text} {pids}"))
+
+
+def can_hibernate(d):
+    return d.vm.root("busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager "
+                     "CanHibernate") != 's "na"'
+
+
 @test("security")
 def typed_passwords_do_not_stay_in_memory(d):
-    d.vm.write("/opt/e2e/read_memory.py", READ_MEMORY)
-
-    def copies(text):
-        pids = " ".join(map(str, d.processes()))
-        return int(d.vm.root(f"python3 -I /opt/e2e/read_memory.py {text} {pids}"))
-
-    def can_hibernate():
-        # The kernel doesn't while there is such memory
-        return "disk" in d.vm.root("cat /sys/power/state").split()
-
+    expect(not can_hibernate(d), "this VM should not be able to hibernate")
     d.lock()
-    expect(copies("alice") > 0, "the memory can't be read at all")
-    expect(can_hibernate(), "an empty field keeps the machine from hibernating")
-    d.vm.type("zyxwvutsrq")
-    expect(copies("zyxwvutsrq") == 0, f"root found {copies('zyxwvutsrq')} copies while typing")
-    expect(not can_hibernate(), "the kernel has no secret memory")
+    expect(copies(d, "alice") > 0, "the memory can't be read at all")
+    expect(copies(d, "kfhwqpzmtb") == 0, "it is there before it was typed")
+    d.vm.type("kfhwqpzmtb")
+    expect(copies(d, "kfhwqpzmtb") == 0, "root found it while typing")
     d.vm.press("ret")
     d.wait_for_failure()
-    expect(copies("zyxwvutsrq") == 0, f"{copies('zyxwvutsrq')} copies after it was checked")
+    expect(copies(d, "kfhwqpzmtb") == 0, "a copy after it was checked")
     d.vm.type("qzjxkvbpwm")
     d.vm.press("esc")
-    expect(copies("qzjxkvbpwm") == 0, "a copy after it was deleted")
-    expect(can_hibernate(), "a deleted password keeps the machine from hibernating")
+    expect(copies(d, "qzjxkvbpwm") == 0, "a copy after it was deleted")
     d.unlock()
+
+
+@test("security")
+def hibernating_works_and_stores_no_password(d):
+    """At the moment the picture of the memory would be made, a script looks for what was typed instead."""
+    d.vm.write("/opt/e2e/read_memory.py", READ_MEMORY)
+    d.vm.write("/run/systemd/system/systemd-hibernate.service.d/test.conf", """[Service]
+ExecStart=
+ExecStart=/bin/sh -c 'python3 -I /opt/e2e/read_memory.py kfhwqpzmtb $(pgrep -x greetlock) > /tmp/hibernated'
+""")
+    # Swap for all of the memory, and a kernel that would resume from it
+    d.vm.root("truncate -s 4G /var/swap.img && losetup /dev/loop7 /var/swap.img && mkswap -q /dev/loop7 && "
+              "swapon /dev/loop7 && echo 7:7 > /sys/power/resume && systemctl daemon-reload && rm -f /tmp/hibernated")
+    try:
+        expect(can_hibernate(d), "this VM can't hibernate")
+        d.lock()
+        d.vm.type("kfhwqpzmtb")
+        expect(copies(d, "kfhwqpzmtb") == 1, "it should be in memory once, or this finds nothing")
+        d.vm.root("systemctl hibernate")
+        d.vm.wait_for("test -s /tmp/hibernated && ! systemctl is-active -q hibernate.target", 15)
+        found = d.vm.root("cat /tmp/hibernated")
+        expect(found == "0", f"{found} copies would have been written to the disk")
+        d.assert_locked()
+        d.unlock()
+    finally:
+        d.vm.root("swapoff /dev/loop7; losetup -d /dev/loop7; echo 0:0 > /sys/power/resume; rm -rf /var/swap.img "
+                  "/run/systemd/system/systemd-hibernate.service.d; systemctl daemon-reload", check=False)
 
 
 @test("security")

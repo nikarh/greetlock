@@ -1,6 +1,6 @@
-//! Typed passwords. They live in a page of their own that only this process can read, not even the kernel or root, where
-//! the kernel has `memfd_secret`. It is never swapped out, dumped or inherited by a child, never moves (nothing is left
-//! behind by growing), and is wiped as soon as it isn't needed.
+//! Typed passwords. They live in a page of their own that is never swapped out, dumped or inherited by a child, never
+//! moves (nothing is left behind by growing), and is wiped as soon as it isn't needed. If wanted, not even the kernel or
+//! root can read it.
 #![allow(unsafe_code)]
 
 use std::fmt;
@@ -11,16 +11,17 @@ use zeroize::Zeroize;
 
 const CAPACITY: usize = 4096;
 
-/// The page is only there while there is something in it: the kernel doesn't hibernate while any program has such
-/// memory, as it would have to write it to the disk.
 #[derive(Default)]
 pub struct Secret {
+    /// Only there while there is something in it
     page: Option<MmapMut>,
     len: usize,
+    unreachable: bool,
 }
 
 /// Memory that is taken out of the kernel's own page tables. So there is no `/proc/<pid>/mem`, ptrace or core dump of
-/// it, for anybody.
+/// it, for anybody. The kernel doesn't hibernate while any program has such memory, as it would have to write it to the
+/// disk.
 fn secret_page() -> std::io::Result<MmapMut> {
     // SAFETY: takes flags and returns a new file descriptor or -1.
     let file = unsafe {
@@ -40,7 +41,7 @@ fn secret_page() -> std::io::Result<MmapMut> {
     Ok(page)
 }
 
-/// For kernels before 6.5, or without it. Closed by the process not being dumpable, but root can read it.
+/// Closed by the process not being dumpable, but root can read it, and hibernating writes it to the disk.
 fn locked_page() -> std::io::Result<MmapMut> {
     let page = MmapMut::map_anon(CAPACITY)?;
     // Best effort: a low limit on locked memory is no reason not to be able to unlock
@@ -58,9 +59,29 @@ impl Secret {
         Self::default()
     }
 
+    /// Whether what is typed from the next time on, when it is empty, is out of reach for root and the kernel. The machine
+    /// can't hibernate while there is something in it then.
+    pub fn set_unreachable(&mut self, unreachable: bool) {
+        self.unreachable = unreachable;
+    }
+
+    /// What was typed, and leaves this one empty.
+    #[must_use]
+    pub fn take(&mut self) -> Self {
+        Self {
+            page: self.page.take(),
+            len: std::mem::take(&mut self.len),
+            unreachable: self.unreachable,
+        }
+    }
+
     fn page(&mut self) -> Option<&mut [u8]> {
         if self.page.is_none() {
-            let page = secret_page().or_else(|_| locked_page()).ok()?;
+            // Kernels before 6.5 may not have the first kind
+            let page = match self.unreachable.then(secret_page) {
+                Some(Ok(page)) => page,
+                _ => locked_page().ok()?,
+            };
             // Children only start other programs
             let _ = page.advise(Advice::DontFork);
             self.page = Some(page);
@@ -189,6 +210,19 @@ mod tests {
                 // An old kernel, or one that has it turned off
                 Err(error) => assert_eq!(error.raw_os_error(), Some(libc::ENOSYS)),
             }
+        }
+    }
+
+    #[test]
+    fn taking_leaves_nothing() {
+        for unreachable in [false, true] {
+            let mut secret = Secret::new();
+            secret.set_unreachable(unreachable);
+            assert!(secret.extend(b"hunter2"));
+            let taken = secret.take();
+            assert_eq!((taken.bytes(), secret.bytes()), (&b"hunter2"[..], &b""[..]));
+            assert!(secret.push('x'));
+            assert_eq!(taken.bytes(), b"hunter2");
         }
     }
 

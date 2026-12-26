@@ -56,7 +56,7 @@ use crate::auth::pam::Pam;
 use crate::auth::{Event, fingerprint};
 use crate::config::{Action, Config, Fade, Mode, Renderer, SCREENSHOT};
 use crate::images::{Decoded, Images};
-use crate::login1::{self, Presence};
+use crate::login1::{self, Presence, Sleep};
 use crate::mailbox::{Inbox, Mailbox};
 use crate::scene::{self, Field, OutputName, Scene, Size, State, Status};
 use crate::template::Variables;
@@ -140,6 +140,7 @@ enum Message {
     Presence(String, Presence),
     /// The other session or login screen is shown, or why not
     Switched(Result<(), String>),
+    Sleep(Sleep),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,6 +287,8 @@ pub struct App {
     images: Images,
     state: State,
     secret: Secret,
+    /// Or about to be. Nothing is typed
+    asleep: bool,
     auth: Auth,
     people: People,
     /// What PAM or greetd said besides the result
@@ -436,6 +439,7 @@ impl Ui {
                 time: LocalTime::now(),
             },
             secret: Secret::new(),
+            asleep: false,
             auth,
             people,
             said: String::new(),
@@ -549,6 +553,7 @@ impl Ui {
             }
             self.app.phase = Phase::Locked;
             self.app.locked_at = Some(Instant::now());
+            self.app.watch_sleep();
             return Ok(());
         }
 
@@ -983,6 +988,7 @@ impl App {
         if self.config.lock.fingerprint {
             fingerprint::start(self.mailbox.clone(), Message::Fingerprint);
         }
+        self.watch_sleep();
         tracing::info!("locked");
     }
 
@@ -1028,15 +1034,44 @@ impl App {
             }
             Message::Presence(user, presence) => self.presence(&user, presence),
             Message::Switched(result) => self.switched(result),
+            Message::Sleep(sleep) => self.sleep(sleep),
         }
         self.redraw();
+    }
+
+    fn watch_sleep(&self) {
+        let mailbox = self.mailbox.clone();
+        std::thread::spawn(move || {
+            let say = |sleep| mailbox.send(Message::Sleep(sleep));
+            if let Err(error) = login1::watch_sleep(say) {
+                tracing::warn!("can't tell when the machine sleeps: {error}");
+                say(Sleep::CanHibernate(true));
+                say(Sleep::Over);
+            }
+        });
+    }
+
+    /// Nothing that was typed gets into the picture of the memory that hibernating writes to the disk. Memory that can't
+    /// get there would do that too, but keep the machine from hibernating.
+    fn sleep(&mut self, sleep: Sleep) {
+        match sleep {
+            Sleep::CanHibernate(can) => self.secret.set_unreachable(!can),
+            Sleep::Soon(delay) => {
+                self.asleep = true;
+                self.secret.clear();
+                self.state.field.typed = 0;
+                drop(delay);
+            }
+            Sleep::Over => self.asleep = false,
+        }
     }
 
     // Keys and clicks
 
     fn key(&mut self, key: Key) {
         // Nothing is typed while it is checked, nor when it is over
-        if self.phase != Phase::Locked && self.phase != Phase::Locking
+        if self.asleep
+            || self.phase != Phase::Locked && self.phase != Phase::Locking
             || self.state.field.status == Status::Checking
         {
             return;
@@ -1255,7 +1290,7 @@ impl App {
         let answered = match &self.auth {
             Auth::Pam(pam) => pam.answer(&self.secret),
             Auth::Greetd(greetd) => {
-                let secret = std::mem::take(&mut self.secret);
+                let secret = self.secret.take();
                 if self.people.asked {
                     greetd.answer(secret);
                 } else if let Some(session) = self.people.sessions.get(self.people.session) {

@@ -3,7 +3,7 @@
 //! the login screen, never into one of this user.
 
 use greetlock_bus::Path;
-use greetlock_bus::arg::{PropMap, Variant, prop_cast};
+use greetlock_bus::arg::{OwnedFd, PropMap, Variant, prop_cast};
 use greetlock_bus::{Bus, Result};
 
 const SERVICE: &str = "org.freedesktop.login1";
@@ -224,6 +224,42 @@ pub fn watch_lock_requests(lock: impl Fn()) -> Result<()> {
         };
         if wanted(&signal) && bus.is_from(&signal, SERVICE) {
             lock();
+        }
+    }
+}
+
+pub enum Sleep {
+    /// Whether the machine can hibernate
+    CanHibernate(bool),
+    /// It sleeps once this is dropped, or after a few seconds
+    Soon(OwnedFd),
+    Over,
+}
+
+/// Only returns when it doesn't work any more.
+///
+/// logind refuses to hibernate if the kernel can't at that moment, without telling anybody that it was asked to.
+pub fn watch_sleep(say: impl Fn(Sleep)) -> Result<()> {
+    let mut bus = Bus::connect()?;
+    bus.subscribe(SERVICE, MANAGER, "PrepareForSleep")?;
+    loop {
+        let reasons = ("sleep", "greetlock", "Forget what was typed", "delay");
+        let reply = bus.call(SERVICE, MANAGER_PATH, MANAGER, "Inhibit", reasons)?;
+        let delay: OwnedFd = reply.read1()?;
+        let reply = bus.call(SERVICE, MANAGER_PATH, MANAGER, "CanHibernate", ())?;
+        say(Sleep::CanHibernate(reply.read1::<&str>()? != "na"));
+        wait_for_sleep(&mut bus, true)?;
+        say(Sleep::Soon(delay));
+        wait_for_sleep(&mut bus, false)?;
+        say(Sleep::Over);
+    }
+}
+
+fn wait_for_sleep(bus: &mut Bus, starts: bool) -> Result<()> {
+    loop {
+        let signal = bus.next_signal()?;
+        if bus.is_from(&signal, SERVICE) && signal.read1::<bool>().is_ok_and(|s| s == starts) {
+            return Ok(());
         }
     }
 }

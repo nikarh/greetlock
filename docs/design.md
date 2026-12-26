@@ -55,13 +55,16 @@ finger at a `su` that ran while the screen got locked, nor a program that says i
 
 The processes are not dumpable: no ptrace, no `/proc/<pid>/mem`, no core dumps. This is lifted during the first Wayland
 roundtrip, before anything was typed, since compositors may look into `/proc/<pid>` for who is connecting. Typed text
-lives in `Secret`, a page of its own from `memfd_secret`: the kernel takes it out of its own page tables, so not even root
-can read it from outside, and never swaps or dumps it. It is wiped once it was handed over. Without `memfd_secret` (before
-Linux 6.5) the page is locked and left out of dumps, which root can still read.
+lives in `Secret`, a page of its own (locked, not dumped, not inherited by children), and is wiped once it was handed over.
 
-The kernel doesn't hibernate while there is such a page. So there is none until the first key and after the last one is
-deleted. PAM's modules get a copy in ordinary memory while they check it, and the kernel's and libwayland's buffers with
-the key codes are out of reach.
+If the machine can't hibernate, the page of the field comes from `memfd_secret` (Linux 6.5): the kernel takes it out of its
+own page tables, so not even root can read it from outside. But the kernel doesn't hibernate while there is such a page,
+and logind then refuses without telling anybody, so there is no moment to empty the field. Where logind says that the
+machine can hibernate, the page is an ordinary one. There, as before any sleep, logind waits until the field is empty
+(an inhibitor with `delay`), so nothing that was typed is written to the disk.
+
+PAM's modules get a copy in ordinary memory while they check it, and the kernel's and libwayland's buffers with the key
+codes are out of reach.
 
 ## Users
 
