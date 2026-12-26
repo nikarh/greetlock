@@ -1,0 +1,15 @@
+# greetlock
+
+A Wayland lock screen and greetd login screen in Rust. Read `docs/design.md` before changing how processes, the lock
+or switching users work: most of it is the way it is for security.
+
+- Add dependencies with `cargo add`, never by writing version numbers. Few and light ones: this holds passwords.
+- `mise run check` (format, clippy, tests, cargo-deny) before each commit. Conventional commits, one per logical change.
+- Anything that needs root, PAM, logind, greetd or a compositor is only ever run in the VMs of `e2e/`, never on the
+  machine itself nor in a container on it. Unit tests are fine anywhere. `mise run e2e`, or `python3 -B e2e/run.py NAME`.
+- A change of what the lock screen does needs a VM test. One of security needs a test that fails without it.
+- `unsafe` only where a system interface needs it, with a comment that says why it is sound.
+- Typed text only lives in `Secret`. Never put it into a `String`, a log, an error or a message to a thread.
+- The lock screen must always come up: a broken config, a missing font or image, no GPU are no reasons not to lock.
+- Nothing on the screen moves or resizes while typing, on errors, or when the time changes.
+- Describe changes in general terms, without details of a particular machine.

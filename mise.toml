@@ -1,0 +1,33 @@
+# Rust itself comes from rust-toolchain.toml
+[tools]
+cargo-deny = "0.22.3"
+git-cliff = "2.14.2"
+
+[tasks.check]
+description = "Everything that has to pass before a commit"
+depends = ["fmt:check", "lint", "test", "deny"]
+
+[tasks.fmt]
+run = "cargo fmt"
+
+[tasks."fmt:check"]
+run = "cargo fmt --check"
+
+[tasks.lint]
+run = "cargo clippy --locked --all-targets"
+
+[tasks.test]
+run = "cargo test --locked"
+
+[tasks.build]
+run = "cargo build --release --locked"
+
+[tasks.deny]
+run = "cargo deny check"
+
+[tasks.e2e]
+description = "The end-to-end tests, in virtual machines"
+run = "python3 -B e2e/run.py"
+
+[tasks.changelog]
+run = "git cliff --offline"

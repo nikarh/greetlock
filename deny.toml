@@ -1,0 +1,27 @@
+[graph]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+confidence-threshold = 0.93
+# Permissive licenses only: greetlock is MIT OR Apache-2.0. Add one here only when a dependency needs it.
+allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib"]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+skip = [
+    { crate = "font-types@0.11", reason = "cosmic-text and its dependency swash use different versions" },
+    { crate = "read-fonts@0.37", reason = "as font-types" },
+    { crate = "skrifa@0.40", reason = "as font-types" },
+    { crate = "miniz_oxide@0.8", reason = "png and its dependency flate2 use different versions" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
