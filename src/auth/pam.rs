@@ -76,9 +76,10 @@ fn usable_service(service: &str) -> &str {
 
 /// Never empty, an empty message would look like the end.
 fn send_secret(socket: &OwnedFd, secret: &Secret) -> io::Result<()> {
-    let mut message = Secret::new()?;
-    message.extend(b"A");
-    message.extend(secret.bytes());
+    let mut message = Secret::new();
+    if !(message.extend(b"A") && message.extend(secret.bytes())) {
+        return Err(io::ErrorKind::OutOfMemory.into());
+    }
     rustix::net::send(socket, message.bytes(), SendFlags::NOSIGNAL)?;
     Ok(())
 }
@@ -91,7 +92,7 @@ fn receive_secret(socket: &OwnedFd) -> Option<Secret> {
             result => break result,
         }
     };
-    let mut secret = Secret::new().ok()?;
+    let mut secret = Secret::new();
     let complete = match received {
         Ok((len, _)) if len > 0 => secret.extend(buffer.get(1..len)?),
         _ => false,

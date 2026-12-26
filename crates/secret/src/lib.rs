@@ -1,57 +1,79 @@
-//! Typed passwords. They live in a page of their own that is never swapped out, dumped or inherited by a child, never
-//! moves (nothing is left behind by growing), and is wiped as soon as it isn't needed.
+//! Typed passwords. They live in a page of their own that only this process can read, not even the kernel or root, where
+//! the kernel has `memfd_secret`. It is never swapped out, dumped or inherited by a child, never moves (nothing is left
+//! behind by growing), and is wiped as soon as it isn't needed.
 #![allow(unsafe_code)]
 
 use std::fmt;
-use std::ptr::NonNull;
+use std::os::fd::{FromRawFd, OwnedFd};
 
-use rustix::mm::{Advice, MapFlags, ProtFlags};
+use memmap2::{Advice, MmapMut, MmapOptions};
 use zeroize::Zeroize;
 
 const CAPACITY: usize = 4096;
 
+/// The page is only there while there is something in it: the kernel doesn't hibernate while any program has such
+/// memory, as it would have to write it to the disk.
+#[derive(Default)]
 pub struct Secret {
-    page: NonNull<u8>,
+    page: Option<MmapMut>,
     len: usize,
 }
 
-// SAFETY: the page belongs to this value alone, like the memory of a `Vec`.
-unsafe impl Send for Secret {}
+/// Memory that is taken out of the kernel's own page tables. So there is no `/proc/<pid>/mem`, ptrace or core dump of
+/// it, for anybody.
+fn secret_page() -> std::io::Result<MmapMut> {
+    // SAFETY: takes flags and returns a new file descriptor or -1.
+    let file = unsafe {
+        let file = libc::syscall(libc::SYS_memfd_secret, libc::O_CLOEXEC);
+        match i32::try_from(file) {
+            Ok(file) if file >= 0 => OwnedFd::from_raw_fd(file),
+            _ => return Err(std::io::Error::last_os_error()),
+        }
+    };
+    rustix::fs::ftruncate(&file, CAPACITY as u64)?;
+    // SAFETY: nobody else has the file, and it is closed after this, so nobody can change or shrink it.
+    let mut page = unsafe { MmapOptions::new().len(CAPACITY).map_mut(&file)? };
+    // Only now the kernel looks for memory. Past the limit of locked memory touching the page would kill us, while a
+    // system call that writes to it only fails
+    rustix::rand::getrandom(&mut page[..], rustix::rand::GetRandomFlags::empty())?;
+    page.zeroize();
+    Ok(page)
+}
+
+/// For kernels before 6.5, or without it. Closed by the process not being dumpable, but root can read it.
+fn locked_page() -> std::io::Result<MmapMut> {
+    let page = MmapMut::map_anon(CAPACITY)?;
+    // Best effort: a low limit on locked memory is no reason not to be able to unlock
+    let _ = page.lock();
+    let _ = page.advise(Advice::DontDump);
+    Ok(page)
+}
 
 impl Secret {
     /// More than PAM takes. Keys past it are ignored.
     pub const MAX_TYPED: usize = 500;
 
-    pub fn new() -> std::io::Result<Self> {
-        // SAFETY: a new private mapping, wherever there is room for it.
-        let page = unsafe {
-            rustix::mm::mmap_anonymous(
-                std::ptr::null_mut(),
-                CAPACITY,
-                ProtFlags::READ | ProtFlags::WRITE,
-                MapFlags::PRIVATE,
-            )?
-        };
-        // Best effort: a low limit on locked memory is no reason not to be able to unlock
-        // SAFETY: the mapping from above.
-        unsafe {
-            let _ = rustix::mm::mlock(page, CAPACITY);
-            let _ = rustix::mm::madvise(page, CAPACITY, Advice::LinuxDontDump);
-            let _ = rustix::mm::madvise(page, CAPACITY, Advice::LinuxWipeOnFork);
-        }
-        let page = NonNull::new(page.cast()).ok_or(std::io::ErrorKind::OutOfMemory)?;
-        Ok(Self { page, len: 0 })
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    fn page(&mut self) -> &mut [u8] {
-        // SAFETY: the mapping is this long, initialized by the kernel, and borrowed along with self.
-        unsafe { std::slice::from_raw_parts_mut(self.page.as_ptr(), CAPACITY) }
+    fn page(&mut self) -> Option<&mut [u8]> {
+        if self.page.is_none() {
+            let page = secret_page().or_else(|_| locked_page()).ok()?;
+            // Children only start other programs
+            let _ = page.advise(Advice::DontFork);
+            self.page = Some(page);
+        }
+        self.page.as_deref_mut()
     }
 
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
-        // SAFETY: as above, and len never exceeds the mapping.
-        unsafe { std::slice::from_raw_parts(self.page.as_ptr(), self.len) }
+        self.page
+            .as_ref()
+            .and_then(|page| page.get(..self.len))
+            .unwrap_or_default()
     }
 
     #[must_use]
@@ -60,9 +82,13 @@ impl Secret {
     }
 
     /// False, and nothing changes, when there is no room for all of it.
+    #[must_use]
     pub fn extend(&mut self, bytes: &[u8]) -> bool {
+        if bytes.is_empty() {
+            return true;
+        }
         let (from, to) = (self.len, self.len + bytes.len());
-        let Some(room) = self.page().get_mut(from..to) else {
+        let Some(room) = self.page().and_then(|page| page.get_mut(from..to)) else {
             return false;
         };
         room.copy_from_slice(bytes);
@@ -84,15 +110,20 @@ impl Secret {
             .iter()
             .rposition(|b| b & 0xC0 != 0x80)
             .unwrap_or(0);
-        let len = self.len;
-        if let Some(removed) = self.page().get_mut(end..len) {
+        if end == 0 {
+            return self.clear();
+        }
+        let page = self.page.as_deref_mut();
+        if let Some(removed) = page.and_then(|page| page.get_mut(end..self.len)) {
             removed.zeroize();
         }
         self.len = end;
     }
 
     pub fn clear(&mut self) {
-        self.page().zeroize();
+        if let Some(mut page) = self.page.take() {
+            page.zeroize();
+        }
         self.len = 0;
     }
 
@@ -106,8 +137,6 @@ impl Secret {
 impl Drop for Secret {
     fn drop(&mut self) {
         self.clear();
-        // SAFETY: nothing borrows from the mapping any more.
-        let _ = unsafe { rustix::mm::munmap(self.page.as_ptr().cast(), CAPACITY) };
     }
 }
 
@@ -123,7 +152,7 @@ mod tests {
 
     #[test]
     fn types_and_deletes_characters() {
-        let mut secret = Secret::new().unwrap();
+        let mut secret = Secret::new();
         for c in "aй🔒".chars() {
             assert!(secret.push(c));
         }
@@ -138,17 +167,34 @@ mod tests {
 
     #[test]
     fn nothing_stays_behind() {
-        let mut secret = Secret::new().unwrap();
-        secret.extend(b"hunter2");
+        let mut secret = Secret::new();
+        assert!(secret.extend(b"hunter2"));
         secret.pop();
-        assert_eq!(secret.page()[..8], *b"hunter\0\0");
+        assert_eq!(secret.page().unwrap()[..8], *b"hunter\0\0");
         secret.clear();
-        assert!(secret.page().iter().all(|b| *b == 0));
+        assert!(secret.page.is_none());
+        assert!(secret.push('x'));
+        secret.pop();
+        assert!(secret.page.is_none());
+    }
+
+    #[test]
+    fn both_kinds_of_pages_are_empty_and_writable() {
+        for page in [secret_page, locked_page] {
+            match page() {
+                Ok(mut page) => {
+                    assert!(page.iter().all(|b| *b == 0));
+                    page.fill(1);
+                }
+                // An old kernel, or one that has it turned off
+                Err(error) => assert_eq!(error.raw_os_error(), Some(libc::ENOSYS)),
+            }
+        }
     }
 
     #[test]
     fn is_limited() {
-        let mut secret = Secret::new().unwrap();
+        let mut secret = Secret::new();
         while secret.push('x') {}
         assert_eq!(secret.count(), Secret::MAX_TYPED);
         assert!(!secret.extend(&[0; CAPACITY]));
@@ -157,8 +203,8 @@ mod tests {
 
     #[test]
     fn is_not_printed() {
-        let mut secret = Secret::new().unwrap();
-        secret.extend(b"hunter2");
+        let mut secret = Secret::new();
+        assert!(secret.extend(b"hunter2"));
         assert_eq!(format!("{secret:?}"), "Secret");
     }
 }

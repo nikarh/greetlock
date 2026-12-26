@@ -435,7 +435,7 @@ impl Ui {
                 field: Field::default(),
                 time: LocalTime::now(),
             },
-            secret: Secret::new()?,
+            secret: Secret::new(),
             auth,
             people,
             said: String::new(),
@@ -1254,8 +1254,8 @@ impl App {
         }
         let answered = match &self.auth {
             Auth::Pam(pam) => pam.answer(&self.secret),
-            Auth::Greetd(greetd) => Secret::new().map(|empty| {
-                let secret = std::mem::replace(&mut self.secret, empty);
+            Auth::Greetd(greetd) => {
+                let secret = std::mem::take(&mut self.secret);
                 if self.people.asked {
                     greetd.answer(secret);
                 } else if let Some(session) = self.people.sessions.get(self.people.session) {
@@ -1268,7 +1268,8 @@ impl App {
                         secret,
                     );
                 }
-            }),
+                Ok(())
+            }
         };
         self.secret.clear();
         self.said.clear();

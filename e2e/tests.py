@@ -175,15 +175,23 @@ def typed_passwords_do_not_stay_in_memory(d):
         pids = " ".join(map(str, d.processes()))
         return int(d.vm.root(f"python3 -I /opt/e2e/read_memory.py {text} {pids}"))
 
+    def can_hibernate():
+        # The kernel doesn't while there is such memory
+        return "disk" in d.vm.root("cat /sys/power/state").split()
+
     d.lock()
+    expect(copies("alice") > 0, "the memory can't be read at all")
+    expect(can_hibernate(), "an empty field keeps the machine from hibernating")
     d.vm.type("zyxwvutsrq")
-    expect(copies("zyxwvutsrq") == 1, f"{copies('zyxwvutsrq')} copies while typing, not one")
+    expect(copies("zyxwvutsrq") == 0, f"root found {copies('zyxwvutsrq')} copies while typing")
+    expect(not can_hibernate(), "the kernel has no secret memory")
     d.vm.press("ret")
     d.wait_for_failure()
     expect(copies("zyxwvutsrq") == 0, f"{copies('zyxwvutsrq')} copies after it was checked")
     d.vm.type("qzjxkvbpwm")
     d.vm.press("esc")
     expect(copies("qzjxkvbpwm") == 0, "a copy after it was deleted")
+    expect(can_hibernate(), "a deleted password keeps the machine from hibernating")
     d.unlock()
 
 

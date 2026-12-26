@@ -191,7 +191,7 @@ fn request(greetd: &mut UnixStream, request: &Request) -> io::Result<Response> {
 
 /// Written by hand: a serializer would leave copies of the password in memory.
 fn answer(greetd: &mut UnixStream, secret: Option<&Secret>) -> io::Result<Response> {
-    let mut json = Secret::new()?;
+    let mut json = Secret::new();
     let mut fits = json.extend(br#"{"type":"post_auth_message_response""#);
     if let Some(secret) = secret {
         fits &= json.extend(br#","response":""#);
@@ -259,8 +259,8 @@ mod tests {
 
     #[test]
     fn passwords_are_valid_json() {
-        let mut secret = Secret::new().unwrap();
-        secret.extend("a\"b\\ü".as_bytes());
+        let mut secret = Secret::new();
+        assert!(secret.extend("a\"b\\ü".as_bytes()));
         let script = [(
             r#"{"type":"post_auth_message_response","response":"a\"b\\ü"}"#,
             r#"{"type":"error","error_type":"auth_error","description":"no"}"#,
