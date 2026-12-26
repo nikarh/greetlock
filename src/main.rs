@@ -1,6 +1,7 @@
 //! A lock screen, and the same as a login screen for greetd.
 
 mod auth;
+mod bus;
 mod config;
 mod greetd_config;
 mod images;
@@ -64,10 +65,10 @@ impl From<pico_args::Error> for Error {
 }
 
 fn main() -> ExitCode {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    // Only a level: filters by module need all of a regular expression engine
+    let level = std::env::var("RUST_LOG").ok().and_then(|l| l.parse().ok());
     tracing_subscriber::fmt()
-        .with_env_filter(filter)
+        .with_max_level(level.unwrap_or(tracing::level_filters::LevelFilter::INFO))
         .with_writer(std::io::stderr)
         .with_target(false)
         .init();

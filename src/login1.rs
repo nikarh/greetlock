@@ -2,80 +2,18 @@
 //! always leaves this session locked, and their password is only ever typed into a program that runs as them or into
 //! the login screen, never into one of this user.
 
-use std::collections::HashMap;
-use std::time::Duration;
+use dbus::Path;
+use dbus::arg::{PropMap, Variant, prop_cast};
 
-use futures_lite::StreamExt;
-use zbus::{Connection, MatchRule, MessageStream, OwnedObjectPath, OwnedVariant, Variant};
+use crate::bus::{Bus, Result};
 
 const SERVICE: &str = "org.freedesktop.login1";
 const MANAGER_PATH: &str = "/org/freedesktop/login1";
 const MANAGER: &str = "org.freedesktop.login1.Manager";
 const SESSION: &str = "org.freedesktop.login1.Session";
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 /// The session of the caller, or for a service of the user the one on the screen
 const OWN_SESSION: &str = "/org/freedesktop/login1/session/auto";
-
-pub type Result<T> = std::result::Result<T, zbus::Error>;
-
-pub async fn connect() -> Result<Connection> {
-    zbus::connection::Builder::system()
-        .method_timeout(Duration::from_secs(5))
-        .build()
-        .await
-}
-
-/// Any program can send signals. Only the owner of the service's name counts.
-pub async fn is_from(connection: &Connection, message: &zbus::Message, service: &str) -> bool {
-    let owner = async {
-        let reply = connection
-            .call_method(
-                Some("org.freedesktop.DBus"),
-                "/org/freedesktop/DBus",
-                Some("org.freedesktop.DBus"),
-                "GetNameOwner",
-                &service,
-            )
-            .await?;
-        reply.body().deserialize::<String>()
-    };
-    match (message.header().sender(), owner.await) {
-        (Some(sender), Ok(owner)) => sender.as_str() == owner,
-        _ => false,
-    }
-}
-
-pub async fn signals(
-    connection: &Connection,
-    service: &str,
-    interface: &str,
-    member: &str,
-) -> Result<MessageStream> {
-    let rule = MatchRule::builder()
-        .msg_type(zbus::message::Type::Signal)
-        .sender(service)
-        .interface(interface)
-        .member(member)
-        .build()?;
-    MessageStream::for_match_rule(rule, connection, None).await
-}
-
-async fn property(
-    connection: &Connection,
-    path: &str,
-    interface: &str,
-    name: &str,
-) -> Result<OwnedVariant> {
-    let reply = connection
-        .call_method(
-            Some(SERVICE),
-            path,
-            Some("org.freedesktop.DBus.Properties"),
-            "Get",
-            &(interface, name),
-        )
-        .await?;
-    reply.body().deserialize()
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Session {
@@ -102,38 +40,22 @@ impl Session {
     }
 }
 
-async fn sessions(connection: &Connection) -> Result<Vec<Session>> {
-    let reply = connection
-        .call_method(
-            Some(SERVICE),
-            MANAGER_PATH,
-            Some(MANAGER),
-            "ListSessions",
-            &(),
-        )
-        .await?;
-    let list: Vec<(String, u32, String, String, OwnedObjectPath)> = reply.body().deserialize()?;
+fn sessions(bus: &mut Bus) -> Result<Vec<Session>> {
+    let reply = bus.call(SERVICE, MANAGER_PATH, MANAGER, "ListSessions", ())?;
+    let list: Vec<(String, u32, String, String, Path)> = reply.read1()?;
     let mut sessions = Vec::new();
     for (id, _, user, seat, path) in list {
         if seat.is_empty() {
             continue;
         }
-        let reply = connection
-            .call_method(
-                Some(SERVICE),
-                &path,
-                Some("org.freedesktop.DBus.Properties"),
-                "GetAll",
-                &SESSION,
-            )
-            .await;
         // It may have ended since the list was made
-        let Ok(reply) = reply else { continue };
-        let body = reply.body();
-        let properties: HashMap<String, Variant> = body.deserialize()?;
-        let text = |name: &str| match properties.get(name) {
-            Some(Variant::Str(text)) => text.to_string(),
-            _ => String::new(),
+        let Ok(reply) = bus.call(SERVICE, &path, PROPERTIES, "GetAll", (SESSION,)) else {
+            continue;
+        };
+        let properties: PropMap = reply.read1()?;
+        let text = |name: &str| {
+            let text = prop_cast::<String>(&properties, name);
+            text.cloned().unwrap_or_default()
         };
         sessions.push(Session {
             id,
@@ -142,7 +64,7 @@ async fn sessions(connection: &Connection) -> Result<Vec<Session>> {
             kind: text("Type"),
             class: text("Class"),
             state: text("State"),
-            locked: matches!(properties.get("LockedHint"), Some(Variant::Bool(true))),
+            locked: prop_cast(&properties, "LockedHint") == Some(&true),
         });
     }
     Ok(sessions)
@@ -155,16 +77,8 @@ fn seat() -> String {
         .unwrap_or_else(|| "seat0".into())
 }
 
-async fn activate(connection: &Connection, id: &str) -> Result<()> {
-    connection
-        .call_method(
-            Some(SERVICE),
-            MANAGER_PATH,
-            Some(MANAGER),
-            "ActivateSession",
-            &id,
-        )
-        .await?;
+fn activate(bus: &mut Bus, id: &str) -> Result<()> {
+    bus.call(SERVICE, MANAGER_PATH, MANAGER, "ActivateSession", (id,))?;
     Ok(())
 }
 
@@ -178,8 +92,8 @@ pub enum Presence {
 }
 
 pub fn presence(user: &str) -> Presence {
-    let look = async {
-        let sessions = sessions(&connect().await?).await?;
+    let look = || {
+        let sessions = sessions(&mut Bus::connect()?)?;
         let seat = seat();
         let own: Vec<_> = sessions
             .iter()
@@ -191,7 +105,7 @@ pub fn presence(user: &str) -> Presence {
             _ => Presence::Unlocked,
         })
     };
-    zbus::block_on(look).unwrap_or_else(|error| {
+    look().unwrap_or_else(|error| {
         tracing::warn!("logind: {error}");
         Presence::No
     })
@@ -199,39 +113,32 @@ pub fn presence(user: &str) -> Presence {
 
 /// From the login screen: shows the session of a user. An unlocked one only for who gave the password.
 pub fn show_session(user: &str, authenticated: bool) -> Result<bool> {
-    zbus::block_on(async {
-        let connection = connect().await?;
-        let seat = seat();
-        let sessions = sessions(&connection).await?;
-        let mut own = sessions.iter().filter(|s| s.is_desktop_of(user, &seat));
-        let Some(session) = own.find(|s| s.locked || authenticated) else {
-            return Ok(false);
-        };
-        activate(&connection, &session.id).await?;
-        Ok(true)
-    })
+    let mut bus = Bus::connect()?;
+    let seat = seat();
+    let sessions = sessions(&mut bus)?;
+    let mut own = sessions.iter().filter(|s| s.is_desktop_of(user, &seat));
+    let Some(session) = own.find(|s| s.locked || authenticated) else {
+        return Ok(false);
+    };
+    activate(&mut bus, &session.id)?;
+    Ok(true)
 }
 
 /// From the login screen, back to the session it was called from, without a password. It was locked then, but its user
 /// may have come back in the meantime.
 pub fn show_locked_session(id: &str) -> Result<()> {
-    zbus::block_on(async {
-        let connection = connect().await?;
-        let sessions = sessions(&connection).await?;
-        if !sessions.iter().any(|s| s.id == id && s.locked) {
-            return Err(zbus::Error::Failure(format!("session {id} isn't locked")));
-        }
-        activate(&connection, id).await
-    })
+    let mut bus = Bus::connect()?;
+    if !sessions(&mut bus)?.iter().any(|s| s.id == id && s.locked) {
+        let message = format!("session {id} isn't locked");
+        return Err(dbus::Error::new_failed(&message));
+    }
+    activate(&mut bus, id)
 }
 
 /// Whether another login screen may be started from this session: it is the one on the screen of its seat, and there is
 /// no login screen that waits already. Otherwise anybody could fill all virtual terminals with them.
 pub fn may_open_greeter(from: &str) -> Result<bool> {
-    zbus::block_on(async {
-        let sessions = sessions(&connect().await?).await?;
-        Ok(may_open(&sessions, from))
-    })
+    Ok(may_open(&sessions(&mut Bus::connect()?)?, from))
 }
 
 fn may_open(sessions: &[Session], from: &str) -> bool {
@@ -243,41 +150,32 @@ fn may_open(sessions: &[Session], from: &str) -> bool {
 
 /// From the lock screen: shows the locked session of another user, or a login screen for them.
 pub fn switch_to(user: &str) -> Result<()> {
-    zbus::block_on(async {
-        let connection = connect().await?;
-        let seat = seat();
-        let sessions = sessions(&connection).await?;
-        // An unlocked one is behind the login screen, which shows it to who knows the password
-        if let Some(session) = sessions
-            .iter()
-            .find(|s| s.is_desktop_of(user, &seat) && s.locked)
-        {
-            return activate(&connection, &session.id).await;
-        }
-        // One that waits already, so that there is never more than one of them
-        if let Some(greeter) = sessions.iter().find(|s| s.is_greeter(&seat)) {
-            return activate(&connection, &greeter.id).await;
-        }
-        let own = property(&connection, OWN_SESSION, SESSION, "Id").await?;
-        let own = String::try_from(own)?;
-        // Allowed by polkit for who sits in front of the machine, see dist/polkit.rules
-        connection
-            .call_method(
-                Some("org.freedesktop.systemd1"),
-                "/org/freedesktop/systemd1",
-                Some("org.freedesktop.systemd1.Manager"),
-                "StartUnit",
-                &(
-                    format!(
-                        "greetlock-greeter@{}.service",
-                        escape(&format!("{own}:{user}"))
-                    ),
-                    "replace",
-                ),
-            )
-            .await?;
-        Ok(())
-    })
+    let mut bus = Bus::connect()?;
+    let seat = seat();
+    let sessions = sessions(&mut bus)?;
+    // An unlocked one is behind the login screen, which shows it to who knows the password
+    if let Some(session) = sessions
+        .iter()
+        .find(|s| s.is_desktop_of(user, &seat) && s.locked)
+    {
+        return activate(&mut bus, &session.id);
+    }
+    // One that waits already, so that there is never more than one of them
+    if let Some(greeter) = sessions.iter().find(|s| s.is_greeter(&seat)) {
+        return activate(&mut bus, &greeter.id);
+    }
+    let own = bus.call(SERVICE, OWN_SESSION, PROPERTIES, "Get", (SESSION, "Id"))?;
+    let Variant(own): Variant<String> = own.read1()?;
+    let instance = escape(&format!("{own}:{user}"));
+    // Allowed by polkit for who sits in front of the machine, see dist/polkit.rules
+    bus.call(
+        "org.freedesktop.systemd1",
+        "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager",
+        "StartUnit",
+        (format!("greetlock-greeter@{instance}.service"), "replace"),
+    )?;
+    Ok(())
 }
 
 /// systemd's escaping of the name of an instance.
@@ -299,19 +197,9 @@ fn escape(text: &str) -> String {
 
 /// Tells logind, and through it others, whether this session is locked.
 pub fn set_locked(locked: bool) {
-    let set = async {
-        connect()
-            .await?
-            .call_method(
-                Some(SERVICE),
-                OWN_SESSION,
-                Some(SESSION),
-                "SetLockedHint",
-                &locked,
-            )
-            .await
-    };
-    if let Err(error) = zbus::block_on(set) {
+    let set = Bus::connect()
+        .and_then(|mut bus| bus.call(SERVICE, OWN_SESSION, SESSION, "SetLockedHint", (locked,)));
+    if let Err(error) = set {
         tracing::warn!(
             "can't tell logind that the session is {}locked: {error}",
             if locked { "" } else { "un" }
@@ -324,34 +212,21 @@ pub fn set_locked(locked: bool) {
 ///
 /// There is no counterpart for unlocking: any program of the user can ask logind for that.
 pub fn watch_lock_requests(lock: impl Fn()) -> Result<()> {
-    zbus::block_on(async {
-        let connection = connect().await?;
-        let reply = connection
-            .call_method(
-                Some(SERVICE),
-                MANAGER_PATH,
-                Some(MANAGER),
-                "GetSession",
-                &"auto",
-            )
-            .await?;
-        let own: OwnedObjectPath = reply.body().deserialize()?;
-        let mut requests = signals(&connection, SERVICE, SESSION, "Lock").await?;
-        while let Some(request) = requests.next().await {
-            let request = request?;
-            if request
-                .header()
-                .path()
-                .is_some_and(|path| path.as_str() == own.as_str())
-                && is_from(&connection, &request, SERVICE).await
-            {
-                lock();
-            }
+    let mut bus = Bus::connect()?;
+    let reply = bus.call(SERVICE, MANAGER_PATH, MANAGER, "GetSession", ("auto",))?;
+    let own: Path = reply.read1()?;
+    bus.subscribe(SERVICE, SESSION, "Lock")?;
+    loop {
+        let signal = bus.next_signal()?;
+        let wanted = |s: &dbus::Message| {
+            s.interface().is_some_and(|i| &*i == SESSION)
+                && s.member().is_some_and(|m| &*m == "Lock")
+                && s.path().is_some_and(|p| p == own)
+        };
+        if wanted(&signal) && bus.is_from(&signal, SERVICE) {
+            lock();
         }
-        Err(zbus::Error::Failure(
-            "the connection to D-Bus is gone".into(),
-        ))
-    })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -367,13 +242,8 @@ pub fn power(power: Power) -> Result<()> {
         Power::Reboot => "Reboot",
         Power::Off => "PowerOff",
     };
-    zbus::block_on(async {
-        connect()
-            .await?
-            .call_method(Some(SERVICE), MANAGER_PATH, Some(MANAGER), method, &false)
-            .await?;
-        Ok(())
-    })
+    Bus::connect()?.call(SERVICE, MANAGER_PATH, MANAGER, method, (false,))?;
+    Ok(())
 }
 
 #[cfg(test)]

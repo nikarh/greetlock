@@ -3,19 +3,19 @@
 //! It runs on a thread of its own: starting fprintd takes about half a second, and stopping a scan may wait until the
 //! finger is off the reader. When the process ends, fprintd notices and lets go of the reader.
 
-use std::collections::HashMap;
 use std::time::Duration;
 
-use futures_lite::StreamExt;
-use futures_lite::future::or;
-use zbus::{Connection, Message, MessageStream, OwnedObjectPath, Variant};
+use dbus::arg::{AppendAll, PropMap, prop_cast};
+use dbus::{Message, Path};
 
-use crate::login1::{Result, connect, is_from, signals};
+use crate::bus::{Bus, Result};
 use crate::sys::Mailbox;
 
 const FPRINT: &str = "net.reactivated.Fprint";
 const DEVICE: &str = "net.reactivated.Fprint.Device";
 const LOGIN1: &str = "org.freedesktop.login1";
+const MANAGER: &str = "org.freedesktop.login1.Manager";
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 /// Of scans that don't match. After them only the password is left
 const ATTEMPTS: u32 = 4;
 
@@ -30,76 +30,31 @@ pub enum Event {
 pub fn start<M: Send + 'static>(mailbox: Mailbox<M>, message: fn(Event) -> M) {
     std::thread::spawn(move || {
         let say = |event| mailbox.send(message(event));
-        if let Err(error) = zbus::block_on(run(&say)) {
+        if let Err(error) = run(&say) {
             tracing::warn!("fingerprint: {error}");
             say(Event::Status(String::new()));
         }
     });
 }
 
-enum Incoming {
-    Status(Message),
-    Properties(Message),
-    Sleep(Message),
-}
-
-struct Signals {
-    status: MessageStream,
-    properties: MessageStream,
-    sleep: MessageStream,
-}
-
-impl Signals {
-    async fn next(&mut self) -> Result<Incoming> {
-        async fn from(
-            stream: &mut MessageStream,
-            kind: fn(Message) -> Incoming,
-        ) -> Result<Incoming> {
-            match stream.next().await {
-                Some(message) => message.map(kind),
-                None => Err(zbus::Error::Failure(
-                    "the connection to D-Bus is gone".into(),
-                )),
-            }
-        }
-        or(
-            from(&mut self.sleep, Incoming::Sleep),
-            or(
-                from(&mut self.status, Incoming::Status),
-                from(&mut self.properties, Incoming::Properties),
-            ),
-        )
-        .await
-    }
-}
-
-async fn run(say: &dyn Fn(Event)) -> Result<()> {
-    let connection = connect().await?;
-    let mut signals = Signals {
-        status: signals(&connection, FPRINT, DEVICE, "VerifyStatus").await?,
-        properties: signals(
-            &connection,
-            FPRINT,
-            "org.freedesktop.DBus.Properties",
-            "PropertiesChanged",
-        )
-        .await?,
-        sleep: signals(
-            &connection,
-            LOGIN1,
-            "org.freedesktop.login1.Manager",
-            "PrepareForSleep",
-        )
-        .await?,
-    };
-    let mut reader = Reader::claim(&connection).await?;
+fn run(say: &dyn Fn(Event)) -> Result<()> {
+    let mut bus = Bus::connect()?;
+    bus.subscribe(FPRINT, DEVICE, "VerifyStatus")?;
+    bus.subscribe(FPRINT, PROPERTIES, "PropertiesChanged")?;
+    bus.subscribe(LOGIN1, MANAGER, "PrepareForSleep")?;
+    let mut reader = Reader::claim(bus)?;
     let mut failed = 0;
     say(Event::Status(READY.into()));
 
     loop {
-        match signals.next().await? {
-            Incoming::Status(message) if failed < ATTEMPTS && reader.is_from_scan(&message) => {
-                let (result, done): (String, bool) = message.body().deserialize()?;
+        let signal = reader.bus.next_signal()?;
+        let (interface, member) = (signal.interface(), signal.member());
+        let (Some(interface), Some(member)) = (interface.as_deref(), member.as_deref()) else {
+            continue;
+        };
+        match (interface, member) {
+            (DEVICE, "VerifyStatus") if failed < ATTEMPTS && reader.is_from_scan(&signal) => {
+                let (result, done): (String, bool) = signal.read2()?;
                 tracing::info!("fingerprint: {result}");
                 match Scan::from(result.as_str()) {
                     Scan::Match => {
@@ -109,7 +64,7 @@ async fn run(say: &dyn Fn(Event)) -> Result<()> {
                     Scan::Retry(hint) => say(Event::Status(hint.into())),
                     Scan::NoMatch => {
                         failed += 1;
-                        reader.stop().await;
+                        reader.stop();
                         if failed == ATTEMPTS {
                             say(Event::Failure(
                                 "Too many fingerprints, use the password".into(),
@@ -119,7 +74,7 @@ async fn run(say: &dyn Fn(Event)) -> Result<()> {
                             say(Event::Failure("Fingerprint not recognized".into()));
                             // Otherwise the same touch counts again
                             std::thread::sleep(Duration::from_millis(250));
-                            reader.scan().await?;
+                            reader.scan()?;
                             say(Event::Status(READY.into()));
                         }
                     }
@@ -131,11 +86,9 @@ async fn run(say: &dyn Fn(Event)) -> Result<()> {
                     }
                 }
             }
-            Incoming::Properties(message) if failed < ATTEMPTS && reader.is_from_scan(&message) => {
-                let body = message.body();
-                let (_, changed, _): (String, HashMap<String, Variant>, Vec<String>) =
-                    body.deserialize()?;
-                if let Some(Variant::Bool(present)) = changed.get("finger-present") {
+            (PROPERTIES, _) if failed < ATTEMPTS && reader.is_from_scan(&signal) => {
+                let (_, changed): (String, PropMap) = signal.read2()?;
+                if let Some(present) = prop_cast::<bool>(&changed, "finger-present") {
                     say(Event::Status(
                         if *present {
                             "Reading fingerprint…"
@@ -146,12 +99,12 @@ async fn run(say: &dyn Fn(Event)) -> Result<()> {
                     ));
                 }
             }
-            Incoming::Sleep(message) if is_from(&connection, &message, LOGIN1).await => {
-                let asleep: bool = message.body().deserialize()?;
+            (MANAGER, "PrepareForSleep") if reader.bus.is_from(&signal, LOGIN1) => {
+                let asleep: bool = signal.read1()?;
                 if !asleep && failed < ATTEMPTS {
                     // The reader was reset, and fprintd may have been restarted and know nothing about us
-                    reader.release().await;
-                    reader = Reader::claim(&connection).await?;
+                    reader.release();
+                    reader = Reader::claim(reader.bus)?;
                     say(Event::Status(READY.into()));
                 }
             }
@@ -185,81 +138,74 @@ impl From<&str> for Scan {
 }
 
 struct Reader {
-    connection: Connection,
-    path: OwnedObjectPath,
-    /// The answer to the start of the scan
-    started: Option<Message>,
+    bus: Bus,
+    path: Path<'static>,
+    /// Who scans, while it does
+    scans: Option<String>,
 }
 
 impl Reader {
-    async fn claim(connection: &Connection) -> Result<Self> {
-        let reply = connection
-            .call_method(
-                Some(FPRINT),
-                "/net/reactivated/Fprint/Manager",
-                Some("net.reactivated.Fprint.Manager"),
-                "GetDefaultDevice",
-                &(),
-            )
-            .await?;
+    fn claim(mut bus: Bus) -> Result<Self> {
+        let reply = bus.call(
+            FPRINT,
+            "/net/reactivated/Fprint/Manager",
+            "net.reactivated.Fprint.Manager",
+            "GetDefaultDevice",
+            (),
+        )?;
         let mut reader = Self {
-            connection: connection.clone(),
-            path: reply.body().deserialize()?,
-            started: None,
+            bus,
+            path: reply.read1::<Path>()?.into_static(),
+            scans: None,
         };
         // The last lock screen may hold it for a moment longer
         let mut attempts = 0;
         // An empty name is the caller's own
-        while let Err(error) = reader.call("Claim", &"").await {
+        while let Err(error) = reader.call("Claim", ("",)) {
             attempts += 1;
-            if attempts == 10 || !error.to_string().contains("AlreadyInUse") {
+            let in_use = error.name().is_some_and(|n| n.ends_with(".AlreadyInUse"));
+            if attempts == 10 || !in_use {
                 return Err(error);
             }
             std::thread::sleep(Duration::from_millis(300));
         }
-        reader.scan().await?;
+        reader.scan()?;
         Ok(reader)
     }
 
-    async fn call<B: serde::Serialize + zbus::DynamicType>(
-        &self,
-        method: &str,
-        body: &B,
-    ) -> Result<Message> {
-        self.connection
-            .call_method(Some(FPRINT), &self.path, Some(DEVICE), method, body)
-            .await
+    fn call(&mut self, method: &str, arguments: impl AppendAll) -> Result<Message> {
+        self.bus.call(FPRINT, &self.path, DEVICE, method, arguments)
     }
 
-    async fn scan(&mut self) -> Result<()> {
-        self.started = None;
-        self.started = Some(self.call("VerifyStart", &"any").await?);
+    fn scan(&mut self) -> Result<()> {
+        self.scans = None;
+        let started = self.call("VerifyStart", ("any",))?;
+        self.scans = started.sender().map(|sender| sender.to_string());
+        // The bus keeps the order: what came before the answer is about another scan
+        if let Some(scans) = &self.scans {
+            self.bus.forget_signals_from(scans);
+        }
         Ok(())
     }
 
     /// Everybody gets the signals of all scans. One of another user, on another reader or right before this scan,
     /// must not unlock the screen of this one.
     fn is_from_scan(&self, signal: &Message) -> bool {
-        self.started.as_ref().is_some_and(|started| {
-            let (signal_header, header) = (signal.header(), started.header());
-            header.sender().is_some()
-                && signal_header.sender() == header.sender()
-                && signal_header.path().map(zbus::ObjectPath::as_str) == Some(self.path.as_str())
-                // The bus keeps the order
-                && signal.recv_position() > started.recv_position()
-        })
+        self.scans.is_some()
+            && signal.sender().as_deref() == self.scans.as_deref()
+            && signal.path().is_some_and(|path| path == self.path)
     }
 
-    async fn stop(&mut self) {
-        self.started = None;
-        if let Err(error) = self.call("VerifyStop", &()).await {
+    fn stop(&mut self) {
+        self.scans = None;
+        if let Err(error) = self.call("VerifyStop", ()) {
             tracing::info!("fingerprint: {error}");
         }
     }
 
-    async fn release(&mut self) {
-        self.started = None;
-        if let Err(error) = self.call("Release", &()).await {
+    fn release(&mut self) {
+        self.scans = None;
+        if let Err(error) = self.call("Release", ()) {
             tracing::info!("fingerprint: {error}");
         }
     }

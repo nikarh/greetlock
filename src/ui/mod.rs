@@ -47,6 +47,7 @@ use self::surface::{Prelock, View};
 use crate::auth::greetd::{Greetd, Login, Outcome};
 use crate::auth::pam::Pam;
 use crate::auth::{Event, fingerprint};
+use crate::bus;
 use crate::config::{Action, Config, Fade, Mode, Renderer, SCREENSHOT};
 use crate::images::{Decoded, Images};
 use crate::login1::{self, Presence};
@@ -1174,7 +1175,7 @@ impl App {
         }
     }
 
-    fn switch(&mut self, switch: impl FnOnce() -> login1::Result<()> + Send + 'static) {
+    fn switch(&mut self, switch: impl FnOnce() -> bus::Result<()> + Send + 'static) {
         self.state.field.status = Status::Checking;
         let mailbox = self.mailbox.clone();
         std::thread::spawn(move || {
