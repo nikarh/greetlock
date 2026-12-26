@@ -308,13 +308,14 @@ pub fn lock_in_background(config: PathBuf) -> Result<(), Error> {
                 drop(reader);
                 // Closing the terminal must not end it
                 rustix::process::setsid()?;
-                // And who reads the output of the command must not wait until it is unlocked. Errors still show
+                // And who reads the output of the command must not wait until it is unlocked
                 let nothing = std::fs::File::options()
                     .read(true)
                     .write(true)
                     .open("/dev/null")?;
                 rustix::stdio::dup2_stdin(&nothing)?;
                 rustix::stdio::dup2_stdout(&nothing)?;
+                rustix::stdio::dup2_stderr(journal().as_ref().unwrap_or(&nothing))?;
                 let failed = rustix::io::fcntl_dupfd_cloexec(&writer, 3)?;
                 let supervisor = Supervisor {
                     config,
@@ -341,6 +342,14 @@ pub fn lock_in_background(config: PathBuf) -> Result<(), Error> {
         // Unlocked before the lock screen had faded in
         _ => Ok(()),
     }
+}
+
+/// Whatever is written there goes to the journal of systemd: `journalctl -t greetlock`.
+fn journal() -> Option<std::fs::File> {
+    let mut journal = UnixStream::connect("/run/systemd/journal/stdout").ok()?;
+    // The name, the unit, the priority (6: info), whether lines start with their own one, and where else it goes
+    journal.write_all(b"greetlock\n\n6\n0\n0\n0\n0\n").ok()?;
+    Some(OwnedFd::from(journal).into())
 }
 
 const ERRORS: [Error; 4] = [
