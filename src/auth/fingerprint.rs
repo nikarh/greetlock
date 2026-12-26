@@ -98,9 +98,7 @@ async fn run(say: &dyn Fn(Event)) -> Result<()> {
 
     loop {
         match signals.next().await? {
-            Incoming::Status(message)
-                if failed < ATTEMPTS && is_from(&connection, &message, FPRINT).await =>
-            {
+            Incoming::Status(message) if failed < ATTEMPTS && reader.is_from_scan(&message) => {
                 let (result, done): (String, bool) = message.body().deserialize()?;
                 tracing::info!("fingerprint: {result}");
                 match Scan::from(result.as_str()) {
@@ -133,9 +131,7 @@ async fn run(say: &dyn Fn(Event)) -> Result<()> {
                     }
                 }
             }
-            Incoming::Properties(message)
-                if failed < ATTEMPTS && is_from(&connection, &message, FPRINT).await =>
-            {
+            Incoming::Properties(message) if failed < ATTEMPTS && reader.is_from_scan(&message) => {
                 let body = message.body();
                 let (_, changed, _): (String, HashMap<String, Variant>, Vec<String>) =
                     body.deserialize()?;
@@ -191,6 +187,8 @@ impl From<&str> for Scan {
 struct Reader {
     connection: Connection,
     path: OwnedObjectPath,
+    /// The answer to the start of the scan
+    started: Option<Message>,
 }
 
 impl Reader {
@@ -204,9 +202,10 @@ impl Reader {
                 &(),
             )
             .await?;
-        let reader = Self {
+        let mut reader = Self {
             connection: connection.clone(),
             path: reply.body().deserialize()?,
+            started: None,
         };
         // The last lock screen may hold it for a moment longer
         let mut attempts = 0;
@@ -232,17 +231,34 @@ impl Reader {
             .await
     }
 
-    async fn scan(&self) -> Result<()> {
-        self.call("VerifyStart", &"any").await.map(|_| ())
+    async fn scan(&mut self) -> Result<()> {
+        self.started = None;
+        self.started = Some(self.call("VerifyStart", &"any").await?);
+        Ok(())
     }
 
-    async fn stop(&self) {
+    /// Everybody gets the signals of all scans. One of another user, on another reader or right before this scan,
+    /// must not unlock the screen of this one.
+    fn is_from_scan(&self, signal: &Message) -> bool {
+        self.started.as_ref().is_some_and(|started| {
+            let (signal_header, header) = (signal.header(), started.header());
+            header.sender().is_some()
+                && signal_header.sender() == header.sender()
+                && signal_header.path().map(zbus::ObjectPath::as_str) == Some(self.path.as_str())
+                // The bus keeps the order
+                && signal.recv_position() > started.recv_position()
+        })
+    }
+
+    async fn stop(&mut self) {
+        self.started = None;
         if let Err(error) = self.call("VerifyStop", &()).await {
             tracing::info!("fingerprint: {error}");
         }
     }
 
-    async fn release(&self) {
+    async fn release(&mut self) {
+        self.started = None;
         if let Err(error) = self.call("Release", &()).await {
             tracing::info!("fingerprint: {error}");
         }
