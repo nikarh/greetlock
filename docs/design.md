@@ -34,7 +34,11 @@ Outputs that appear later get a lock surface. Until then the compositor shows th
 
 Only `unlock` in `src/ui/mod.rs`, which is only called on a success of PAM and a match of fprintd, and only does
 something while the lock is confirmed. The `Unlock` signal of logind is ignored on purpose, as is every signal: programs
-of the user can send them. Messages of fprintd are checked to come from the owner of its name.
+of the user can send them.
+
+Everybody on the system bus gets the results of all scans of fprintd. Only those count that come from the fprintd that
+started the scan of this lock screen, from its reader, and after the answer to that start. So neither another user's
+finger at a `su` that ran while the screen got locked, nor a program that says it is fprintd, unlocks.
 
 ## Memory
 
