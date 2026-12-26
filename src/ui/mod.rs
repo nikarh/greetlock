@@ -291,6 +291,7 @@ pub struct App {
     repeat: Option<Repeat>,
     /// When the first frame was shown
     shown: Option<Instant>,
+    /// Or since when there is a login screen
     locked_at: Option<Instant>,
     said_shown: bool,
     fail_until: Option<Instant>,
@@ -545,6 +546,7 @@ impl Ui {
                 self.app.show_greeter(id, &qh);
             }
             self.app.phase = Phase::Locked;
+            self.app.locked_at = Some(Instant::now());
             return Ok(());
         }
 
@@ -870,7 +872,7 @@ impl App {
         }
     }
 
-    /// The lock screen is there on all outputs, without the desktop behind it. One that is off never draws it.
+    /// It is there on all outputs, without the desktop behind it. One that is off never draws it, and isn't waited for.
     fn is_complete(&self, now: Instant) -> bool {
         let mut views = self.outputs.iter().filter_map(|o| o.view.as_ref());
         let fade = Duration::from_millis(self.config.animation.fade_in.ms.into());
