@@ -1,0 +1,11 @@
+[Unit]
+Description=Take the boot splash along to the real system
+DefaultDependencies=no
+ConditionPathExists=/etc/initrd-release
+After=initrd-cleanup.service
+Before=initrd-switch-root.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/usr/bin/plymouth update-root-fs --new-root-dir=/sysroot

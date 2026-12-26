@@ -1,0 +1,435 @@
+//! The splash: one loop around the displays, the keyboards, who asks for a password, and who tells it something.
+
+mod asking;
+mod news;
+mod requests;
+
+use std::io;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use greetlock_keys::{Key, Keys};
+use greetlock_os::LocalTime;
+use greetlock_render::cpu::{Painter, Target};
+use greetlock_render::text::Fonts;
+use greetlock_scene::config::{self, Config, Mode};
+use greetlock_scene::images::Images;
+use greetlock_scene::manifest::{self, Manifest};
+use greetlock_scene::scene::{Field, OutputName, Scene, State, Status, Tools};
+use greetlock_scene::template::Variables;
+use greetlock_secret::Secret;
+use rustix::event::{PollFd, PollFlags, Timespec};
+
+use crate::control::Control;
+use crate::devices::Devices;
+use crate::keyboards::{Keyboards, Pressed};
+use crate::prompts::{self, Prompt, Prompts};
+use crate::protocol;
+use crate::screens::Cards;
+use crate::systemd::Systemd;
+use crate::times::{self, Times};
+use crate::uevent::{Action, Event, Uevents};
+use asking::Answered;
+use news::News;
+
+/// Displays that don't say when they show a picture get no more than this.
+const FRAME: Duration = Duration::from_millis(8);
+
+/// What systemd takes these signals for.
+const POWER_OFF: i32 = 4;
+const REBOOT: i32 = 5;
+
+struct View {
+    scene: Scene,
+    drawn: Option<Instant>,
+}
+
+pub struct App {
+    config: Rc<Config>,
+    cards: Cards<View>,
+    keyboards: Keyboards,
+    uevents: Uevents,
+    control: Control,
+    systemd: Systemd,
+    times: Times,
+    news: News,
+    /// The next list of jobs is the first one of the real system
+    real_system: bool,
+    /// The root has changed
+    in_real_system: bool,
+    prompts: Prompts,
+    /// Those of the clients of the socket, the oldest first
+    questions: Vec<Prompt>,
+    /// How many there ever were
+    asked: usize,
+    /// The one that is on the screen
+    prompt: Option<Prompt>,
+    answered: Vec<Answered>,
+    secret: Secret,
+    state: State,
+    /// When a failure has been shown long enough
+    failed_until: Option<Instant>,
+    fonts: Fonts,
+    images: Images,
+    painter: Painter,
+    picture: Vec<u8>,
+    phase: Phase,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Shown,
+    /// Somebody else may draw. The last picture stays as long as the cards are open
+    Inactive,
+    Over,
+}
+
+impl App {
+    pub fn new() -> io::Result<Self> {
+        let config = Rc::new(Config::load_or_built_in(Path::new(config::PATH)));
+        Manifest::load().use_fonts();
+        let file = |name: &str| std::fs::read(format!("{}/{name}", manifest::DIRECTORY));
+        let mut keys = Keys::with_compose(file("compose").ok().as_deref());
+        let keymap = file("keymap").ok().and_then(|k| String::from_utf8(k).ok());
+        if !keymap.is_some_and(|keymap| keys.set_keymap(keymap)) {
+            // The console's prompt can still be typed into, as long as the keyboards aren't taken away from it
+            return Err(io::Error::other("the image has no keymap that can be used"));
+        }
+        // First listen and then look, so that nothing falls in between
+        let uevents = Uevents::new()?;
+        let control = Control::new(protocol::SOCKET)?;
+        let prompts = Prompts::watch(Path::new(prompts::DIRECTORY))?;
+        let devices = Rc::new(Devices::new()?);
+        let mut times = Times::default();
+        times.learn(Path::new(times::FILE));
+        let mut app = Self {
+            cards: Cards::new(devices.clone()),
+            keyboards: Keyboards::new(devices, keys),
+            uevents,
+            control,
+            systemd: Systemd::new()?,
+            times,
+            news: News::default(),
+            real_system: false,
+            in_real_system: !Path::new("/etc/initrd-release").exists(),
+            prompts,
+            questions: Vec::new(),
+            asked: 0,
+            prompt: None,
+            answered: Vec::new(),
+            secret: Secret::new(),
+            state: State {
+                variables: Variables::default(),
+                commands: vec![String::new(); config.label.len()],
+                field: Field {
+                    hidden: true,
+                    ..Field::default()
+                },
+                progress: None,
+                time: LocalTime::now(),
+            },
+            failed_until: None,
+            fonts: Fonts::new(manifest::find),
+            images: Images::waiting(),
+            painter: Painter::default(),
+            picture: Vec::new(),
+            phase: Phase::Shown,
+            config,
+        };
+        app.find_displays(None);
+        app.keys_changed();
+        app.next_prompt();
+        Ok(app)
+    }
+
+    /// Until somebody says that it is over.
+    pub fn run(&mut self) -> io::Result<()> {
+        while self.phase != Phase::Over {
+            if self.phase == Phase::Shown {
+                self.draw();
+            }
+            self.wait()?;
+        }
+        Ok(())
+    }
+
+    fn wait(&mut self) -> io::Result<()> {
+        let now = Instant::now();
+        let timeout = self.next_wake(now).map(|left| {
+            Timespec::try_from(left + Duration::from_micros(500)).unwrap_or(Timespec {
+                tv_sec: 1,
+                tv_nsec: 0,
+            })
+        });
+        let events = PollFlags::IN;
+        let mut fds = vec![
+            PollFd::new(&self.uevents, events),
+            PollFd::new(&self.prompts, events),
+            PollFd::new(&self.control, events),
+        ];
+        fds.extend(self.systemd.poll_fds());
+        let first_card = fds.len();
+        fds.extend(
+            self.cards
+                .fds()
+                .map(|fd| PollFd::from_borrowed_fd(fd, events)),
+        );
+        let first_keyboard = fds.len();
+        fds.extend(
+            self.keyboards
+                .fds()
+                .map(|fd| PollFd::from_borrowed_fd(fd, events)),
+        );
+        let first_process = fds.len();
+        fds.extend(
+            self.answered
+                .iter()
+                .map(|a| PollFd::new(&a.process, events)),
+        );
+        match rustix::event::poll(&mut fds, timeout.as_ref()) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let ready: Vec<bool> = fds.iter().map(|fd| !fd.revents().is_empty()).collect();
+        drop(fds);
+        let is_ready = |index: usize| ready.get(index).copied().unwrap_or(false);
+
+        for (index, card) in self.cards.cards.iter_mut().enumerate() {
+            if is_ready(first_card + index) {
+                card.read();
+            }
+        }
+        // From the last one, as one that is gone leaves its place to the last one
+        for index in (first_keyboard..first_process)
+            .rev()
+            .filter(|i| is_ready(*i))
+        {
+            for pressed in self.keyboards.read(index - first_keyboard) {
+                self.pressed(pressed);
+            }
+            self.keys_changed();
+        }
+        for index in (first_process..ready.len()).rev().filter(|i| is_ready(*i)) {
+            self.checked(index - first_process);
+        }
+        if is_ready(1) {
+            self.next_prompt();
+        }
+        if is_ready(2) {
+            for asked in self.control.read() {
+                self.asked(asked);
+            }
+            self.next_prompt();
+        }
+        if is_ready(3)
+            || is_ready(4)
+            || self
+                .systemd
+                .next_wake()
+                .is_some_and(|at| at <= Instant::now())
+        {
+            self.read_systemd();
+        }
+        if is_ready(0) {
+            while let Some(event) = self.uevents.next() {
+                self.device(event);
+            }
+        }
+        self.time_passed(Instant::now());
+        Ok(())
+    }
+
+    fn next_wake(&mut self, now: Instant) -> Option<Duration> {
+        let news = self.next_news().map(|at| at.saturating_duration_since(now));
+        if self.phase != Phase::Shown {
+            return news;
+        }
+        let failure = self
+            .failed_until
+            .map(|at| at.saturating_duration_since(now));
+        let prompt = self.prompt.as_ref().and_then(Prompt::left);
+        let time = &self.state.time;
+        let screens = self.cards.cards.iter().flat_map(|card| &card.screens);
+        let screens = screens.filter_map(|screen| {
+            let clock = screen.content.scene.next_change(time);
+            let frame = screen.is_ready().then(|| {
+                let drawn = screen.content.drawn;
+                drawn.map_or(Duration::ZERO, |at| {
+                    (at + FRAME).saturating_duration_since(now)
+                })
+            });
+            [clock, frame].into_iter().flatten().min()
+        });
+        screens.chain(failure).chain(prompt).chain(news).min()
+    }
+
+    fn time_passed(&mut self, now: Instant) {
+        let time = LocalTime::now();
+        let same = |a: &LocalTime, b: &LocalTime| {
+            let text = |time: &LocalTime| {
+                let mut text = String::new();
+                time.format("%s", &mut text);
+                text
+            };
+            text(a) == text(b)
+        };
+        if !same(&time, &self.state.time) {
+            let screens = self.cards.screens();
+            for screen in screens.filter(|s| s.content.scene.next_change(&time).is_some()) {
+                screen.stale = true;
+            }
+        }
+        self.state.time = time;
+        self.show_news(now);
+        if self.failed_until.is_some_and(|until| until <= now) {
+            self.forget_failure();
+        }
+        if self.prompt.as_ref().and_then(Prompt::left) == Some(Duration::ZERO) {
+            self.next_prompt();
+        }
+    }
+
+    fn redraw(&mut self) {
+        for screen in self.cards.screens() {
+            screen.stale = true;
+        }
+    }
+
+    fn draw(&mut self) {
+        let now = Instant::now();
+        for card in &mut self.cards.cards {
+            for index in 0..card.screens.len() {
+                let Some(screen) = card.screens.get_mut(index) else {
+                    continue;
+                };
+                let drawn = screen.content.drawn;
+                if !screen.is_ready() || drawn.is_some_and(|at| at + FRAME > now) {
+                    continue;
+                }
+                let mut tools = Tools {
+                    fonts: &mut self.fonts,
+                    images: &mut self.images,
+                    desktop: None,
+                    now,
+                };
+                let ops = screen
+                    .content
+                    .scene
+                    .draw(&self.state, screen.size, &mut tools);
+                let (width, height) = (screen.size.width as usize, screen.size.height as usize);
+                self.picture.resize(width * height * 4, 0);
+                let mut target = Target {
+                    data: &mut self.picture,
+                    width,
+                    height,
+                };
+                self.painter.draw(&mut target, &ops);
+                let animating = screen.content.scene.is_animating();
+                screen.content.drawn = Some(now);
+                let name = screen.name.name.clone();
+                if let Err(error) = card.show(index, &self.picture) {
+                    tracing::warn!("can't draw on {name}: {error}");
+                } else if animating && let Some(screen) = card.screens.get_mut(index) {
+                    screen.stale = true;
+                }
+                tracing::debug!("{name}: a picture took {:?}", now.elapsed());
+            }
+        }
+    }
+
+    /// All of them, or one card.
+    fn find_displays(&mut self, card: Option<&str>) {
+        let config = &self.config;
+        let mut view = |output: &OutputName| View {
+            scene: Scene::new(config, Mode::Splash, output),
+            drawn: None,
+        };
+        match card {
+            Some(name) => self.cards.look(name, &mut view),
+            None => self.cards.find(&mut view),
+        }
+        for screen in self.cards.screens() {
+            if let Some(scale) = config.splash.scale.get(&screen.name.name) {
+                screen.size.scale = scale.clamp(0.5, 8.0);
+            }
+        }
+    }
+
+    fn device(&mut self, event: Event) {
+        // Everything is looked at again before it draws again
+        if self.phase != Phase::Shown {
+            return;
+        }
+        match event {
+            Event::Lost => {
+                self.find_displays(None);
+                self.keyboards.find();
+            }
+            Event::Device {
+                action,
+                subsystem,
+                name,
+            } => match (subsystem.as_str(), action) {
+                ("drm", Action::Remove) => self.cards.remove(&name),
+                ("drm", _) => self.find_displays(Some(&name)),
+                ("input", Action::Add) => self.keyboards.add(&name),
+                ("input", Action::Remove) => self.keyboards.remove(&name),
+                _ => {}
+            },
+        }
+    }
+
+    fn keys_changed(&mut self) {
+        let keys = self.keyboards.keys();
+        let caps_lock = keys.caps_lock();
+        let (index, layout) = keys.layout().unwrap_or_default();
+        let variables = &mut self.state.variables;
+        if self.state.field.caps_lock == caps_lock && variables.layout == layout {
+            return;
+        }
+        variables.other_layout = if index > 0 {
+            layout.clone()
+        } else {
+            String::new()
+        };
+        variables.layout = layout;
+        self.state.field.caps_lock = caps_lock;
+        self.redraw();
+    }
+
+    fn pressed(&mut self, pressed: Pressed) {
+        let key = match pressed {
+            Pressed::Key(key) => key,
+            // Nobody else gets the keys
+            Pressed::Power => return tell_systemd(POWER_OFF),
+            Pressed::Reboot => return tell_systemd(REBOOT),
+        };
+        // While an answer is checked nothing can be typed that would end up in the next question
+        if self.state.field.status == Status::Checking {
+            return;
+        }
+        match key {
+            Key::Enter => return self.answer(),
+            Key::Character(c) => {
+                if !self.secret.push(c) {
+                    return;
+                }
+            }
+            Key::Delete => self.secret.pop(),
+            Key::Clear | Key::Escape => self.secret.clear(),
+            Key::Up | Key::Down | Key::Left | Key::Right => return,
+        }
+        self.forget_failure();
+        self.typed();
+        self.state.field.strokes += 1;
+        self.redraw();
+    }
+}
+
+fn tell_systemd(signal: i32) {
+    tracing::info!("telling systemd to turn off or restart");
+    if let Err(error) = greetlock_os::process::signal_systemd(signal) {
+        tracing::error!("systemd doesn't listen: {error}");
+    }
+}

@@ -97,3 +97,12 @@ pub fn die_with_parent() {
 pub fn outlive_parent() {
     let _ = rustix::process::set_parent_process_death_signal(None);
 }
+
+/// Asks systemd for one of its units, by a signal of its own: `SIGRTMIN+n`, see systemd(1).
+pub fn signal_systemd(n: i32) -> io::Result<()> {
+    // SAFETY: only numbers. The process with the number 1 is always there.
+    match unsafe { libc::kill(1, libc::SIGRTMIN() + n) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}

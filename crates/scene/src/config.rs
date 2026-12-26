@@ -2,6 +2,7 @@
 //!
 //! It belongs to root on purpose. What the lock screen shows and runs is not for programs of the user to change.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -31,11 +32,13 @@ pub struct Config {
     pub general: General,
     pub lock: Lock,
     pub greeter: Greeter,
+    pub splash: Splash,
     pub animation: Animations,
     pub background: Vec<Background>,
     pub shape: Vec<Shape>,
     pub image: Vec<Image>,
     pub label: Vec<Label>,
+    pub bar: Vec<Bar>,
     pub input: Vec<Input>,
 }
 
@@ -125,6 +128,32 @@ impl Default for Greeter {
     }
 }
 
+/// The boot splash.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Splash {
+    /// Instead of what fits the size of a display, by the name of its output
+    pub scale: BTreeMap<String, f32>,
+    /// Instead of the keyboard layout in `/etc/vconsole.conf`
+    pub layout: Option<String>,
+    pub variant: Option<String>,
+    pub options: Option<String>,
+    /// Whether the picture stays until greetlock's login screen says that it is there
+    pub handover: bool,
+}
+
+impl Default for Splash {
+    fn default() -> Self {
+        Self {
+            scale: BTreeMap::new(),
+            layout: None,
+            variant: None,
+            options: None,
+            handover: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Animations {
@@ -183,6 +212,7 @@ const fn ease() -> [f32; 4] {
 pub enum Mode {
     Lock,
     Greeter,
+    Splash,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -346,6 +376,37 @@ impl Default for Shape {
             shadow: None,
             on_click: None,
             z: -50,
+        }
+    }
+}
+
+/// How far the boot is. Only the boot splash has something to show there, and only if it knows.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Bar {
+    pub output: Option<String>,
+    pub at: Place,
+    pub width: Length,
+    pub height: Length,
+    pub radius: Radius,
+    /// The whole way
+    pub color: Color,
+    /// What is done
+    pub done_color: Color,
+    pub z: i32,
+}
+
+impl Default for Bar {
+    fn default() -> Self {
+        Self {
+            output: None,
+            at: Place::default(),
+            width: Length::Pixels(400.0),
+            height: Length::Pixels(6.0),
+            radius: Radius::Round,
+            color: Color::new(255, 255, 255, 51),
+            done_color: Color::new(255, 255, 255, 217),
+            z: 0,
         }
     }
 }
@@ -610,7 +671,7 @@ mod tests {
     fn built_in_config_is_valid_and_can_be_typed_into() {
         let config = parse(BUILT_IN).unwrap();
         assert!(!config.background.is_empty());
-        for mode in [Mode::Lock, Mode::Greeter] {
+        for mode in [Mode::Lock, Mode::Greeter, Mode::Splash] {
             assert!(
                 config
                     .input

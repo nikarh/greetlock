@@ -16,7 +16,7 @@ use greetlock_render::text::{self, Fonts, Style, Text};
 use greetlock_render::{Bitmap, Op, Rect};
 
 use crate::config::{
-    Action, Anchor, Animation, Color, Config, Gradient, Input, Label, Mode, Place, SCREENSHOT,
+    Action, Anchor, Animation, Bar, Color, Config, Gradient, Input, Label, Mode, Place, SCREENSHOT,
     Shadow,
 };
 use crate::images::Images;
@@ -29,12 +29,16 @@ pub struct State {
     /// What the commands of the labels printed, by the position of the label in the config
     pub commands: Vec<String>,
     pub field: Field,
+    /// How far the boot is, from 0 to 1, if that is known
+    pub progress: Option<f32>,
     pub time: LocalTime,
 }
 
 /// The password field.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Field {
+    /// Nobody asks for anything
+    pub hidden: bool,
     /// How many characters were typed
     pub typed: usize,
     /// How often a key changed what was typed
@@ -93,6 +97,7 @@ enum Kind {
     Shape,
     Image,
     Label(Cached),
+    Bar,
     Input(Box<InputView>),
 }
 
@@ -161,6 +166,17 @@ impl Scene {
                     w.z,
                     Widget {
                         kind: Kind::Label(Cached::default()),
+                        index,
+                    },
+                ));
+            }
+        }
+        for (index, w) in config.bar.iter().enumerate() {
+            if mode == Mode::Splash && output.is(w.output.as_deref()) {
+                widgets.push((
+                    w.z,
+                    Widget {
+                        kind: Kind::Bar,
                         index,
                     },
                 ));
@@ -248,6 +264,13 @@ impl Scene {
                         &mut ops,
                     )
                 }),
+                Kind::Bar => {
+                    let (bar, done) = (config.bar.get(widget.index), state.progress);
+                    if let (Some(bar), Some(done)) = (bar, done) {
+                        draw_bar(bar, done, size, &mut ops);
+                    }
+                    None
+                }
                 Kind::Input(view) => {
                     if let Some(input) = config.input.get(widget.index) {
                         self.animating |=
@@ -314,6 +337,27 @@ fn background(config: &Config, index: usize, size: Size, tools: &mut Tools, ops:
                 clip: None,
             });
         }
+    }
+}
+
+fn draw_bar(bar: &Bar, done: f32, size: Size, ops: &mut Vec<Op>) {
+    let (width, height) = (size.width as f32, size.height as f32);
+    let (width, height) = (
+        bar.width.resolve(width, size.scale),
+        bar.height.resolve(height, size.scale),
+    );
+    let whole = place(bar.at, width, height, size);
+    let radius = bar.radius.resolve(whole.width, whole.height, size.scale);
+    // Never narrower than its round ends
+    let done = (whole.width * done.clamp(0.0, 1.0)).max(radius * 2.0);
+    for (width, color) in [(whole.width, bar.color), (done, bar.done_color)] {
+        ops.push(Op::Box {
+            rect: Rect::new(whole.x, whole.y, width, whole.height),
+            radius,
+            color,
+            border: 0.0,
+            border_color: Gradient::solid(color),
+        });
     }
 }
 
@@ -594,6 +638,11 @@ impl InputView {
     ) -> bool {
         let scale = size.scale;
         let field = &state.field;
+        if field.hidden {
+            // It comes back as it is then, not on its way there
+            (self.dots, self.border) = (Tween::new(0.0), Tween::new(input.border_color));
+            return false;
+        }
         let rect = place(
             input.at,
             input.width.resolve(size.width as f32, scale),
@@ -756,6 +805,7 @@ mod tests {
             },
             commands: Vec::new(),
             field: Field::default(),
+            progress: None,
             time: LocalTime::utc(Duration::from_secs(1_798_275_907)),
         }
     }

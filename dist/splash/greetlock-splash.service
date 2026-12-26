@@ -1,0 +1,18 @@
+[Unit]
+Description=Boot splash
+Documentation=https://github.com/nikarh/greetlock/blob/main/docs/boot-splash.md
+DefaultDependencies=no
+ConditionKernelCommandLine=!greetlock.splash=0
+ConditionKernelCommandLine=!plymouth.enable=0
+ConditionVirtualization=!container
+# It goes along from the initramfs into the real system
+IgnoreOnIsolate=yes
+SurviveFinalKillSignal=yes
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/greetlock-splash
+# No Restart=: if it dies, systemd's prompt on the console is there already
+
+[Install]
+WantedBy=sysinit.target

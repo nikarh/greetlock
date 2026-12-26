@@ -26,6 +26,12 @@ pub struct Variables {
     pub attempts: String,
     /// How to leave a login screen that was only visited
     pub back: String,
+    /// What the boot is doing
+    pub step: String,
+    /// How long it still takes
+    pub left: String,
+    /// What went wrong in the boot
+    pub failures: String,
 }
 
 impl Variables {
@@ -42,6 +48,9 @@ impl Variables {
             "fingerprint" => &self.fingerprint,
             "attempts" => &self.attempts,
             "back" => &self.back,
+            "step" => &self.step,
+            "left" => &self.left,
+            "failures" => &self.failures,
             _ => return None,
         })
     }

@@ -1,0 +1,386 @@
+//! The displays, straight on the kernel's drivers: a card has connectors, and what is plugged in there gets a picture of
+//! its own.
+
+use std::fs::File;
+use std::io;
+use std::os::fd::{AsFd, BorrowedFd};
+use std::rc::Rc;
+
+use drm::buffer::{Buffer as _, DrmFourcc};
+use drm::control::{
+    Device as _, Event, Mode, ModeTypeFlags, PageFlipFlags, connector, crtc,
+    dumbbuffer::DumbBuffer, framebuffer,
+};
+use greetlock_scene::scene::{OutputName, Size};
+
+use crate::devices::Devices;
+
+struct Device(File);
+
+impl AsFd for Device {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+impl drm::Device for Device {}
+impl drm::control::Device for Device {}
+
+/// Something to draw on, one of the two of a display.
+struct Buffer {
+    memory: DumbBuffer,
+    framebuffer: framebuffer::Handle,
+}
+
+/// What `T` is for each display is up to who draws.
+pub struct Screen<T> {
+    pub name: OutputName,
+    pub size: Size,
+    pub content: T,
+    /// Whether it has to be drawn again
+    pub stale: bool,
+    connector: connector::Handle,
+    crtc: crtc::Handle,
+    mode: Mode,
+    /// The first one is on the screen
+    buffers: [Buffer; 2],
+    /// The mode is set with the first picture
+    lit: bool,
+    /// Until the kernel says that the last picture is on the screen
+    flipping: bool,
+}
+
+impl<T> Screen<T> {
+    pub fn is_ready(&self) -> bool {
+        self.stale && !self.flipping
+    }
+}
+
+pub struct Card<T> {
+    /// Below `/dev`
+    name: String,
+    device: Device,
+    pub screens: Vec<Screen<T>>,
+}
+
+pub struct Cards<T> {
+    devices: Rc<Devices>,
+    pub cards: Vec<Card<T>>,
+}
+
+impl<T> Cards<T> {
+    pub fn new(devices: Rc<Devices>) -> Self {
+        Self {
+            devices,
+            cards: Vec::new(),
+        }
+    }
+
+    /// Opens all that aren't yet, and looks again at what is plugged into the others.
+    pub fn find(&mut self, content: &mut impl FnMut(&OutputName) -> T) {
+        for name in self.devices.list("dri") {
+            self.look(&name, content);
+        }
+    }
+
+    /// A card that is new, or where something was plugged in or out.
+    pub fn look(&mut self, name: &str, content: &mut impl FnMut(&OutputName) -> T) {
+        if !name.starts_with("dri/card") {
+            return;
+        }
+        if !self.cards.iter().any(|card| card.name == name) {
+            match Card::open(&self.devices, name) {
+                Ok(card) => self.cards.push(card),
+                Err(error) => return tracing::warn!("can't open {name}: {error}"),
+            }
+        }
+        for card in self.cards.iter_mut().filter(|card| card.name == name) {
+            if let Err(error) = card.look(content) {
+                tracing::warn!("can't see what is plugged into {name}: {error}");
+            }
+        }
+    }
+
+    pub fn remove(&mut self, name: &str) {
+        self.cards.retain(|card| card.name != name);
+    }
+
+    pub fn fds(&self) -> impl Iterator<Item = BorrowedFd<'_>> {
+        self.cards.iter().map(|card| card.device.as_fd())
+    }
+
+    /// Lets somebody else draw. The pictures stay as long as the cards are open.
+    pub fn deactivate(&mut self) {
+        for card in &mut self.cards {
+            if let Err(error) = drm::Device::release_master_lock(&card.device) {
+                tracing::warn!("can't let go of {}: {error}", card.name);
+            }
+        }
+    }
+
+    /// Draws again after somebody else did.
+    pub fn activate(&mut self) {
+        for card in &mut self.cards {
+            if let Err(error) = drm::Device::acquire_master_lock(&card.device) {
+                tracing::warn!("can't get {} back: {error}", card.name);
+            }
+            for screen in &mut card.screens {
+                (screen.stale, screen.lit, screen.flipping) = (true, false, false);
+            }
+        }
+    }
+
+    /// The pictures stay even when the cards are closed, until somebody draws.
+    pub fn leave_pictures(&mut self) {
+        for card in &self.cards {
+            for screen in card.screens.iter().filter(|screen| screen.lit) {
+                let [shown, _] = &screen.buffers;
+                let framebuffer = u32::from(shown.framebuffer);
+                if let Err(error) = greetlock_os::screen::leave_on_screen(&card.device, framebuffer)
+                {
+                    tracing::warn!("{} goes dark: {error}", screen.name.name);
+                }
+            }
+        }
+    }
+
+    pub fn screens(&mut self) -> impl Iterator<Item = &mut Screen<T>> {
+        self.cards.iter_mut().flat_map(|card| &mut card.screens)
+    }
+}
+
+impl<T> Card<T> {
+    fn open(devices: &Devices, name: &str) -> io::Result<Self> {
+        let device = Device(devices.open(name)?);
+        // Whoever opens a card first is its master anyway
+        if let Err(error) = drm::Device::acquire_master_lock(&device) {
+            tracing::warn!("somebody else draws on {name}: {error}");
+        }
+        Ok(Self {
+            name: name.into(),
+            device,
+            screens: Vec::new(),
+        })
+    }
+
+    fn look(&mut self, content: &mut impl FnMut(&OutputName) -> T) -> io::Result<()> {
+        let resources = self.device.resource_handles()?;
+        let mut plugged = Vec::new();
+        for handle in resources.connectors() {
+            let info = match self.device.get_connector(*handle, true) {
+                Ok(info) => info,
+                Err(error) => {
+                    tracing::warn!("{}: {error}", self.name);
+                    continue;
+                }
+            };
+            if info.state() == connector::State::Connected && !info.modes().is_empty() {
+                plugged.push(info);
+            }
+        }
+        // First those that are gone, others may need their place
+        let device = &self.device;
+        self.screens.retain_mut(|screen| {
+            let still = plugged.iter().any(|info| {
+                info.handle() == screen.connector && info.modes().contains(&screen.mode)
+            });
+            if !still {
+                tracing::info!("{} is gone", screen.name.name);
+                let _ = device.set_crtc(screen.crtc, None, (0, 0), &[], None);
+                for buffer in &screen.buffers {
+                    buffer.free(device);
+                }
+            }
+            still
+        });
+        for info in plugged {
+            if self.screens.iter().any(|s| s.connector == info.handle()) {
+                continue;
+            }
+            match self.screen(&resources, &info, content) {
+                Ok(screen) => {
+                    let Size {
+                        width,
+                        height,
+                        scale,
+                    } = screen.size;
+                    tracing::info!("{} is {width}x{height}, scale {scale}", screen.name.name);
+                    self.screens.push(screen);
+                }
+                Err(error) => tracing::warn!("{} {info}: {error}", self.name),
+            }
+        }
+        Ok(())
+    }
+
+    fn screen(
+        &self,
+        resources: &drm::control::ResourceHandles,
+        info: &connector::Info,
+        content: &mut impl FnMut(&OutputName) -> T,
+    ) -> io::Result<Screen<T>> {
+        let free = |crtc: &crtc::Handle| self.screens.iter().all(|s| s.crtc != *crtc);
+        // The one that the firmware or the driver has it on, so that the picture only changes and doesn't go dark
+        let current = info
+            .current_encoder()
+            .and_then(|encoder| self.device.get_encoder(encoder).ok()?.crtc())
+            .filter(free);
+        let mode = current
+            .and_then(|crtc| self.device.get_crtc(crtc).ok()?.mode())
+            .filter(|mode| info.modes().contains(mode));
+        let possible = || {
+            let encoders = info.encoders().iter();
+            let encoders = encoders.filter_map(|encoder| self.device.get_encoder(*encoder).ok());
+            encoders
+                .flat_map(|encoder| resources.filter_crtcs(encoder.possible_crtcs()))
+                .find(free)
+        };
+        let crtc = current
+            .or_else(possible)
+            .ok_or_else(|| io::Error::other("the card can't light any more displays"))?;
+        let preferred = |mode: &&Mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED);
+        let mode = mode
+            .or_else(|| info.modes().iter().find(preferred).copied())
+            .or_else(|| info.modes().first().copied())
+            .ok_or_else(|| io::Error::other("it has no modes"))?;
+
+        let (width, height) = mode.size();
+        let first = Buffer::new(&self.device, width.into(), height.into())?;
+        let second = Buffer::new(&self.device, width.into(), height.into())
+            .inspect_err(|_| first.free(&self.device))?;
+        let name = OutputName {
+            name: info.to_string(),
+            description: String::new(),
+        };
+        Ok(Screen {
+            content: content(&name),
+            name,
+            size: Size {
+                width: width.into(),
+                height: height.into(),
+                scale: scale((width.into(), height.into()), info.size()),
+            },
+            stale: true,
+            connector: info.handle(),
+            crtc,
+            mode,
+            buffers: [first, second],
+            lit: false,
+            flipping: false,
+        })
+    }
+
+    /// Puts a picture on a display, 4 bytes per pixel, blue first.
+    pub fn show(&mut self, index: usize, picture: &[u8]) -> io::Result<()> {
+        let device = &self.device;
+        let Some(screen) = self.screens.get_mut(index) else {
+            return Ok(());
+        };
+        screen.stale = false;
+        let [_, next] = &mut screen.buffers;
+        let (pitch, row) = (next.memory.pitch() as usize, screen.size.width as usize * 4);
+        {
+            let mut memory = device.map_dumb_buffer(&mut next.memory)?;
+            for (to, from) in memory.chunks_mut(pitch).zip(picture.chunks_exact(row)) {
+                if let Some(to) = to.get_mut(..row) {
+                    to.copy_from_slice(from);
+                }
+            }
+        }
+        let framebuffer = next.framebuffer;
+        let flipped = screen.lit
+            && device
+                .page_flip(screen.crtc, framebuffer, PageFlipFlags::EVENT, None)
+                .is_ok();
+        if flipped {
+            screen.flipping = true;
+        } else {
+            let (connectors, mode) = ([screen.connector], Some(screen.mode));
+            device.set_crtc(screen.crtc, Some(framebuffer), (0, 0), &connectors, mode)?;
+            screen.lit = true;
+        }
+        screen.buffers.swap(0, 1);
+        Ok(())
+    }
+
+    /// Takes the news of which pictures are on the screen.
+    pub fn read(&mut self) {
+        while let Ok(events) = self.device.receive_events() {
+            for event in events {
+                let Event::PageFlip(flip) = event else {
+                    continue;
+                };
+                for screen in self.screens.iter_mut().filter(|s| s.crtc == flip.crtc) {
+                    screen.flipping = false;
+                }
+            }
+        }
+    }
+}
+
+impl Buffer {
+    fn new(device: &Device, width: u32, height: u32) -> io::Result<Self> {
+        let memory = device.create_dumb_buffer((width, height), DrmFourcc::Xrgb8888, 32)?;
+        match device.add_framebuffer(&memory, 24, 32) {
+            Ok(framebuffer) => Ok(Self {
+                memory,
+                framebuffer,
+            }),
+            Err(error) => {
+                let _ = device.destroy_dumb_buffer(memory);
+                Err(error)
+            }
+        }
+    }
+
+    fn free(&self, device: &Device) {
+        let _ = device.destroy_framebuffer(self.framebuffer);
+        let _ = device.destroy_dumb_buffer(self.memory);
+    }
+}
+
+/// 2 where a letter would otherwise be tiny. The size is in millimeters, and some displays have their shape there instead
+/// or nothing at all, as has the picture of the firmware.
+fn scale((width, height): (u32, u32), size: Option<(u32, u32)>) -> f32 {
+    let short = width.min(height);
+    if short < 1200 {
+        return 1.0;
+    }
+    let real = size
+        .filter(|(w, h)| w.min(h) >= &50 && ![(160, 90), (160, 100), (16, 9)].contains(&(*w, *h)));
+    let fine = match real {
+        // More than 168 pixels per inch
+        Some((_, tall)) => u64::from(height) * 254 > 1680 * u64::from(tall),
+        None => short > 1440,
+    };
+    if fine { 2.0 } else { 1.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scales() {
+        for (pixels, size, expected) in [
+            // A laptop with 14 inches, one with less pixels, a large 4K display, a small one
+            ((2880, 1800), Some((302, 189)), 2.0),
+            ((1920, 1200), Some((302, 189)), 1.0),
+            ((3840, 2160), Some((697, 392)), 1.0),
+            ((3840, 2160), Some((344, 194)), 2.0),
+            // A television that says its shape, and the firmware's picture
+            ((3840, 2160), Some((160, 90)), 2.0),
+            ((2560, 1600), None, 2.0),
+            ((2560, 1440), None, 1.0),
+            ((1280, 800), None, 1.0),
+            // On its side
+            ((1600, 2560), Some((120, 192)), 2.0),
+        ] {
+            let found = scale(pixels, size);
+            assert!(
+                (found - expected).abs() < f32::EPSILON,
+                "{pixels:?} {size:?} {found}"
+            );
+        }
+    }
+}

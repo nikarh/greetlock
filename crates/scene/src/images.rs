@@ -17,7 +17,8 @@ enum Image {
 
 pub struct Images {
     images: HashMap<String, Image>,
-    deliver: Box<dyn Fn(PathBuf, String)>,
+    /// Hands it over right away, or later
+    deliver: Box<dyn Fn(PathBuf, String) -> Option<Decoded>>,
 }
 
 impl Images {
@@ -33,6 +34,29 @@ impl Images {
                     .ok();
                 deliver((path, pixels));
             });
+            None
+        };
+        Self {
+            images: HashMap::new(),
+            deliver: Box::new(deliver),
+        }
+    }
+
+    /// Reads them when they are first needed, for where the files are in memory anyway.
+    #[must_use]
+    pub fn waiting() -> Self {
+        let deliver = |file: PathBuf, path: String| {
+            // A decoder that panics only ends its thread
+            let thread = std::thread::spawn(move || Pixels::open(&file));
+            let pixels = match thread.join() {
+                Ok(Ok(pixels)) => Some(pixels),
+                Ok(Err(error)) => {
+                    tracing::warn!("{error}");
+                    None
+                }
+                Err(_) => None,
+            };
+            Some((path, pixels))
         };
         Self {
             images: HashMap::new(),
@@ -47,8 +71,12 @@ impl Images {
             Some(Image::Loading | Image::Broken) => None,
             None => {
                 self.images.insert(path.into(), Image::Loading);
-                (self.deliver)(expand_home(path), path.into());
-                None
+                let decoded = (self.deliver)(expand_home(path), path.into())?;
+                self.loaded(decoded);
+                match self.images.get(path) {
+                    Some(Image::Ready(bitmap)) => Some(bitmap.clone()),
+                    _ => None,
+                }
             }
         }
     }
@@ -70,7 +98,7 @@ impl Images {
     pub fn for_tests() -> Self {
         Self {
             images: HashMap::new(),
-            deliver: Box::new(|_, _| {}),
+            deliver: Box::new(|_, _| None),
         }
     }
 }

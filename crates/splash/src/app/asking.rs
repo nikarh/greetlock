@@ -1,0 +1,139 @@
+//! The field: which question it shows, and what became of the answers.
+
+use std::io;
+use std::os::fd::OwnedFd;
+use std::time::{Duration, Instant};
+
+use greetlock_scene::scene::Status;
+
+use super::App;
+use crate::prompts::{self, From, Prompt};
+
+/// An answer that whoever asked is still checking.
+pub struct Answered {
+    id: String,
+    pid: Option<i32>,
+    /// Readable once they are gone
+    pub process: OwnedFd,
+}
+
+impl App {
+    pub(super) fn typed(&mut self) {
+        let silent = self.prompt.as_ref().is_some_and(|p| p.silent);
+        self.state.field.typed = if silent { 0 } else { self.secret.count() };
+    }
+
+    pub(super) fn answer(&mut self) {
+        let Some(prompt) = self.prompt.take() else {
+            return;
+        };
+        if self.secret.is_empty() && self.config.general.ignore_empty {
+            self.prompt = Some(prompt);
+            return;
+        }
+        // Before it can be gone and somebody else has its number
+        let process = prompt.process();
+        let sent = match &prompt.from {
+            From::Socket(path) => prompts::send(path, &self.secret),
+            From::Client(client) => {
+                self.questions.retain(|q| q.id != prompt.id);
+                let sent = self.control.answer(*client, &self.secret);
+                sent.then_some(())
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))
+            }
+        };
+        self.secret.clear();
+        match sent {
+            Ok(()) => {
+                // Without knowing who asked there is nothing to wait for
+                if let Some(process) = process {
+                    self.answered.push(Answered {
+                        id: prompt.id,
+                        pid: prompt.pid,
+                        process,
+                    });
+                }
+                self.next_prompt();
+            }
+            Err(error) => {
+                tracing::error!("the answer didn't arrive: {error}");
+                self.prompt = Some(prompt);
+                self.failed("It didn't arrive, try again");
+            }
+        }
+    }
+
+    /// Who got an answer is gone: it was right, or they gave up.
+    pub(super) fn checked(&mut self, answered: usize) {
+        self.answered.remove(answered);
+        if self.answered.is_empty() && self.prompt.is_none() {
+            self.show_prompt(None);
+        }
+    }
+
+    /// Looks at who asks now.
+    pub(super) fn next_prompt(&mut self) {
+        let control = &self.control;
+        self.questions.retain(|question| match question.from {
+            From::Client(client) => control.is_open(client),
+            From::Socket(_) => false,
+        });
+        let mut open = self.prompts.read();
+        open.extend(self.questions.iter().cloned());
+        // The file of a question is still there for a moment after the answer
+        open.retain(|prompt| self.answered.iter().all(|a| a.id != prompt.id));
+        let current = self.prompt.take();
+        if let Some(current) = current {
+            if open.iter().any(|prompt| prompt.id == current.id) {
+                self.prompt = Some(current);
+                return;
+            }
+            // Somebody else answered it, or it is too late. What was typed isn't meant for the next one
+            self.secret.clear();
+        }
+        self.show_prompt(open.into_iter().next());
+    }
+
+    fn show_prompt(&mut self, prompt: Option<Prompt>) {
+        // Who asks again didn't like the answer
+        let asked = prompt.as_ref().and_then(|p| p.pid);
+        let before = self.answered.len();
+        self.answered.retain(|a| a.pid.is_none() || a.pid != asked);
+        let wrong = self.answered.len() < before;
+
+        let message = prompt.as_ref().map(|p| p.message.as_str());
+        let message = message.unwrap_or_default().trim_end_matches(':').to_owned();
+        self.state.variables.prompt = message;
+        let checking = prompt.is_none() && !self.answered.is_empty();
+        self.state.field.hidden = prompt.is_none() && !checking;
+        self.state.field.status = if checking {
+            Status::Checking
+        } else {
+            Status::Ready
+        };
+        self.failed_until = None;
+        self.prompt = prompt;
+        self.typed();
+        self.redraw();
+        if wrong {
+            self.failed("Wrong, try again");
+        }
+    }
+
+    fn failed(&mut self, error: &str) {
+        self.state.field.status = Status::Failed;
+        self.state.variables.error = error.into();
+        let timeout = Duration::from_millis(self.config.general.fail_timeout);
+        self.failed_until = Some(Instant::now() + timeout);
+        self.typed();
+        self.redraw();
+    }
+
+    pub(super) fn forget_failure(&mut self) {
+        self.failed_until = None;
+        if self.state.field.status == Status::Failed {
+            self.state.field.status = Status::Ready;
+            self.redraw();
+        }
+    }
+}

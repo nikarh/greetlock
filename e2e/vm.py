@@ -149,8 +149,10 @@ class Screen:
 
 
 class VM:
-    def __init__(self, name, backing=None, seed=False, memory="3G", cpus=2):
+    def __init__(self, name, backing=None, seed=False, memory="3G", cpus=2, disks=0, tpm=False):
+        """`disks` more of them, of 64 MB. `tpm` needs swtpm."""
         self.name, self.backing, self.seed = name, backing, seed
+        self.disks, self.tpm = disks, tpm
         self.memory, self.cpus = memory, cpus
         self.dir = STATE / f"vm-{name}"
         self.disk = self.dir / "disk.qcow2"
@@ -181,7 +183,8 @@ class VM:
             "qemu-system-x86_64", "-name", f"greetlock-{self.name}", "-machine", "q35,accel=kvm", "-cpu", "host",
             "-smp", self.cpus, "-m", self.memory,
             # Nothing in here has to survive the VM
-            "-drive", f"file={self.disk},if=virtio,discard=unmap,cache=unsafe",
+            "-drive", f"file={self.disk},if=none,id=system,discard=unmap,cache=unsafe",
+            "-device", "virtio-blk-pci,drive=system,bootindex=1",
             "-netdev", f"user,id=net,hostfwd=tcp:127.0.0.1:{self.port}-:22", "-device", "virtio-net-pci,netdev=net",
             "-vga", "none", "-device", "virtio-gpu-pci,xres=1280,yres=800", "-device", "virtio-keyboard-pci",
             "-device", "virtio-tablet-pci",
@@ -197,6 +200,11 @@ class VM:
             run(iso, "-quiet", "-output", self.dir / "seed.iso", "-volid", "cidata", "-joliet", "-rock",
                 seed / "user-data", seed / "meta-data")
             args += ["-drive", f"file={self.dir}/seed.iso,if=virtio,media=cdrom"]
+        for index in range(self.disks):
+            path = self.dir / f"disk{index}.img"
+            run("truncate", "-s", "64M", path)
+            args += ["-drive", f"file={path},if=none,id=disk{index},format=raw,cache=unsafe",
+                     "-device", f"virtio-blk-pci,drive=disk{index},serial=disk{index}"]
         # From e2e/qemu-modules.sh, where QEMU's graphics card isn't installed
         modules = {"QEMU_MODULE_DIR": str(STATE / "modules")} if (STATE / "modules").is_dir() else {}
         self.process = subprocess.Popen([str(a) for a in args], stdin=subprocess.DEVNULL, env=os.environ | modules)

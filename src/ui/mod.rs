@@ -57,6 +57,7 @@ use crate::auth::pam::Pam;
 use crate::auth::{Event, fingerprint};
 use crate::login1::{self, Presence, Sleep};
 use crate::mailbox::{Inbox, Mailbox};
+use crate::splash::Splash;
 use crate::users::{self, Session, User};
 use greetlock_scene::config::{Action, Config, Fade, Mode, Renderer, SCREENSHOT};
 use greetlock_scene::images::{Decoded, Images};
@@ -300,6 +301,7 @@ pub struct App {
     /// Or since when there is a login screen
     locked_at: Option<Instant>,
     said_shown: bool,
+    splash: Option<Splash>,
     fail_until: Option<Instant>,
     /// What the fingerprint reader says
     reader: String,
@@ -437,6 +439,7 @@ impl Ui {
                 variables: Variables::default(),
                 commands: vec![String::new(); config.label.len()],
                 field: Field::default(),
+                progress: None,
                 time: LocalTime::now(),
             },
             secret: Secret::new(),
@@ -448,6 +451,7 @@ impl Ui {
             shown: None,
             locked_at: None,
             said_shown: false,
+            splash: (mode == Mode::Greeter).then(Splash::find).flatten(),
             fail_until: None,
             reader: String::new(),
             next_clock: None,
@@ -858,8 +862,10 @@ impl App {
     fn fade_in(&self, elapsed: Duration) -> f32 {
         let animation = match self.mode {
             Mode::Lock if self.fade == Fade::None => return 1.0,
+            // The same picture is there already
+            Mode::Greeter if self.splash.is_some() => return 1.0,
             Mode::Lock => self.config.animation.fade_in,
-            Mode::Greeter => self.config.animation.greeter_fade_in,
+            Mode::Greeter | Mode::Splash => self.config.animation.greeter_fade_in,
         };
         match scene::progress(animation, elapsed) {
             progress if progress < 1.0 => scene::ease(animation.curve, progress).min(0.9999),
@@ -943,6 +949,9 @@ impl App {
         }
         if self.phase == Phase::Locked && !self.said_shown && self.is_complete(now) {
             self.said_shown = true;
+            if let Some(splash) = &self.splash {
+                splash.end();
+            }
             (self.progress)(Progress::Shown);
             self.answer_clients();
         }

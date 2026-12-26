@@ -1,0 +1,14 @@
+[Unit]
+Description=End of the boot splash
+# As plymouth-quit.service, which has this one behind it. The login screens are ordered after it by that name
+After=greetlock-splash.service systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The picture stays until the login screen is there, if one comes
+ExecStart=-/usr/bin/plymouth quit
+TimeoutStartSec=20
+
+[Install]
+WantedBy=multi-user.target
