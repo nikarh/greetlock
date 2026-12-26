@@ -1,0 +1,490 @@
+"""What has to hold. Each test gets a desktop with nothing locked."""
+
+import time
+
+from desktop import BACKGROUND, COMPOSITORS, GREETERS, Failed, install_module
+
+ALL = []
+
+
+def test(group, compositors=("sway",), keeps_clean=True, prepare=lambda desktop: desktop.start()):
+    def register(function):
+        function.group, function.compositors = group, compositors
+        function.keeps_clean, function.prepare = keeps_clean, prepare
+        ALL.append(function)
+        return function
+
+    return register
+
+
+def expect(condition, otherwise):
+    if not condition:
+        raise Failed(otherwise)
+
+
+# Every compositor
+
+
+@test("lock", COMPOSITORS)
+def locks_and_unlocks(d):
+    started = time.monotonic()
+    d.run("greetlock")
+    expect(time.monotonic() - started < 4, "it took too long")
+    for _ in range(10):
+        d.assert_locked()
+    d.vm.press("ret")
+    d.vm.press("esc")
+    time.sleep(0.5)
+    d.assert_locked()
+    d.unlock()
+    d.vm.wait_for("! pgrep -x greetlock", 5)
+
+
+@test("lock", COMPOSITORS)
+def wrong_passwords_do_not_unlock(d):
+    d.lock()
+    for wrong in ["wrong", "alice-pas", "alice-passs", "bob-pass", "x" * 300]:
+        d.enter(wrong)
+        d.wait_for_failure()
+    d.unlock()
+
+
+@test("lock", COMPOSITORS)
+def editing(d):
+    d.lock()
+    d.vm.type("xalice-pas")
+    for key in ["backspace"] * 10:
+        d.vm.press(key)
+    d.vm.type("rubbish")
+    d.vm.press("ctrl", "u")
+    d.vm.type("more")
+    d.vm.press("esc")
+    d.vm.type("alice-passx")
+    d.vm.press("backspace")
+    d.vm.press("ret")
+    d.wait_for_desktop()
+
+
+@test("lock", COMPOSITORS)
+def another_one_takes_over_after_a_crash(d):
+    d.lock()
+    for signal in ["KILL", "ABRT", "KILL"]:
+        _, screen, _ = d.processes()
+        d.vm.root(f"kill -{signal} {screen}")
+        for _ in range(8):
+            d.assert_locked()
+        d.vm.wait_for(f"test $(pgrep -u alice -x greetlock | wc -l) = 3 && ! kill -0 {screen}", 10)
+        d.wait_for_color(BACKGROUND)
+    d.unlock()
+
+
+@test("lock", COMPOSITORS)
+def killing_everything_keeps_it_locked(d):
+    d.lock()
+    d.vm.root("pkill -KILL -x greetlock")
+    time.sleep(0.5)
+    for _ in range(5):
+        d.assert_locked()
+    d.vm.type("alice-pass\n")
+    time.sleep(0.5)
+    d.assert_locked()
+    d.lock()
+    d.wait_for_color(BACKGROUND)
+    d.unlock()
+
+
+@test("lock", COMPOSITORS)
+def standby_locks_fast_and_again(d):
+    d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
+    d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
+    time.sleep(1.5)
+    for _ in range(3):
+        before = set(d.processes())
+        d.lock()
+        expect(before <= set(d.processes()), "it wasn't the waiting one that locked")
+        d.unlock()
+        d.vm.wait_for("test $(pgrep -u alice -x greetlock | wc -l) = 3", 10)
+        time.sleep(1)
+    d.vm.root("pkill -x greetlock")
+    d.vm.wait_for("! pgrep -x greetlock", 5)
+
+
+# Security
+
+
+@test("security")
+def signals_do_not_unlock(d):
+    d.lock()
+    for signal in ["HUP", "INT", "USR1", "USR2", "ALRM", "PIPE", "TERM"]:
+        d.vm.root(f"pkill -{signal} -x greetlock", check=False)
+        time.sleep(0.4)
+        d.assert_locked()
+        if not d.processes():
+            d.lock()
+    d.vm.root("loginctl unlock-sessions")
+    d.run("loginctl unlock-session", check=False)
+    time.sleep(0.5)
+    d.assert_locked()
+    d.wait_for_color(BACKGROUND)
+    d.unlock()
+
+
+@test("security")
+def memory_is_closed_to_the_user(d):
+    d.lock()
+    d.vm.type("hunter2hunter2")
+    for pid in d.processes():
+        for command in [
+            f"dd if=/proc/{pid}/mem bs=1 count=1", f"cat /proc/{pid}/maps", f"cat /proc/{pid}/environ",
+            f"ls /proc/{pid}/fd", f"gdb -p {pid} -batch -ex 'info registers' 2>&1 | grep -q '^rip'",
+            f"timeout 2 strace -p {pid} 2>&1 | grep -q attached",
+        ]:
+            code = d.run(f"{command} > /dev/null 2>&1; echo $?")
+            expect(code != "0", f"`{command}` worked")
+    d.vm.press("esc")
+    d.unlock()
+
+
+READ_MEMORY = r"""
+import re, sys
+found = 0
+for pid in sys.argv[2:]:
+    with open(f"/proc/{pid}/maps") as maps, open(f"/proc/{pid}/mem", "rb", 0) as memory:
+        for line in maps:
+            start, end, mode = re.match(r"(\w+)-(\w+) (\S+)", line).groups()
+            if "r" not in mode or "[v" in line:
+                continue
+            try:
+                memory.seek(int(start, 16))
+                found += memory.read(int(end, 16) - int(start, 16)).count(sys.argv[1].encode())
+            except OSError:
+                pass
+print(found)
+"""
+
+
+@test("security")
+def typed_passwords_do_not_stay_in_memory(d):
+    d.vm.write("/opt/e2e/read_memory.py", READ_MEMORY)
+
+    def copies(text):
+        pids = " ".join(map(str, d.processes()))
+        return int(d.vm.root(f"python3 -I /opt/e2e/read_memory.py {text} {pids}"))
+
+    d.lock()
+    d.vm.type("zyxwvutsrq")
+    expect(copies("zyxwvutsrq") == 1, f"{copies('zyxwvutsrq')} copies while typing, not one")
+    d.vm.press("ret")
+    d.wait_for_failure()
+    expect(copies("zyxwvutsrq") == 0, f"{copies('zyxwvutsrq')} copies after it was checked")
+    d.vm.type("qzjxkvbpwm")
+    d.vm.press("esc")
+    expect(copies("qzjxkvbpwm") == 0, "a copy after it was deleted")
+    d.unlock()
+
+
+@test("security")
+def crashes_leave_no_core(d):
+    d.vm.root("ulimit -c unlimited; echo '/tmp/core.%p' > /proc/sys/kernel/core_pattern")
+    d.lock()
+    d.vm.type("hunter2")
+    d.vm.root(f"kill -ABRT {d.processes()[1]}")
+    time.sleep(1)
+    expect(d.vm.root("ls /tmp/core.* 2>/dev/null", check=False) == "", "there is a core")
+    d.unlock()
+
+
+@test("security")
+def without_pam_nobody_gets_in(d):
+    d.lock()
+    pam = d.processes()[2]
+    d.vm.root(f"kill -KILL {pam}")
+    d.assert_locked()
+    d.vm.wait_for(f"test $(pgrep -u alice -x greetlock | wc -l) = 3 && ! kill -0 {pam}", 10)
+    d.wait_for_color(BACKGROUND)
+    d.enter("wrong")
+    d.wait_for_failure()
+    # In the middle of a check
+    d.enter("alice-pas")
+    d.vm.root(f"kill -KILL {d.processes()[2]}")
+    time.sleep(1)
+    d.assert_locked()
+    d.wait_for_color(BACKGROUND)
+    d.unlock()
+
+
+@test("security")
+def there_is_only_one(d):
+    d.lock()
+    first = d.processes()
+    failed = d.run("greetlock; echo $?")
+    expect(failed.startswith("1"), f"a second one claims to have locked: {failed}")
+    expect(d.processes() == first, "the first one is gone")
+    d.assert_locked()
+    d.unlock()
+
+
+@test("security")
+def the_config_belongs_to_root(d):
+    d.run("mkdir -p ~/.config/greetlock; echo '[lock]\npam_service = \"evil\"' > ~/.config/greetlock/config.toml")
+    code = d.run("echo x >> /etc/greetlock/config.toml; echo $?", check=False)
+    expect(code.endswith("1") or "denied" in code, code)
+    d.lock()
+    d.enter("wrong")
+    d.wait_for_failure()
+    d.unlock()
+
+
+# Whatever is wrong, it locks
+
+
+def with_config(d, text):
+    d.vm.write("/etc/greetlock/config.toml", text)
+
+
+@test("robust")
+def broken_config(d):
+    good = d.vm.root("cat /etc/greetlock/config.toml")
+    try:
+        for bad in ["[general", "", "[[input]]\nwidth = -5\nheight = 0\nfont_size = 0", "[lock]\npam_service = \"no-such\"",
+                    "[[label]]\ntext = \"x\"\nsize = 1e30", "[[background]]\npath = \"/nonexistent.png\"",
+                    "[[background]]\npath = \"/dev/zero\""]:
+            with_config(d, bad)
+            d.lock()
+            d.unlock()
+        d.vm.root("rm /etc/greetlock/config.toml")
+        d.lock()
+        d.unlock()
+    finally:
+        with_config(d, good)
+
+
+@test("robust")
+def without_a_gpu(d):
+    good = d.vm.root("cat /etc/greetlock/config.toml")
+    d.lock("__EGL_VENDOR_LIBRARY_FILENAMES=/dev/null greetlock")
+    d.wait_for_color(BACKGROUND)
+    expect("without the GPU" in d.vm.root("journalctl -b -t greetlock -o cat"), "it did find a GPU")
+    d.enter("wrong")
+    d.wait_for_failure()
+    d.unlock()
+    try:
+        with_config(d, good.replace('renderer = "auto"', 'renderer = "cpu"'))
+        d.lock()
+        d.unlock()
+    finally:
+        with_config(d, good)
+
+
+@test("robust")
+def outputs_come_and_go(d):
+    d.lock()
+    for change in ["scale 1.5", "scale 2", "transform 90", "transform normal", "scale 1", "disable", "enable"]:
+        d.run(f"swaymsg 'output Virtual-1 {change}'")
+        if change != "disable":
+            d.wait_for_color(BACKGROUND)
+        for _ in range(4):
+            d.assert_locked()
+    d.enter("wrong")
+    d.wait_for_failure()
+    d.unlock()
+
+
+@test("robust")
+def locks_without_an_output(d):
+    d.run("swaymsg 'output Virtual-1 disable'")
+    d.run("(sleep 1; greetlock) > /dev/null 2>&1 &")
+    time.sleep(3)
+    d.run("swaymsg 'output Virtual-1 enable'")
+    d.wait_for_color(BACKGROUND)
+    d.assert_locked()
+    d.unlock()
+
+
+@test("robust")
+def every_fade_hides_the_desktop(d):
+    good = d.vm.root("cat /etc/greetlock/config.toml")
+    try:
+        for fade in ["none", "compositor", "capture"]:
+            with_config(d, good.replace('fade = "capture"', f'fade = "{fade}"'))
+            d.lock()
+            for _ in range(5):
+                d.assert_locked()
+            d.unlock()
+    finally:
+        with_config(d, good)
+
+
+@test("robust")
+def blur_of_the_desktop(d):
+    good = d.vm.root("cat /etc/greetlock/config.toml")
+    try:
+        with_config(d, good.replace('color = "#1e1f29"', 'path = "screenshot"\nblur = { passes = 3, brightness = 0.3 }'))
+        d.run("greetlock")
+        time.sleep(0.3)
+        red, green, blue = d.vm.screen().at(0.1, 0.6)
+        expect(red > 40 and green < 40 and blue > 40, f"no blurred desktop, but {red, green, blue}")
+        expect(red < 200, "it isn't darkened")
+        d.unlock()
+    finally:
+        with_config(d, good)
+
+
+# Ways in
+
+
+@test("auth")
+def pam_asks_for_a_code(d):
+    good = d.vm.root("cat /etc/pam.d/greetlock")
+    install_module(d.vm)
+    try:
+        d.vm.write("/etc/pam.d/greetlock", "auth required pam_unix.so\nauth required pam_question.so\n")
+        d.lock()
+        d.enter("alice-pass")
+        time.sleep(1)
+        d.vm.png(d.vm.dir / "question.png")
+        d.enter("654321")
+        d.wait_for_failure()
+        time.sleep(0.5)
+        # The next attempt starts with the password again, and a wrong one isn't good enough with the right code
+        for password in ["wrong", "123456"]:
+            d.enter(password)
+            time.sleep(1)
+            d.enter("123456")
+            d.wait_for_failure()
+            time.sleep(0.5)
+        d.enter("alice-pass")
+        time.sleep(1)
+        d.assert_locked()
+        d.enter("123456")
+        d.wait_for_desktop()
+    finally:
+        d.vm.write("/etc/pam.d/greetlock", good + "\n")
+
+
+@test("auth")
+def logind_can_lock(d):
+    d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
+    d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
+    time.sleep(1.5)
+    d.run("loginctl lock-session")
+    d.wait_for_color(BACKGROUND)
+    d.assert_locked()
+    session = d.run("echo $XDG_SESSION_ID")
+    d.vm.wait_for(f"loginctl show-session {session} -p LockedHint | grep -q yes", 5)
+    d.unlock()
+    d.vm.wait_for(f"loginctl show-session {session} -p LockedHint | grep -q no", 5)
+    # The waiting one died: the next one is there already
+    time.sleep(1)
+    d.vm.root(f"kill -KILL {d.processes()[1]}")
+    d.lock()
+    d.unlock()
+    d.vm.root("pkill -x greetlock")
+
+
+# The login screen
+
+
+@test("greeter", GREETERS, keeps_clean=False, prepare=lambda d: None)
+def logs_in(d):
+    compositor, d.compositor = d.compositor, "sway"
+    original = d.greeter
+    d.greeter = lambda: original(compositor)
+    try:
+        d.vm.root("rm -f /var/lib/greetlock/state.toml")
+        d.start(login=False)
+        d.enter("wrong")
+        d.wait_for_failure()
+        time.sleep(0.5)
+        d.enter("alice-pass")
+        d.wait_for_desktop()
+        d.wait_for_agent()
+        expect(d.run("id -un; echo $XDG_CURRENT_DESKTOP $XDG_SESSION_TYPE") == "alice\ne2e wayland", "the session is wrong")
+        expect('user = "alice"' in d.vm.root("cat /var/lib/greetlock/state.toml"), "alice isn't remembered")
+        expect("greetlock" not in d.vm.root("ps -u greeter -o comm=", check=False), "the login screen is still there")
+    finally:
+        d.greeter = original
+        d.compositor = compositor
+
+
+# Several users
+
+
+def wait_for_switch(d, away):
+    """To another virtual terminal than alice's, or back to it."""
+    d.vm.wait_for(f"test $(cat /sys/class/tty/tty0/active) {'!=' if away else '='} tty1", 15)
+    # The compositor gets its keyboard back only after that, and nothing tells when
+    time.sleep(1)
+
+
+@test("users", keeps_clean=False)
+def switches_there_and_back(d):
+    d.lock()
+    d.vm.press("down")
+    d.vm.press("ret")
+    wait_for_switch(d, away=True)
+    d.wait_for_color(BACKGROUND)
+    d.assert_locked()
+    # The login screen knows who was asked for
+    d.enter("alice-pass")
+    d.wait_for_failure()
+    time.sleep(0.5)
+    d.unlock("bob")
+    d.wait_for_agent("bob")
+    expect(d.run("id -un", user="bob") == "bob", "it isn't bob")
+
+    # And back, to a session that asks for the password itself
+    d.run("greetlock", user="bob")
+    d.assert_locked()
+    d.vm.press("down")
+    d.vm.press("ret")
+    wait_for_switch(d, away=False)
+    d.assert_locked()
+    d.enter("bob-pass")
+    d.wait_for_failure()
+    d.unlock("alice")
+
+    # bob's is still there, and nobody gets a second one
+    d.lock()
+    d.vm.press("down")
+    d.vm.press("ret")
+    wait_for_switch(d, away=True)
+    d.unlock("bob")
+    count = d.vm.root("pgrep -u bob -x sway | wc -l")
+    expect(count == "1", f"bob has {count} desktops")
+
+
+@test("users", keeps_clean=False)
+def escape_goes_back(d):
+    d.lock()
+    d.vm.press("down")
+    d.vm.press("down")
+    d.vm.press("ret")
+    wait_for_switch(d, away=True)
+    d.wait_for_color(BACKGROUND)
+    time.sleep(1)
+    d.vm.press("esc")
+    wait_for_switch(d, away=False)
+    d.assert_locked()
+    d.vm.wait_for("! systemctl list-units --no-legend 'greetlock-greeter@*' | grep .", 15)
+    d.unlock()
+
+
+@test("users", keeps_clean=False)
+def only_that_unit_may_be_started(d):
+    session = d.run("echo $XDG_SESSION_ID")
+    for command in [
+        "systemctl --no-ask-password start systemd-timesyncd.service",
+        "systemctl --no-ask-password stop greetd.service",
+        f"systemctl --no-ask-password restart greetlock-greeter@{session}:bob.service",
+        f"systemctl --no-ask-password start greetlock-greeter@{session}:root.service",
+        f"systemctl --no-ask-password start greetlock-greeter@{session}:nobody.service",
+        "systemctl --no-ask-password start 'greetlock-greeter@..-..-tmp:bob.service'",
+        "systemctl --no-ask-password start 'greetlock-greeter@4:bob\\x20-x.service'",
+    ]:
+        code = d.run(f"{command} > /dev/null 2>&1; echo $?")
+        expect(code != "0", f"`{command}` worked")
+    # Not in a session at the machine: never
+    code = d.vm.root("runuser -u bob -- systemctl --no-ask-password start greetlock-greeter@4:bob.service; echo $?",
+                     check=False)
+    expect(code.splitlines()[-1] != "0", "somebody who isn't at the machine can start it")

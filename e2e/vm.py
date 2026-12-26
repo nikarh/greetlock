@@ -12,6 +12,7 @@ the VM: a test sees and does what a person in front of the machine would, whatev
     python3 e2e/vm.py up NAME        keep one running, for VM.attach
 """
 
+import collections
 import contextlib
 import fcntl
 import hashlib
@@ -142,11 +143,9 @@ class Screen:
                 else:
                     i = self.pixels.find(wanted, i + 1)
             return count
-        r, g, b = self.pixels[0::3], self.pixels[1::3], self.pixels[2::3]
-        return sum(
-            abs(x - color[0]) <= tolerance and abs(y - color[1]) <= tolerance and abs(z - color[2]) <= tolerance
-            for x, y, z in zip(r, g, b)
-        )
+        # Python is too slow for a million pixels, but most of them are the same as others
+        colors = collections.Counter(self.pixels[i : i + 3] for i in range(0, len(self.pixels), 3))
+        return sum(n for c, n in colors.items() if all(abs(a - b) <= tolerance for a, b in zip(c, color)))
 
 
 class VM:
@@ -211,6 +210,11 @@ class VM:
         vm.port = int((vm.dir / "port").read_text())
         vm.connect_qmp()
         return vm
+
+    def detach(self):
+        """QEMU talks to one at a time."""
+        self.qmp.close()
+        self.qmp_socket.close()
 
     def stop(self):
         if self.process and self.process.poll() is None:
@@ -325,8 +329,7 @@ if __name__ == "__main__":
         case ["up", name]:
             with VM(name) as machine:
                 # QEMU talks to one client at a time
-                machine.qmp.close()
-                machine.qmp_socket.close()
+                machine.detach()
                 log("up")
                 machine.process.wait()
         case _:

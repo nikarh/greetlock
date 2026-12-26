@@ -3,6 +3,7 @@ through, and the agent that runs commands in the session."""
 
 import json
 import shlex
+import subprocess
 import time
 from pathlib import Path
 
@@ -11,12 +12,18 @@ from vm import USERS, VM, Failed
 HERE = Path(__file__).parent
 ROOT = HERE.parent
 MAGENTA = (255, 0, 255)
+# The desktop of each user
+COLORS = {"alice": MAGENTA, "bob": (0, 255, 255), "carol": (255, 255, 0)}
+# From dist/config.toml: the border of the field after a wrong password
+FAILED = (0xFF, 0x55, 0x55)
+BACKGROUND = (0x1E, 0x1F, 0x29)
 
 ENVIRONMENT = "env WLR_RENDERER_ALLOW_SOFTWARE=1 LIBGL_ALWAYS_SOFTWARE=1 RUST_LOG=debug"
 START = "/opt/e2e/start.sh"
 START_SCRIPT = """#!/bin/sh
 python3 -I /opt/e2e/agent.py &
-exec swaybg -c '#ff00ff'
+case $USER in alice) color=ff00ff;; bob) color=00ffff;; *) color=ffff00;; esac
+exec swaybg -c "#$color"
 """
 
 # For each: the command, where its config goes, and the config. Super+L locks, as people would have it
@@ -26,32 +33,51 @@ default_border none
 bindsym Mod4+l exec greetlock
 exec {START}
 """),
-    "hyprland": ("Hyprland", ".config/hypr/hyprland.conf", f"""
-misc {{
-    disable_hyprland_logo = true
-    disable_splash_rendering = true
-    allow_session_lock_restore = true
-}}
-ecosystem {{
-    no_update_news = true
-    no_donation_nag = true
-}}
-animations {{
-    enabled = false
-}}
-bind = SUPER, L, exec, greetlock
-exec-once = {START}
+    "hyprland": ("Hyprland", ".config/hypr/hyprland.lua", f"""
+hl.config({{
+    misc = {{
+        disable_hyprland_logo = true,
+        disable_splash_rendering = true,
+        allow_session_lock_restore = true,
+    }},
+    ecosystem = {{ no_update_news = true, no_donation_nag = true }},
+    animations = {{ enabled = false }},
+}})
+hl.bind("SUPER + L", hl.dsp.exec_cmd("greetlock"))
+hl.on("hyprland.start", function() hl.exec_cmd("{START}") end)
 """),
-    "niri": ("niri --session", ".config/niri/config.kdl", f"""
-hotkey-overlay {{ skip-at-startup; }}
-binds {{ Mod+L {{ spawn "greetlock"; }} }}
+    # On a screen of its own it wants a real GPU. As a window it doesn't, and everything about locking is the same
+    "niri": ("sway --config /opt/e2e/niri-in-sway.conf", ".config/niri/config.kdl", f"""
+hotkey-overlay {{
+    skip-at-startup
+}}
+binds {{
+    Mod+L {{ spawn "greetlock"; }}
+}}
 spawn-at-startup "{START}"
 """),
     "labwc": ("labwc", ".config/labwc/rc.xml", """<?xml version="1.0"?>
 <labwc_config><keyboard><keybind key="W-l"><action name="Execute" command="greetlock"/></keybind></keyboard></labwc_config>
 """),
 }
+NIRI_IN_SWAY = """
+default_border none
+for_window [app_id=".*"] fullscreen enable
+exec niri
+"""
 AUTOSTART = {"labwc": (".config/labwc/autostart", f"{START} &\n")}
+
+# The compositor of the login screen: how to start it, and its config
+GREETERS = {
+    "sway": ("sway --config /etc/greetd/sway.conf", "/etc/greetd/sway.conf", "exec greetlock greeter\n"),
+    "hyprland": ("Hyprland --config /etc/greetd/hyprland.lua", "/etc/greetd/hyprland.lua", """
+hl.config({ misc = { disable_hyprland_logo = true, disable_splash_rendering = true },
+            ecosystem = { no_update_news = true, no_donation_nag = true } })
+hl.on("hyprland.start", function() hl.exec_cmd("greetlock greeter") end)
+"""),
+    "labwc": ("labwc --config-dir /etc/greetd/labwc", "/etc/greetd/labwc/autostart", "greetlock greeter &\n"),
+    "cage": ("cage -s -- greetlock greeter", "/etc/greetd/unused", ""),
+}
 
 
 def install(vm, binary):
@@ -68,7 +94,18 @@ def install(vm, binary):
         vm.put(ROOT / "dist" / name, path, "644")
     vm.put(HERE / "agent.py", "/opt/e2e/agent.py", "644")
     vm.write(START, START_SCRIPT, "755")
+    vm.write("/opt/e2e/niri-in-sway.conf", NIRI_IN_SWAY)
+    # Otherwise three wrong passwords lock the account for ten minutes
+    vm.write("/etc/security/faillock.conf", "deny = 0\n")
+    vm.root("faillock --user alice --reset; faillock --user bob --reset")
     vm.root("systemd-tmpfiles --create greetlock.conf; systemctl daemon-reload; systemctl restart polkit")
+
+
+def install_module(vm):
+    """The PAM module of pam_question.c"""
+    module = vm.dir / "pam_question.so"
+    subprocess.run(["cc", "-shared", "-fPIC", "-o", module, HERE / "pam_question.c", "-lpam"], check=True)
+    vm.put(module, "/usr/lib/security/pam_question.so")
 
 
 class Desktop:
@@ -86,23 +123,49 @@ class Desktop:
     def command(self):
         return f"{ENVIRONMENT} {COMPOSITORS[self.compositor][0]}"
 
-    def start(self):
-        """Logs the user in at boot, without a password."""
+    def greeter(self, compositor="sway"):
+        """The command of a login screen, which offers this desktop to everybody."""
+        for user in USERS:
+            self.configure(user)
+        self.vm.write("/opt/e2e/sessions/e2e.desktop", f"""[Desktop Entry]
+Name=Test desktop
+Exec=/opt/e2e/session.sh
+DesktopNames=e2e
+""")
+        self.vm.write("/opt/e2e/session.sh", f"""#!/bin/sh
+exec {self.command()} > /tmp/{self.compositor}-$USER.log 2>&1
+""", "755")
+        # The user the tests connect as isn't one of them
+        config = (ROOT / "dist/config.toml").read_text().replace("[general]", '[general]\nhidden_users = ["arch"]')
+        self.vm.write("/etc/greetlock/config.toml", '[greeter]\nsessions = ["/opt/e2e/sessions"]\n\n' + config)
+        command, path, text = GREETERS[compositor]
+        self.vm.write(path, text)
+        return f"{ENVIRONMENT} {command} > /tmp/greeter.log 2>&1"
+
+    def start(self, login=True):
+        """Logs the user in at boot, without a password, or shows the login screen."""
         self.configure()
+        greeter = self.greeter()
         log = f"/tmp/{self.compositor}-{self.user}.log"
         self.vm.write("/etc/greetd/config.toml", f"""
 [terminal]
 vt = 1
 [default_session]
-command = "sleep infinity"
+command = "{greeter}"
 user = "greeter"
-[initial_session]
+""" + (f"""[initial_session]
 command = "{self.command()} > {log} 2>&1"
 user = "{self.user}"
-""")
-        self.vm.root("rm -f /run/greetd.run; systemctl restart greetd")
-        self.wait_for_agent()
-        self.wait_for_color(MAGENTA)
+""" if login else ""))
+        self.vm.root("systemctl stop greetd 'greetlock-greeter@*'; "
+                     + "".join(f"loginctl kill-user -s KILL {user}; " for user in USERS)
+                     + "rm -f /tmp/agent-*.sock /tmp/*.log /run/greetd.run; chvt 1", check=False)
+        self.vm.root("systemctl start greetd")
+        if login:
+            self.wait_for_agent()
+            self.wait_for_desktop()
+        else:
+            self.wait_for_color(BACKGROUND)
 
     def wait_for_agent(self, user=None):
         self.vm.wait_for(f"test -S /tmp/agent-{user or self.user}.sock", 30)
@@ -120,6 +183,41 @@ user = "{self.user}"
             raise Failed(f"`{command}` exited with {code}: {out}{err}")
         return (out + err).strip()
 
+    # The lock screen
+
+    def lock(self, command="greetlock"):
+        self.run(command)
+        self.assert_locked()
+
+    def assert_locked(self, user=None):
+        """Not one pixel of the desktop, not even mixed with something else."""
+        screen = self.vm.screen()
+        for name in [user] if user else USERS:
+            seen = screen.count(COLORS[name], 40)
+            if seen:
+                self.vm.png(self.vm.dir / "failed.png")
+                raise Failed(f"{seen} pixels of the desktop of {name} are visible, see {self.vm.dir}/failed.png")
+
+    def enter(self, text):
+        self.vm.type(text)
+        self.vm.press("ret")
+
+    def wait_for_failure(self):
+        self.wait(lambda screen: screen.count(FAILED) > 100, 10, "no failure is shown")
+        self.assert_locked()
+
+    def unlock(self, user=None):
+        user = user or self.user
+        self.enter(f"{user}-pass")
+        self.wait_for_desktop(user)
+
+    def wait_for_desktop(self, user=None):
+        self.wait_for_color(COLORS[user or self.user])
+
+    def processes(self, name="greetlock"):
+        """The processes of a user's greetlock: [supervisor, lock screen, PAM]"""
+        return [int(pid) for pid in self.vm.root(f"pgrep -u {self.user} -x {name}", check=False).split()]
+
     # The screen
 
     def wait_for_color(self, color, share=0.5, seconds=20):
@@ -135,4 +233,4 @@ user = "{self.user}"
             time.sleep(0.1)
 
 
-__all__ = ["COMPOSITORS", "MAGENTA", "ROOT", "USERS", "VM", "Desktop", "Failed", "install"]
+__all__ = ["BACKGROUND", "COLORS", "COMPOSITORS", "FAILED", "GREETERS", "MAGENTA", "ROOT", "USERS", "VM", "Desktop", "Failed", "install", "install_module"]
