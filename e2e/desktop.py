@@ -69,9 +69,9 @@ AUTOSTART = {"labwc": (".config/labwc/autostart", f"{START} &\n")}
 
 # The compositor of the login screen: how to start it, with the configs of dist/greeter
 GREETERS = {
-    "sway": "sway --config /etc/greetd/sway.conf",
-    "hyprland": "Hyprland --config /etc/greetd/hyprland.lua",
-    "labwc": "labwc --config-dir /etc/greetd/labwc",
+    "sway": "sway --config /usr/share/greetlock/greeter/sway.conf",
+    "hyprland": "Hyprland --config /usr/share/greetlock/greeter/hyprland.lua",
+    "labwc": "labwc --config-dir /usr/share/greetlock/greeter/labwc",
     "cage": "cage -s -- greetlock greeter",
 }
 
@@ -89,7 +89,7 @@ def install(vm, binary):
     }.items():
         vm.put(ROOT / "dist" / name, path, "644")
     for name in ["sway.conf", "hyprland.lua", "labwc/rc.xml", "labwc/autostart"]:
-        vm.put(ROOT / "dist/greeter" / name, f"/etc/greetd/{name}", "644")
+        vm.put(ROOT / "dist/greeter" / name, f"/usr/share/greetlock/greeter/{name}", "644")
     vm.put(HERE / "agent.py", "/opt/e2e/agent.py", "644")
     vm.write(START, START_SCRIPT, "755")
     vm.write("/opt/e2e/niri-in-sway.conf", NIRI_IN_SWAY)

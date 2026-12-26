@@ -1,4 +1,4 @@
--- The compositor of the login screen: Hyprland --config /etc/greetd/hyprland.lua
+-- The compositor of the login screen: Hyprland --config /usr/share/greetlock/greeter/hyprland.lua
 -- No key bindings: whoever is in front of the machine could use them
 hl.config({
     misc = { disable_hyprland_logo = true, disable_splash_rendering = true },
