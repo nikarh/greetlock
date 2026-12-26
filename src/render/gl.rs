@@ -1,0 +1,683 @@
+//! Drawing with the GPU, OpenGL ES 3 on EGL.
+//!
+//! The blur is hyprlock's, see `shaders/` and LICENSE-hyprlock.
+#![allow(unsafe_code)]
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::rc::{Rc, Weak};
+
+use glow::HasContext;
+use khronos_egl as egl;
+
+use super::{Bitmap, Error, Op, Rect, to_oklab};
+use crate::config::{Blur, Color, Gradient};
+
+const PLATFORM_WAYLAND: egl::Enum = 0x31D8;
+
+type Egl = egl::DynamicInstance<egl::EGL1_5>;
+
+pub struct Gl {
+    egl: Egl,
+    display: egl::Display,
+    config: egl::Config,
+    context: egl::Context,
+    gl: glow::Context,
+    image: Program,
+    rounded_box: Program,
+    blur_prepare: Program,
+    blur_down: Program,
+    blur_up: Program,
+    blur_finish: Program,
+    textures: HashMap<u64, Texture>,
+    blurred: HashMap<(u64, u32, u32), BlurredImage>,
+    max_texture: u32,
+}
+
+/// A window of the compositor to draw in.
+pub struct Window {
+    surface: egl::Surface,
+    // Dropped after the surface, which uses it. See Gl::close
+    window: wayland_egl::WlEglSurface,
+    size: Cell<(u32, u32)>,
+}
+
+struct Texture {
+    of: Weak<Bitmap>,
+    texture: glow::Texture,
+}
+
+struct BlurredImage {
+    of: Weak<Bitmap>,
+    blur: Blur,
+    texture: glow::Texture,
+}
+
+struct Program {
+    program: glow::Program,
+    uniforms: HashMap<&'static str, glow::UniformLocation>,
+}
+
+const VERTEX: &str = include_str!("shaders/quad.vert");
+const HEADER: &str = "#version 300 es\nprecision highp float;\n";
+
+fn fail(what: &str, error: impl std::fmt::Display) -> Error {
+    Error(format!("{what}: {error}"))
+}
+
+impl Gl {
+    /// # Safety
+    ///
+    /// `display` must be a `wl_display` that lives longer than the result.
+    pub unsafe fn new(display: *mut c_void) -> Result<Self, Error> {
+        // SAFETY: loading a library runs its initializers, libEGL is made for that. The display is the caller's promise.
+        // The function pointers come from the context that is current from here on, on this thread only.
+        unsafe {
+            let egl = Egl::load_required().map_err(|e| fail("libEGL", e))?;
+            let display = egl
+                .get_platform_display(PLATFORM_WAYLAND, display, &[egl::ATTRIB_NONE])
+                .map_err(|e| fail("EGL display", e))?;
+            egl.initialize(display).map_err(|e| fail("EGL", e))?;
+            egl.bind_api(egl::OPENGL_ES_API)
+                .map_err(|e| fail("OpenGL ES", e))?;
+            let attributes = [
+                egl::SURFACE_TYPE,
+                egl::WINDOW_BIT,
+                egl::RENDERABLE_TYPE,
+                egl::OPENGL_ES3_BIT,
+                egl::RED_SIZE,
+                8,
+                egl::GREEN_SIZE,
+                8,
+                egl::BLUE_SIZE,
+                8,
+                egl::ALPHA_SIZE,
+                8,
+                egl::NONE,
+            ];
+            let config = egl
+                .choose_first_config(display, &attributes)
+                .map_err(|e| fail("EGL config", e))?
+                .ok_or_else(|| Error("no EGL config".into()))?;
+            let context = egl
+                .create_context(
+                    display,
+                    config,
+                    None,
+                    &[egl::CONTEXT_CLIENT_VERSION, 3, egl::NONE],
+                )
+                .map_err(|e| fail("OpenGL ES 3", e))?;
+            egl.make_current(display, None, None, Some(context))
+                .map_err(|e| fail("OpenGL without a surface", e))?;
+            let gl = glow::Context::from_loader_function(|name| {
+                egl.get_proc_address(name)
+                    .map_or(std::ptr::null(), |f| f as *const c_void)
+            });
+            tracing::info!("drawing with {}", gl.get_parameter_string(glow::RENDERER));
+
+            let program = |source, uniforms| Program::new(&gl, source, uniforms);
+            let result = Self {
+                image: program(
+                    include_str!("shaders/image.frag"),
+                    &["image", "opacity", "half_size", "radius"],
+                )?,
+                rounded_box: program(
+                    include_str!("shaders/box.frag"),
+                    &[
+                        "half_size",
+                        "radius",
+                        "color",
+                        "border",
+                        "gradient",
+                        "stops",
+                        "direction",
+                        "softness",
+                    ],
+                )?,
+                blur_prepare: program(
+                    include_str!("shaders/blur_prepare.frag"),
+                    &["image", "contrast", "brightness"],
+                )?,
+                blur_down: program(
+                    include_str!("shaders/blur_down.frag"),
+                    &[
+                        "image",
+                        "size",
+                        "half_pixel",
+                        "passes",
+                        "vibrancy",
+                        "vibrancy_darkness",
+                    ],
+                )?,
+                blur_up: program(
+                    include_str!("shaders/blur_up.frag"),
+                    &["image", "size", "half_pixel"],
+                )?,
+                blur_finish: program(
+                    include_str!("shaders/blur_finish.frag"),
+                    &["image", "noise", "brightness"],
+                )?,
+                max_texture: gl
+                    .get_parameter_i32(glow::MAX_TEXTURE_SIZE)
+                    .try_into()
+                    .unwrap_or(2048),
+                egl,
+                display,
+                config,
+                context,
+                gl,
+                textures: HashMap::new(),
+                blurred: HashMap::new(),
+            };
+            result.gl.enable(glow::BLEND);
+            result.gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+            Ok(result)
+        }
+    }
+
+    pub fn open(
+        &self,
+        window: wayland_egl::WlEglSurface,
+        size: (u32, u32),
+    ) -> Result<Window, Error> {
+        // SAFETY: the window is kept until after the surface is destroyed, in `close`.
+        let surface = unsafe {
+            self.egl
+                .create_window_surface(self.display, self.config, window.ptr().cast_mut(), None)
+        }
+        .map_err(|e| fail("EGL surface", e))?;
+        self.current(surface)?;
+        // The compositor says when to draw. Otherwise swapping would wait for an output that is off
+        self.egl
+            .swap_interval(self.display, 0)
+            .map_err(|e| fail("EGL swap interval", e))?;
+        Ok(Window {
+            surface,
+            window,
+            size: Cell::new(size),
+        })
+    }
+
+    pub fn close(&self, window: Window) {
+        let _ = self
+            .egl
+            .make_current(self.display, None, None, Some(self.context));
+        let _ = self.egl.destroy_surface(self.display, window.surface);
+        drop(window.window);
+    }
+
+    fn current(&self, surface: egl::Surface) -> Result<(), Error> {
+        self.egl
+            .make_current(
+                self.display,
+                Some(surface),
+                Some(surface),
+                Some(self.context),
+            )
+            .map_err(|e| fail("EGL make current", e))
+    }
+
+    /// Shows what was drawn.
+    pub fn present(&self, window: &Window) -> Result<(), Error> {
+        self.current(window.surface)?;
+        self.egl
+            .swap_buffers(self.display, window.surface)
+            .map_err(|e| fail("EGL swap", e))
+    }
+
+    pub fn draw(&mut self, window: &Window, size: (u32, u32), ops: &[Op]) -> Result<(), Error> {
+        self.current(window.surface)?;
+        if window.size.replace(size) != size {
+            window
+                .window
+                .resize(size.0.cast_signed(), size.1.cast_signed(), 0, 0);
+        }
+        self.forget_unused();
+        // SAFETY: OpenGL calls with objects of the context made current above.
+        unsafe {
+            self.viewport(size);
+            self.gl.clear_color(0.0, 0.0, 0.0, 0.0);
+            self.gl.clear(glow::COLOR_BUFFER_BIT);
+            for op in ops {
+                self.draw_op(size, op)?;
+            }
+            self.gl.flush();
+        }
+        Ok(())
+    }
+
+    /// Does what is slow about these ahead of time: uploads the images and blurs them.
+    pub fn prepare(&mut self, size: (u32, u32), ops: &[Op]) -> Result<(), Error> {
+        self.egl
+            .make_current(self.display, None, None, Some(self.context))
+            .map_err(|e| fail("EGL make current", e))?;
+        for op in ops {
+            // SAFETY: the context was made current above.
+            unsafe {
+                match op {
+                    Op::Image { bitmap, .. } => {
+                        self.texture(bitmap)?;
+                    }
+                    Op::Blurred { bitmap, blur } => {
+                        self.blurred(bitmap, blur, size)?;
+                    }
+                    Op::Box { .. } | Op::Shadow { .. } => {}
+                }
+            }
+        }
+        // SAFETY: as above.
+        unsafe { self.gl.flush() };
+        Ok(())
+    }
+
+    fn forget_unused(&mut self) {
+        let gl = &self.gl;
+        self.textures.retain(|_, texture| {
+            let used = texture.of.strong_count() > 0;
+            if !used {
+                // SAFETY: our texture, not used again.
+                unsafe { gl.delete_texture(texture.texture) };
+            }
+            used
+        });
+        self.blurred.retain(|_, image| {
+            let used = image.of.strong_count() > 0;
+            if !used {
+                // SAFETY: as above.
+                unsafe { gl.delete_texture(image.texture) };
+            }
+            used
+        });
+    }
+
+    /// SAFETY: all of the unsafe functions below need the context to be current.
+    unsafe fn viewport(&self, (width, height): (u32, u32)) {
+        // SAFETY: see above.
+        unsafe {
+            self.gl
+                .viewport(0, 0, width.cast_signed(), height.cast_signed());
+        };
+    }
+
+    unsafe fn draw_op(&mut self, size: (u32, u32), op: &Op) -> Result<(), Error> {
+        // SAFETY: the context is current.
+        unsafe {
+            match op {
+                Op::Image {
+                    bitmap,
+                    rect,
+                    radius,
+                    opacity,
+                    clip,
+                } => {
+                    let texture = self.texture(bitmap)?;
+                    if let Some(clip) = clip.map(Rect::round) {
+                        self.gl.enable(glow::SCISSOR_TEST);
+                        // From the bottom
+                        let y = size.1 as i32 - (clip.y + clip.height) as i32;
+                        self.gl.scissor(
+                            clip.x as i32,
+                            y,
+                            clip.width.max(0.0) as i32,
+                            clip.height.max(0.0) as i32,
+                        );
+                    }
+                    self.draw_image(size, texture, *rect, *radius, *opacity);
+                    if clip.is_some() {
+                        self.gl.disable(glow::SCISSOR_TEST);
+                    }
+                }
+                Op::Blurred { bitmap, blur } => {
+                    let texture = self.blurred(bitmap, blur, size)?;
+                    let screen = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
+                    self.draw_image(size, texture, screen, 0.0, 1.0);
+                }
+                Op::Box {
+                    rect,
+                    radius,
+                    color,
+                    border,
+                    border_color,
+                } => {
+                    self.draw_box(size, *rect, *radius, *color, *border, border_color, 0.0);
+                }
+                Op::Shadow {
+                    rect,
+                    radius,
+                    color,
+                    size: softness,
+                } => {
+                    self.draw_box(
+                        size,
+                        *rect,
+                        *radius,
+                        *color,
+                        0.0,
+                        &Gradient::solid(*color),
+                        softness.max(0.5),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    unsafe fn draw_image(
+        &self,
+        size: (u32, u32),
+        texture: glow::Texture,
+        rect: Rect,
+        radius: f32,
+        opacity: f32,
+    ) {
+        let gl = &self.gl;
+        // SAFETY: the context is current.
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            self.image.start(gl);
+            gl.uniform_1_i32(self.image.at("image"), 0);
+            gl.uniform_1_f32(self.image.at("opacity"), opacity);
+            gl.uniform_1_f32(self.image.at("radius"), radius);
+            gl.uniform_2_f32(
+                self.image.at("half_size"),
+                rect.width / 2.0,
+                rect.height / 2.0,
+            );
+            self.image.draw(gl, size, rect, 0.0, true);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn draw_box(
+        &self,
+        size: (u32, u32),
+        rect: Rect,
+        radius: f32,
+        color: Color,
+        border: f32,
+        border_color: &Gradient,
+        softness: f32,
+    ) {
+        let gl = &self.gl;
+        let program = &self.rounded_box;
+        let stops: Vec<f32> = border_color
+            .colors
+            .iter()
+            .flat_map(|c| to_oklab(*c))
+            .collect();
+        let (sin, cos) = border_color.angle.to_radians().sin_cos();
+        let length = sin.abs() + cos.abs();
+        // SAFETY: the context is current.
+        unsafe {
+            program.start(gl);
+            gl.uniform_2_f32(program.at("half_size"), rect.width / 2.0, rect.height / 2.0);
+            gl.uniform_1_f32(program.at("radius"), radius);
+            gl.uniform_4_f32(
+                program.at("color"),
+                color.r * color.a,
+                color.g * color.a,
+                color.b * color.a,
+                color.a,
+            );
+            gl.uniform_1_f32(program.at("border"), border);
+            gl.uniform_4_f32_slice(program.at("gradient"), &stops);
+            gl.uniform_1_i32(program.at("stops"), border_color.colors.len() as i32);
+            gl.uniform_2_f32(program.at("direction"), cos / length, sin / length);
+            gl.uniform_1_f32(program.at("softness"), softness);
+            program.draw(gl, size, rect, softness + 1.0, true);
+        }
+    }
+
+    unsafe fn texture(&mut self, bitmap: &Rc<Bitmap>) -> Result<glow::Texture, Error> {
+        if let Some(texture) = self.textures.get(&bitmap.id) {
+            return Ok(texture.texture);
+        }
+        if bitmap.width > self.max_texture || bitmap.height > self.max_texture {
+            return Err(Error(format!(
+                "an image of {}x{} is too large",
+                bitmap.width, bitmap.height
+            )));
+        }
+        // SAFETY: the context is current, and the bitmap has as many pixels as its size says.
+        let texture = unsafe {
+            let texture =
+                self.new_texture((bitmap.width, bitmap.height), Some(&bitmap.pixels()))?;
+            // Otherwise a large wallpaper flickers and looks jagged on a small screen
+            self.gl.generate_mipmap(glow::TEXTURE_2D);
+            self.gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MIN_FILTER,
+                glow::LINEAR_MIPMAP_LINEAR.cast_signed(),
+            );
+            texture
+        };
+        bitmap.forget_pixels();
+        self.textures.insert(
+            bitmap.id,
+            Texture {
+                of: Rc::downgrade(bitmap),
+                texture,
+            },
+        );
+        Ok(texture)
+    }
+
+    unsafe fn new_texture(
+        &self,
+        size: (u32, u32),
+        pixels: Option<&[u8]>,
+    ) -> Result<glow::Texture, Error> {
+        let gl = &self.gl;
+        // SAFETY: the context is current.
+        unsafe {
+            let texture = gl.create_texture().map_err(|e| fail("texture", e))?;
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            for (name, value) in [
+                (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
+                (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+                (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+                (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+            ] {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, name, value.cast_signed());
+            }
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8.cast_signed(),
+                size.0.cast_signed(),
+                size.1.cast_signed(),
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(pixels),
+            );
+            Ok(texture)
+        }
+    }
+
+    /// Blurs once and keeps the result.
+    unsafe fn blurred(
+        &mut self,
+        bitmap: &Rc<Bitmap>,
+        blur: &Blur,
+        size: (u32, u32),
+    ) -> Result<glow::Texture, Error> {
+        let key = (bitmap.id, size.0, size.1);
+        if let Some(image) = self.blurred.get(&key)
+            && image.blur == *blur
+        {
+            return Ok(image.texture);
+        }
+        // SAFETY: the context is current. The default framebuffer is bound again at the end, also after errors.
+        let result = unsafe {
+            let source = self.texture(bitmap)?;
+            let framebuffer = self
+                .gl
+                .create_framebuffer()
+                .map_err(|e| fail("framebuffer", e))?;
+            self.gl
+                .bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+            self.gl.disable(glow::BLEND);
+            let result = self.blur(source, bitmap.size(), blur, size);
+            self.gl.enable(glow::BLEND);
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            self.gl.delete_framebuffer(framebuffer);
+            self.viewport(size);
+            result
+        };
+        let texture = result?;
+        self.blurred.insert(
+            key,
+            BlurredImage {
+                of: Rc::downgrade(bitmap),
+                blur: *blur,
+                texture,
+            },
+        );
+        Ok(texture)
+    }
+
+    unsafe fn blur(
+        &self,
+        source: glow::Texture,
+        source_size: (f32, f32),
+        blur: &Blur,
+        size: (u32, u32),
+    ) -> Result<glow::Texture, Error> {
+        let gl = &self.gl;
+        let screen = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
+        // SAFETY: the context is current with a framebuffer of ours bound.
+        unsafe {
+            let mut front = self.new_texture(size, None)?;
+            let mut back = self.new_texture(size, None)?;
+            self.viewport(size);
+            let pass = |program: &Program, from: glow::Texture, to: glow::Texture, rect: Rect| {
+                gl.framebuffer_texture_2d(
+                    glow::FRAMEBUFFER,
+                    glow::COLOR_ATTACHMENT0,
+                    glow::TEXTURE_2D,
+                    Some(to),
+                    0,
+                );
+                gl.bind_texture(glow::TEXTURE_2D, Some(from));
+                gl.uniform_1_i32(program.at("image"), 0);
+                program.draw(gl, size, rect, 0.0, false);
+            };
+
+            self.blur_prepare.start(gl);
+            gl.uniform_1_f32(self.blur_prepare.at("contrast"), blur.contrast);
+            gl.uniform_1_f32(self.blur_prepare.at("brightness"), blur.brightness);
+            pass(
+                &self.blur_prepare,
+                source,
+                front,
+                screen.cover(source_size.0, source_size.1),
+            );
+            if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
+                return Err(Error("can't draw into a texture".into()));
+            }
+
+            // Each pass halves (doubles) the part of the texture that is used
+            let passes = blur.passes.min(8);
+            self.blur_down.start(gl);
+            gl.uniform_1_f32(self.blur_down.at("size"), blur.size);
+            gl.uniform_2_f32(
+                self.blur_down.at("half_pixel"),
+                1.0 / screen.width,
+                1.0 / screen.height,
+            );
+            gl.uniform_1_i32(self.blur_down.at("passes"), passes as i32);
+            gl.uniform_1_f32(self.blur_down.at("vibrancy"), blur.vibrancy);
+            gl.uniform_1_f32(
+                self.blur_down.at("vibrancy_darkness"),
+                blur.vibrancy_darkness,
+            );
+            for _ in 0..passes {
+                pass(&self.blur_down, front, back, screen);
+                std::mem::swap(&mut front, &mut back);
+            }
+            self.blur_up.start(gl);
+            gl.uniform_1_f32(self.blur_up.at("size"), blur.size);
+            gl.uniform_2_f32(
+                self.blur_up.at("half_pixel"),
+                0.25 / screen.width,
+                0.25 / screen.height,
+            );
+            for _ in 0..passes {
+                pass(&self.blur_up, front, back, screen);
+                std::mem::swap(&mut front, &mut back);
+            }
+            self.blur_finish.start(gl);
+            gl.uniform_1_f32(self.blur_finish.at("noise"), blur.noise);
+            gl.uniform_1_f32(self.blur_finish.at("brightness"), blur.brightness);
+            pass(&self.blur_finish, front, back, screen);
+            gl.delete_texture(front);
+            Ok(back)
+        }
+    }
+}
+
+impl Program {
+    unsafe fn new(
+        gl: &glow::Context,
+        fragment: &str,
+        uniforms: &[&'static str],
+    ) -> Result<Self, Error> {
+        // SAFETY: the context is current.
+        unsafe {
+            let program = gl.create_program().map_err(|e| fail("shader", e))?;
+            for (kind, source) in [
+                (glow::VERTEX_SHADER, VERTEX),
+                (glow::FRAGMENT_SHADER, fragment),
+            ] {
+                let shader = gl.create_shader(kind).map_err(|e| fail("shader", e))?;
+                gl.shader_source(shader, &format!("{HEADER}{source}"));
+                gl.compile_shader(shader);
+                if !gl.get_shader_compile_status(shader) {
+                    return Err(fail("shader", gl.get_shader_info_log(shader)));
+                }
+                gl.attach_shader(program, shader);
+                gl.delete_shader(shader);
+            }
+            gl.link_program(program);
+            if !gl.get_program_link_status(program) {
+                return Err(fail("shader", gl.get_program_info_log(program)));
+            }
+            let uniforms = uniforms
+                .iter()
+                .chain(&["surface", "rect", "grow", "up"])
+                .filter_map(|name| Some((*name, gl.get_uniform_location(program, name)?)))
+                .collect();
+            Ok(Self { program, uniforms })
+        }
+    }
+
+    fn at(&self, name: &str) -> Option<&glow::UniformLocation> {
+        self.uniforms.get(name)
+    }
+
+    unsafe fn start(&self, gl: &glow::Context) {
+        // SAFETY: the context is current.
+        unsafe { gl.use_program(Some(self.program)) };
+    }
+
+    /// `up`: the first row is at the top, as on a window. Textures have it at the start.
+    unsafe fn draw(
+        &self,
+        gl: &glow::Context,
+        surface: (u32, u32),
+        rect: Rect,
+        grow: f32,
+        up: bool,
+    ) {
+        // SAFETY: the context is current with this program. The vertices are made in the shader.
+        unsafe {
+            gl.uniform_2_f32(self.at("surface"), surface.0 as f32, surface.1 as f32);
+            gl.uniform_4_f32(self.at("rect"), rect.x, rect.y, rect.width, rect.height);
+            gl.uniform_1_f32(self.at("grow"), grow);
+            gl.uniform_1_f32(self.at("up"), if up { 1.0 } else { -1.0 });
+            gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+        }
+    }
+}

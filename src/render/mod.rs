@@ -1,0 +1,304 @@
+//! Drawing. The scene says what to draw as a list of `Op`s, a painter puts them on a surface: with the GPU, or without
+//! one where there is none (yet), as in a VM, with a broken driver, or early at boot.
+#![allow(
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+
+pub mod cpu;
+pub mod gl;
+pub mod text;
+
+use std::cell::{Ref, RefCell};
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::config::{Blur, Color, Gradient};
+
+/// In physical pixels, from the top left corner.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Rect {
+    pub const fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// On whole pixels, for sharp edges and text.
+    pub fn round(self) -> Self {
+        Self {
+            x: self.x.round(),
+            y: self.y.round(),
+            width: self.width.round(),
+            height: self.height.round(),
+        }
+    }
+
+    pub fn grow(self, by: f32) -> Self {
+        Self {
+            x: self.x - by,
+            y: self.y - by,
+            width: self.width + 2.0 * by,
+            height: self.height + 2.0 * by,
+        }
+    }
+
+    pub fn moved(self, x: f32, y: f32) -> Self {
+        Self {
+            x: self.x + x,
+            y: self.y + y,
+            ..self
+        }
+    }
+
+    pub fn contains(self, x: f32, y: f32) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
+    }
+
+    /// Where something of this size goes to fill all of `self`, centered, with its proportions kept.
+    pub fn cover(self, width: f32, height: f32) -> Self {
+        let scale = (self.width / width).max(self.height / height);
+        let (width, height) = (width * scale, height * scale);
+        Self {
+            x: self.x + (self.width - width) / 2.0,
+            y: self.y + (self.height - height) / 2.0,
+            width,
+            height,
+        }
+    }
+}
+
+/// An image in memory: RGBA with 8 bits each, premultiplied, from the top left corner.
+pub struct Bitmap {
+    /// Painters remember what they made of it by this
+    id: u64,
+    width: u32,
+    height: u32,
+    pixels: RefCell<Vec<u8>>,
+}
+
+/// What another thread can hand over.
+pub struct Pixels {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,
+}
+
+impl Pixels {
+    /// Reads a PNG, JPEG or WebP file.
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let error = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let image = image::ImageReader::open(path)
+            .and_then(image::ImageReader::with_guessed_format)
+            .map_err(|e| error(&e))?
+            .decode()
+            .map_err(|e| error(&e))?
+            .into_rgba8();
+        let (width, height) = image.dimensions();
+        let mut data = image.into_raw();
+        for pixel in data.as_chunks_mut::<4>().0 {
+            let alpha = u16::from(pixel[3]);
+            if alpha != 255 {
+                for channel in &mut pixel[..3] {
+                    *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+                }
+            }
+        }
+        Ok(Self {
+            width,
+            height,
+            data,
+        })
+    }
+}
+
+impl From<Pixels> for Bitmap {
+    fn from(
+        Pixels {
+            width,
+            height,
+            mut data,
+        }: Pixels,
+    ) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        data.resize(width as usize * height as usize * 4, 0);
+        Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            width,
+            height,
+            pixels: RefCell::new(data),
+        }
+    }
+}
+
+impl Bitmap {
+    pub fn size(&self) -> (f32, f32) {
+        (self.width as f32, self.height as f32)
+    }
+
+    fn pixels(&self) -> Ref<'_, Vec<u8>> {
+        self.pixels.borrow()
+    }
+
+    /// Frees the memory once a painter has its own copy, a wallpaper is large.
+    fn forget_pixels(&self) {
+        self.pixels.take();
+    }
+}
+
+#[derive(Clone)]
+pub enum Op {
+    /// An image, scaled to a place
+    Image {
+        bitmap: Rc<Bitmap>,
+        rect: Rect,
+        radius: f32,
+        opacity: f32,
+        clip: Option<Rect>,
+    },
+    /// An image over the whole surface, blurred
+    Blurred { bitmap: Rc<Bitmap>, blur: Blur },
+    /// A box with rounded corners and a border inside of its edge
+    Box {
+        rect: Rect,
+        radius: f32,
+        color: Color,
+        border: f32,
+        border_color: Gradient,
+    },
+    /// The shadow of such a box
+    Shadow {
+        rect: Rect,
+        radius: f32,
+        color: Color,
+        size: f32,
+    },
+}
+
+impl Op {
+    pub fn fill(rect: Rect, color: Color) -> Self {
+        Self::Box {
+            rect,
+            radius: 0.0,
+            color,
+            border: 0.0,
+            border_color: Gradient::solid(color),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Error(pub String);
+
+/// The distance to the edge of a box with rounded corners, negative inside. `x` and `y` are from its center.
+fn distance(x: f32, y: f32, half_width: f32, half_height: f32, radius: f32) -> f32 {
+    let (x, y) = (
+        x.abs() - half_width + radius,
+        y.abs() - half_height + radius,
+    );
+    x.max(y).min(0.0) + x.max(0.0).hypot(y.max(0.0)) - radius
+}
+
+#[allow(clippy::many_single_char_names)]
+/// `OkLab`, where gradients look even. <https://bottosson.github.io/posts/oklab/>
+fn to_oklab(color: Color) -> [f32; 4] {
+    let linear = |c: f32| {
+        if c >= 0.04045 {
+            ((c + 0.055) / 1.055).powf(2.4)
+        } else {
+            c / 12.92
+        }
+    };
+    let (r, g, b) = (linear(color.r), linear(color.g), linear(color.b));
+    let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+    [
+        0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+        1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+        0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+        color.a,
+    ]
+}
+
+fn from_oklab([l, a, b, alpha]: [f32; 4]) -> Color {
+    let cube = |x: f32| x * x * x;
+    let long = cube(l + 0.396_337_78 * a + 0.215_803_76 * b);
+    let medium = cube(l - 0.105_561_346 * a - 0.063_854_17 * b);
+    let short = cube(l - 0.089_484_18 * a - 1.291_485_5 * b);
+    let gamma = |c: f32| {
+        let c = c.clamp(0.0, 1.0);
+        if c >= 0.003_130_8 {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        } else {
+            12.92 * c
+        }
+    };
+    Color {
+        r: gamma(4.076_741_7 * long - 3.307_711_6 * medium + 0.230_969_94 * short),
+        g: gamma(-1.268_438 * long + 2.609_757_4 * medium - 0.341_319_38 * short),
+        b: gamma(-0.004_196_086_3 * long - 0.703_418_6 * medium + 1.707_614_7 * short),
+        a: alpha,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn covers() {
+        let screen = Rect::new(0.0, 0.0, 200.0, 100.0);
+        assert_eq!(
+            screen.cover(100.0, 100.0),
+            Rect::new(0.0, -50.0, 200.0, 200.0)
+        );
+        assert_eq!(
+            screen.cover(400.0, 100.0),
+            Rect::new(-100.0, 0.0, 400.0, 100.0)
+        );
+    }
+
+    #[test]
+    fn oklab_goes_both_ways() {
+        for color in [
+            Color::new(0, 0, 0, 255),
+            Color::new(255, 255, 255, 0),
+            Color::new(189, 147, 249, 128),
+        ] {
+            let back = from_oklab(to_oklab(color));
+            for (a, b) in [
+                (color.r, back.r),
+                (color.g, back.g),
+                (color.b, back.b),
+                (color.a, back.a),
+            ] {
+                assert!((a - b).abs() < 0.005, "{color:?} {back:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn distances() {
+        assert!((distance(0.0, 0.0, 10.0, 5.0, 0.0) - -5.0).abs() < 0.001);
+        assert!((distance(12.0, 0.0, 10.0, 5.0, 5.0) - 2.0).abs() < 0.001);
+        assert!(
+            distance(10.0, 5.0, 10.0, 5.0, 5.0) > 1.0,
+            "the corner is cut off"
+        );
+    }
+}
