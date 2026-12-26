@@ -433,16 +433,19 @@ impl Gl {
         if let Some(texture) = self.textures.get(&bitmap.id) {
             return Ok(texture.texture);
         }
-        if bitmap.width > self.max_texture || bitmap.height > self.max_texture {
-            return Err(Error(format!(
-                "an image of {}x{} is too large",
-                bitmap.width, bitmap.height
-            )));
+        let (width, height) = (bitmap.width, bitmap.height);
+        let fits = width.max(height) <= self.max_texture;
+        if !fits {
+            // It may be a picture that a user chose for themselves: not a reason to have no login screen
+            tracing::error!("an image of {width}x{height} is too large for the GPU");
         }
-        // SAFETY: the context is current, and the bitmap has as many pixels as its size says.
+        // SAFETY: the context is current, and the bitmap has as many pixels as its size says. The other is transparent.
         let texture = unsafe {
-            let texture =
-                self.new_texture((bitmap.width, bitmap.height), Some(&bitmap.pixels()))?;
+            let texture = if fits {
+                self.new_texture((width, height), Some(&bitmap.pixels()))?
+            } else {
+                self.new_texture((1, 1), Some(&[0; 4]))?
+            };
             // Otherwise a large wallpaper flickers and looks jagged on a small screen
             self.gl.generate_mipmap(glow::TEXTURE_2D);
             self.gl.tex_parameter_i32(
