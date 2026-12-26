@@ -1,10 +1,8 @@
-//! The local time, from the C library: it knows the time zone, and notices when that changes.
-#![allow(unsafe_code)]
-
 use std::ffi::CString;
 use std::mem::MaybeUninit;
 use std::time::{Duration, SystemTime};
 
+/// The local time, from the C library: it knows the time zone, and notices when that changes.
 #[derive(Debug, Clone)]
 pub struct LocalTime {
     fields: libc::tm,
@@ -18,16 +16,28 @@ unsafe extern "C" {
 
 impl LocalTime {
     pub fn now() -> Self {
+        // SAFETY: it only reads the environment, which nothing changes here, and the files with the time zones.
+        unsafe { tzset() };
         let since = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default();
+        Self::new(since, libc::localtime_r)
+    }
+
+    /// The time in Greenwich, so long after the start of 1970.
+    pub fn utc(since: Duration) -> Self {
+        Self::new(since, libc::gmtime_r)
+    }
+
+    fn new(
+        since: Duration,
+        convert: unsafe extern "C" fn(*const libc::time_t, *mut libc::tm) -> *mut libc::tm,
+    ) -> Self {
         let seconds = libc::time_t::try_from(since.as_secs()).unwrap_or(0);
         let mut fields = MaybeUninit::<libc::tm>::zeroed();
-        // SAFETY: zeros are a valid tm, and localtime_r only writes one. It changes nothing when it fails. The time zone
-        // is in the environment, which nothing changes here.
+        // SAFETY: zeros are a valid tm, and both functions only write one. They change nothing when they fail.
         let fields = unsafe {
-            tzset();
-            libc::localtime_r(&raw const seconds, fields.as_mut_ptr());
+            convert(&raw const seconds, fields.as_mut_ptr());
             fields.assume_init()
         };
         Self {
@@ -58,24 +68,15 @@ impl LocalTime {
         }
     }
 
+    #[must_use]
     pub fn until_next_second(&self) -> Duration {
         Duration::from_secs(1).saturating_sub(self.part)
     }
 
+    #[must_use]
     pub fn until_next_minute(&self) -> Duration {
         let seconds = u64::try_from(59 - self.fields.tm_sec).unwrap_or(0);
         self.until_next_second() + Duration::from_secs(seconds)
-    }
-
-    /// On Saturday, 26 December 2026.
-    #[cfg(test)]
-    pub fn at(hour: i32, minute: i32, second: i32, part: Duration) -> Self {
-        // SAFETY: zeros are a valid tm.
-        let mut fields: libc::tm = unsafe { MaybeUninit::zeroed().assume_init() };
-        (fields.tm_year, fields.tm_mon, fields.tm_mday) = (126, 11, 26);
-        (fields.tm_wday, fields.tm_yday) = (6, 359);
-        (fields.tm_hour, fields.tm_min, fields.tm_sec) = (hour, minute, second);
-        Self { fields, part }
     }
 }
 
@@ -100,7 +101,7 @@ mod tests {
     fn formats() {
         let at = |format: &str| {
             let mut out = String::from("> ");
-            LocalTime::at(9, 5, 7, Duration::ZERO).format(format, &mut out);
+            LocalTime::utc(Duration::from_secs(1_798_275_907)).format(format, &mut out);
             out
         };
         assert_eq!(at("%A, %-d %B – ü"), "> Saturday, 26 December – ü");

@@ -7,10 +7,11 @@
 
 use std::time::Instant;
 
+use greetlock_render::{Error, Op, Rect, cpu};
 use wayland_client::protocol::{
     wl_callback, wl_callback::WlCallback, wl_shm, wl_surface::WlSurface,
 };
-use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, delegate_noop};
+use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
 use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_surface_v1::{
     self, ExtSessionLockSurfaceV1,
 };
@@ -37,7 +38,6 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 use super::shm::Buffer;
 use super::{App, Painter};
 use crate::config::{Color, Fade};
-use crate::render::{Error, Op, Rect, cpu, gl};
 use crate::scene::{Scene, Size, Tools};
 
 pub enum Role {
@@ -49,7 +49,7 @@ pub enum Role {
 }
 
 enum Canvas {
-    Gl(gl::Window),
+    Gl(greetlock_gl::Window),
     Shm(Vec<Buffer>),
 }
 
@@ -294,9 +294,7 @@ impl App {
             .find(|o| o.id == id)
             .and_then(|o| o.view.take());
         let Some(view) = view else { return };
-        if let (Some(Canvas::Gl(window)), Painter::Gl(gl)) = (view.canvas, &self.painter) {
-            gl.close(window);
-        }
+        drop(view.canvas);
         // The role goes before the surface
         match view.role {
             Role::None => {}
@@ -417,13 +415,7 @@ impl App {
         match &mut self.painter {
             Painter::Gl(gl) => {
                 if view.canvas.is_none() {
-                    let window = wayland_egl::WlEglSurface::new(
-                        view.surface.id(),
-                        size.width.cast_signed(),
-                        size.height.cast_signed(),
-                    )
-                    .map_err(|e| Error(format!("EGL window: {e}")))?;
-                    view.canvas = Some(Canvas::Gl(gl.open(window, pixels)?));
+                    view.canvas = Some(Canvas::Gl(gl.open(&view.surface, pixels)?));
                 }
                 if let Some(Canvas::Gl(window)) = &view.canvas {
                     gl.draw(window, pixels, &ops)?;

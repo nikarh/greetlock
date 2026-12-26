@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use greetlock_render::{Bitmap, Pixels};
 use wayland_client::protocol::{wl_output, wl_shm};
 use wayland_client::{Connection, Dispatch, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::ext::image_capture_source::v1::client::{
@@ -20,7 +21,6 @@ use wayland_protocols_wlr::screencopy::v1::client::{
 
 use super::shm::Buffer;
 use super::{App, Painter};
-use crate::render::{Bitmap, Pixels};
 
 /// What the compositor says about the picture while it is taken.
 #[derive(Default)]

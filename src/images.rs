@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::render::{Bitmap, Pixels};
+use greetlock_render::{Bitmap, Pixels};
 
 /// Says that a file was read, or that it can't be.
 pub type Decoded = (String, Option<Pixels>);

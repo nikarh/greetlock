@@ -13,12 +13,12 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use greetlock_os::process::{self, Fork};
 use rustix::event::{PollFd, PollFlags};
 use rustix::process::{Pid, PidfdFlags, WaitOptions, WaitStatus};
 
 use crate::config::{Config, Renderer, SCREENSHOT};
 use crate::login1;
-use crate::sys::{self, Fork};
 use crate::ui::{self, Exit, Progress};
 
 /// How a lock screen says why it ended. Everything else is a crash.
@@ -153,9 +153,9 @@ impl Watcher {
     /// Must be called while there is only one thread.
     fn start(&mut self, delay: Duration) {
         let start = || {
-            let pid = match sys::fork()? {
+            let pid = match process::fork()? {
                 Fork::Child => {
-                    sys::die_with_parent();
+                    process::die_with_parent();
                     std::thread::sleep(delay);
                     let error = login1::watch_lock_requests(|| {
                         if !ask_standby(&self.socket) {
@@ -229,7 +229,7 @@ impl Supervisor {
             watcher.check();
         }
         let (progress, says) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
-        let child = match sys::fork()? {
+        let child = match process::fork()? {
             Fork::Child => {
                 drop(progress);
                 std::process::exit(self.lock_screen(*lock, says));
@@ -285,7 +285,7 @@ impl Supervisor {
     fn lock_screen(&self, lock: Lock, says: OwnedFd) -> i32 {
         let waits = self.standby.is_some() && !lock.asked;
         if waits {
-            sys::die_with_parent();
+            process::die_with_parent();
         }
         let config = config_after(lock.crashes, &self.config);
         let images = config
@@ -354,9 +354,9 @@ pub fn greet(config: &Path) -> Result<(), Error> {
     let mut crashes = 0;
     loop {
         let start = Instant::now();
-        let child = match sys::fork() {
+        let child = match process::fork() {
             Ok(Fork::Child) => {
-                sys::die_with_parent();
+                process::die_with_parent();
                 let options = ui::Options {
                     config: config_after(crashes, config),
                     files: Vec::new(),
@@ -456,7 +456,7 @@ pub fn ask_standby(path: &Path) -> bool {
 pub fn lock_in_background(config: PathBuf) -> Result<(), Error> {
     let start = || -> std::io::Result<Option<OwnedFd>> {
         let (reader, writer) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
-        match sys::fork()? {
+        match process::fork()? {
             Fork::Parent(_) => Ok(Some(reader)),
             Fork::Child => {
                 drop(reader);

@@ -11,15 +11,16 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use greetlock_os::LocalTime;
+use greetlock_render::text::{self, Fonts, Style, Text};
+use greetlock_render::{Bitmap, Op, Rect};
+
 use crate::config::{
     Action, Anchor, Animation, Color, Config, Gradient, Input, Label, Mode, Place, SCREENSHOT,
     Shadow,
 };
 use crate::images::Images;
-use crate::render::text::{self, Fonts, Style, Text};
-use crate::render::{Bitmap, Op, Rect};
 use crate::template::{self, Variables};
-use crate::time::LocalTime;
 
 /// What all outputs show.
 #[derive(Debug, Clone)]
@@ -749,7 +750,7 @@ mod tests {
             },
             commands: Vec::new(),
             field: Field::default(),
-            time: LocalTime::at(9, 5, 7, Duration::ZERO),
+            time: LocalTime::utc(Duration::from_secs(1_798_275_907)),
         }
     }
 
@@ -887,8 +888,9 @@ mod tests {
     fn a_clock_does_not_move() {
         let mut stage = Stage::new("[[label]]\ntext = \"{time:%H:%M:%S}\"\nfont = \"sans-serif\"");
         let mut places = Vec::new();
-        for time in [11, 8] {
-            stage.state.time = LocalTime::at(time, time, time, Duration::ZERO);
+        // 11:11:11 and 08:08:08
+        for time in [40_271, 29_288] {
+            stage.state.time = LocalTime::utc(Duration::from_secs(time));
             let ops = stage.draw(0);
             let Some(Op::Image { rect, .. }) = ops.last() else {
                 panic!("no text");

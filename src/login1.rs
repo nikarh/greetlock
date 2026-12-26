@@ -2,10 +2,9 @@
 //! always leaves this session locked, and their password is only ever typed into a program that runs as them or into
 //! the login screen, never into one of this user.
 
-use dbus::Path;
-use dbus::arg::{PropMap, Variant, prop_cast};
-
-use crate::bus::{Bus, Result};
+use greetlock_bus::Path;
+use greetlock_bus::arg::{PropMap, Variant, prop_cast};
+use greetlock_bus::{Bus, Result};
 
 const SERVICE: &str = "org.freedesktop.login1";
 const MANAGER_PATH: &str = "/org/freedesktop/login1";
@@ -130,7 +129,7 @@ pub fn show_locked_session(id: &str) -> Result<()> {
     let mut bus = Bus::connect()?;
     if !sessions(&mut bus)?.iter().any(|s| s.id == id && s.locked) {
         let message = format!("session {id} isn't locked");
-        return Err(dbus::Error::new_failed(&message));
+        return Err(greetlock_bus::Error::new_failed(&message));
     }
     activate(&mut bus, id)
 }
@@ -218,7 +217,7 @@ pub fn watch_lock_requests(lock: impl Fn()) -> Result<()> {
     bus.subscribe(SERVICE, SESSION, "Lock")?;
     loop {
         let signal = bus.next_signal()?;
-        let wanted = |s: &dbus::Message| {
+        let wanted = |s: &greetlock_bus::Message| {
             s.interface().is_some_and(|i| &*i == SESSION)
                 && s.member().is_some_and(|m| &*m == "Lock")
                 && s.path().is_some_and(|p| p == own)

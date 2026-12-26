@@ -1,0 +1,19 @@
+[package]
+name = "greetlock-pam"
+description = "Asking PAM whether somebody is who they say they are"
+license = "MIT OR Apache-2.0"
+readme = "../../README.md"
+categories = ["authentication"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+keywords.workspace = true
+publish = false
+
+[dependencies]
+greetlock-secret = { path = "../secret" }
+libc = "0.2.192"
+
+[lints]
+workspace = true

@@ -77,7 +77,7 @@ password was checked by greetd. Escape goes back without a password, so only to 
 
 ## Drawing
 
-`scene.rs` turns widgets and state into a list of operations, `render/gl.rs` or `render/cpu.rs` draws them. The second one
+`scene.rs` turns widgets and state into a list of operations, `crates/gl` or `crates/render/src/cpu.rs` draws them. The second one
 needs nothing but memory: for broken graphics drivers, and later for a boot splash that runs before there are any.
 
 ## Limits
@@ -93,6 +93,25 @@ have open loses their work. They count for the login screen.
 
 Closed memory relies on Yama (`kernel.yama.ptrace_scope` of at least 1, the default of most distributions) for the moment
 in which the compositor may look who connects. Without it the compositor can't look.
+
+## Crates
+
+The binary is the package at the root: the processes, the lock, users, the config and what is on the screen. Below it, in
+`crates/`:
+
+| Crate | What it does | `unsafe` |
+| --- | --- | --- |
+| `os` | Forking, closed memory, shared memory, accounts, local time | yes |
+| `secret` | The memory for typed passwords | yes |
+| `pam` | One conversation with PAM | yes |
+| `fontconfig` | Finding a font file | yes |
+| `gl` | EGL and drawing with OpenGL ES | yes |
+| `render` | The operations to draw, drawing them without a GPU, text and pictures | forbidden |
+| `bus` | Calls and signals on the system bus, over libdbus | forbidden |
+
+Each crate with `unsafe` can be read by itself: what it offers is safe to call, whatever the caller does. Everything that
+decides about locking and unlocking is in the binary, where `unsafe` is forbidden. A boot splash needs `render`, and
+neither `pam` nor `gl`.
 
 ## Dependencies
 

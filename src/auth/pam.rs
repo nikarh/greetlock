@@ -3,63 +3,17 @@
 //! Its modules run arbitrary code, may block for seconds and may crash. There they can't stop the lock screen from
 //! drawing, nor see its memory. The process is forked before there are any threads, and gets the typed password over a
 //! socket pair, one message per answer.
-#![allow(unsafe_code)]
 
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
-use std::ptr::null_mut;
 
+use greetlock_os::process::{self, Fork};
+use greetlock_pam::Conversation;
+use greetlock_secret::Secret;
 use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType};
 
 use super::{Event, MAX_MESSAGE};
-use crate::secret::Secret;
-use crate::sys::{self, Fork};
-
-const PAM_SUCCESS: c_int = 0;
-const PAM_BUF_ERR: c_int = 5;
-const PAM_CONV_ERR: c_int = 19;
-const PAM_PROMPT_ECHO_OFF: c_int = 1;
-const PAM_PROMPT_ECHO_ON: c_int = 2;
-const PAM_ERROR_MSG: c_int = 3;
-const PAM_TEXT_INFO: c_int = 4;
-const PAM_REFRESH_CRED: c_int = 0x10;
-/// From `_pam_types.h`: the most messages one conversation may have
-const PAM_MAX_NUM_MSG: usize = 32;
-
-#[repr(C)]
-struct PamMessage {
-    style: c_int,
-    text: *const c_char,
-}
-
-#[repr(C)]
-struct PamResponse {
-    text: *mut c_char,
-    code: c_int,
-}
-
-#[repr(C)]
-struct PamConv {
-    conv:
-        extern "C" fn(c_int, *const *const PamMessage, *mut *mut PamResponse, *mut c_void) -> c_int,
-    data: *mut c_void,
-}
-
-#[link(name = "pam")]
-unsafe extern "C" {
-    fn pam_start(
-        service: *const c_char,
-        user: *const c_char,
-        conv: *const PamConv,
-        handle: *mut *mut c_void,
-    ) -> c_int;
-    fn pam_authenticate(handle: *mut c_void, flags: c_int) -> c_int;
-    fn pam_setcred(handle: *mut c_void, flags: c_int) -> c_int;
-    fn pam_end(handle: *mut c_void, status: c_int) -> c_int;
-    fn pam_strerror(handle: *mut c_void, error: c_int) -> *const c_char;
-}
 
 /// The end of the lock screen.
 pub struct Pam {
@@ -76,10 +30,10 @@ impl Pam {
             SocketFlags::CLOEXEC,
             None,
         )?;
-        match sys::fork()? {
+        match process::fork()? {
             Fork::Parent(_) => Ok(Self { socket: ours }),
             Fork::Child => {
-                sys::die_with_parent();
+                process::die_with_parent();
                 drop(ours);
                 serve(&theirs, service, user);
                 std::process::exit(0);
@@ -146,20 +100,22 @@ fn receive_secret(socket: &OwnedFd) -> Option<Secret> {
     complete.then_some(secret)
 }
 
-struct Conversation<'a> {
+struct Talk<'a> {
     socket: &'a OwnedFd,
     /// What was typed before PAM asked. Answers its first question
     typed: Option<Secret>,
     gone: bool,
 }
 
-impl Conversation<'_> {
+impl Talk<'_> {
     fn say(&mut self, event: &Event) {
         if rustix::net::send(self.socket, &event.encode(), SendFlags::NOSIGNAL).is_err() {
             self.gone = true;
         }
     }
+}
 
+impl Conversation for Talk<'_> {
     fn ask(&mut self, question: String) -> Option<Secret> {
         if let Some(typed) = self.typed.take() {
             return Some(typed);
@@ -169,155 +125,27 @@ impl Conversation<'_> {
         self.gone |= answer.is_none();
         answer
     }
+
+    fn info(&mut self, text: String) {
+        self.say(&Event::Info(text));
+    }
+
+    fn error(&mut self, text: String) {
+        self.say(&Event::Error(text));
+    }
 }
 
 fn serve(socket: &OwnedFd, service: &str, user: &str) {
-    let (Ok(service), Ok(user)) = (CString::new(service), CString::new(user)) else {
-        return;
-    };
     while let Some(secret) = receive_secret(socket) {
-        let mut conversation = Conversation {
+        let mut talk = Talk {
             socket,
             typed: Some(secret),
             gone: false,
         };
-        let result = authenticate(&service, &user, &mut conversation);
-        conversation.say(&result.map_or_else(Event::Failure, |()| Event::Success));
-        if conversation.gone {
+        let result = greetlock_pam::authenticate(service, user, &mut talk);
+        talk.say(&result.map_or_else(Event::Failure, |()| Event::Success));
+        if talk.gone {
             return;
         }
     }
-}
-
-fn authenticate(
-    service: &CStr,
-    user: &CStr,
-    conversation: &mut Conversation,
-) -> Result<(), String> {
-    let conv = PamConv {
-        conv: converse,
-        data: (&raw mut *conversation).cast(),
-    };
-    let mut handle = null_mut();
-    // SAFETY: the strings and conv outlive the handle, which pam_end closes below. The conversation is only used
-    // through conv while one of these calls runs.
-    unsafe {
-        let status = pam_start(
-            service.as_ptr(),
-            user.as_ptr(),
-            &raw const conv,
-            &raw mut handle,
-        );
-        if status != PAM_SUCCESS || handle.is_null() {
-            return Err("PAM doesn't start".into());
-        }
-        let status = pam_authenticate(handle, 0);
-        let result = if status == PAM_SUCCESS {
-            // For tickets that expire, such as Kerberos'. The password was right, whatever comes of this
-            pam_setcred(handle, PAM_REFRESH_CRED);
-            Ok(())
-        } else {
-            let text = pam_strerror(handle, status);
-            Err(if text.is_null() {
-                "Authentication failed".into()
-            } else {
-                CStr::from_ptr(text).to_string_lossy().into_owned()
-            })
-        };
-        pam_end(handle, status);
-        result
-    }
-}
-
-/// Called by PAM's modules with their questions.
-extern "C" fn converse(
-    count: c_int,
-    messages: *const *const PamMessage,
-    responses: *mut *mut PamResponse,
-    data: *mut c_void,
-) -> c_int {
-    let Ok(count) = usize::try_from(count) else {
-        return PAM_CONV_ERR;
-    };
-    if count == 0
-        || count > PAM_MAX_NUM_MSG
-        || messages.is_null()
-        || responses.is_null()
-        || data.is_null()
-    {
-        return PAM_CONV_ERR;
-    }
-    // SAFETY: data is the conversation given to pam_start by `authenticate`, which waits for this call and doesn't
-    // touch it meanwhile.
-    let conversation = unsafe { &mut *data.cast::<Conversation>() };
-    // SAFETY: calloc returns zeroed memory for all of the answers, which are valid when zeroed. PAM frees it with free().
-    let answers = unsafe { libc::calloc(count, size_of::<PamResponse>()) }.cast::<PamResponse>();
-    if answers.is_null() {
-        return PAM_BUF_ERR;
-    }
-
-    for i in 0..count {
-        // SAFETY: on Linux messages is an array of `count` pointers to messages with a string that ends with zero.
-        let (style, text) = unsafe {
-            let message = &**messages.add(i);
-            let text = if message.text.is_null() {
-                c""
-            } else {
-                CStr::from_ptr(message.text)
-            };
-            (message.style, text.to_string_lossy().trim().to_owned())
-        };
-        match style {
-            PAM_PROMPT_ECHO_OFF | PAM_PROMPT_ECHO_ON => {
-                let copy = conversation
-                    .ask(text)
-                    .map_or(null_mut(), |answer| copy_for_pam(&answer));
-                if copy.is_null() {
-                    // SAFETY: the answers up to this one are strings of ours or null, and nobody else has them yet.
-                    unsafe { free_answers(answers, i) };
-                    return PAM_CONV_ERR;
-                }
-                // SAFETY: i is within the array from above.
-                unsafe { (*answers.add(i)).text = copy };
-            }
-            PAM_ERROR_MSG => conversation.say(&Event::Error(text)),
-            PAM_TEXT_INFO => conversation.say(&Event::Info(text)),
-            _ => {}
-        }
-    }
-    // SAFETY: checked for null above, PAM takes the array over.
-    unsafe { *responses = answers };
-    PAM_SUCCESS
-}
-
-/// The modules wipe and free it, as they own the answers.
-fn copy_for_pam(answer: &Secret) -> *mut c_char {
-    let bytes = answer.bytes();
-    if bytes.contains(&0) {
-        return null_mut();
-    }
-    // SAFETY: calloc returns one byte more than what is copied, which stays zero and ends the string.
-    unsafe {
-        let copy = libc::calloc(bytes.len() + 1, 1).cast::<u8>();
-        if !copy.is_null() {
-            copy.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
-        }
-        copy.cast()
-    }
-}
-
-/// SAFETY: the first `count` answers must be null or strings from `copy_for_pam`, all of it unused from here on.
-unsafe fn free_answers(answers: *mut PamResponse, count: usize) {
-    for i in 0..count {
-        // SAFETY: as the caller promises.
-        unsafe {
-            let text = (*answers.add(i)).text;
-            if !text.is_null() {
-                libc::explicit_bzero(text.cast(), libc::strlen(text));
-                libc::free(text.cast());
-            }
-        }
-    }
-    // SAFETY: allocated with calloc.
-    unsafe { libc::free(answers.cast()) };
 }

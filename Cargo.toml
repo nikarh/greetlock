@@ -1,47 +1,57 @@
-[package]
-name = "greetlock"
+[workspace]
+members = ["crates/*"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.101"
+repository = "https://github.com/nikarh/greetlock"
+keywords = ["wayland", "lockscreen", "greetd", "greeter", "pam"]
+
+[package]
+name = "greetlock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
 description = "A lock screen and greetd login screen for Wayland that look the same"
 # The blur shaders are hyprlock's, see LICENSE-hyprlock
 license = "(MIT OR Apache-2.0) AND BSD-3-Clause"
-repository = "https://github.com/nikarh/greetlock"
+repository.workspace = true
 readme = "README.md"
-keywords = ["wayland", "lockscreen", "greetd", "greeter", "pam"]
+keywords.workspace = true
 categories = ["command-line-utilities", "os::linux-apis"]
 publish = false
 
 [dependencies]
-cosmic-text = { version = "0.19.0", default-features = false, features = ["std", "swash"] }
-dbus = "0.9.12"
-glow = "0.18.0"
-image-webp = "0.2.5"
-khronos-egl = { version = "6.0.0", default-features = false, features = ["1_5", "dynamic"] }
-libc = "0.2.192"
+greetlock-bus = { path = "crates/bus" }
+greetlock-fontconfig = { path = "crates/fontconfig" }
+greetlock-gl = { path = "crates/gl" }
+greetlock-os = { path = "crates/os" }
+greetlock-pam = { path = "crates/pam" }
+greetlock-render = { path = "crates/render" }
+greetlock-secret = { path = "crates/secret" }
 pico-args = "0.5.0"
-png = "0.18.1"
-rustix = { version = "1.1.7", features = ["event", "fs", "mm", "net", "pipe", "process", "time", "rand", "stdio"] }
+rustix = { version = "1.1.7", features = ["event", "net", "pipe", "process", "stdio"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.24"
 toml = "1.2.3"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "std"] }
-wayland-backend = { version = "0.3.17", features = ["client_system"] }
 wayland-client = "0.31.15"
-wayland-egl = "0.32.11"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 xkbcommon = { version = "0.9.0", default-features = false, features = ["wayland"] }
 zeroize = "1.9.2"
-zune-core = "0.5.6"
-zune-jpeg = { version = "0.5.19", default-features = false, features = ["neon", "std", "x86"] }
 
-[lints.rust]
+[lints]
+workspace = true
+
+[workspace.lints.rust]
+# Only the crates in crates/ that are there for it allow it
 unsafe_code = "deny"
 
-[lints.clippy]
+[workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }
 cargo = { level = "deny", priority = -1 }
 complexity = { level = "deny", priority = -1 }
@@ -80,6 +90,10 @@ opt-level = "s"
 
 # What goes over all pixels stays fast
 [profile.release.package.greetlock]
+opt-level = 3
+[profile.release.package.greetlock-gl]
+opt-level = 3
+[profile.release.package.greetlock-render]
 opt-level = 3
 [profile.release.package.crc32fast]
 opt-level = 3

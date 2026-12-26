@@ -1,0 +1,20 @@
+[package]
+name = "greetlock-os"
+description = "The system calls and C library functions that greetlock needs and std doesn't have"
+license = "MIT OR Apache-2.0"
+readme = "../../README.md"
+categories = ["os::linux-apis"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+keywords.workspace = true
+publish = false
+
+[dependencies]
+libc = "0.2.192"
+rustix = { version = "1.1.7", features = ["fs", "mm", "process"] }
+tracing = "0.1.45"
+
+[lints]
+workspace = true

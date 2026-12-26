@@ -5,11 +5,11 @@ use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
 
+use greetlock_secret::Secret;
 use serde::{Deserialize, Serialize};
 
 use super::Event;
-use crate::secret::Secret;
-use crate::sys::Mailbox;
+use crate::mailbox::Mailbox;
 
 const MAX_ANSWER: u32 = 1 << 20;
 

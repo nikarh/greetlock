@@ -8,16 +8,16 @@ description = "Everything that has to pass before a commit"
 depends = ["fmt:check", "lint", "test", "deny"]
 
 [tasks.fmt]
-run = "cargo fmt"
+run = "cargo fmt --all"
 
 [tasks."fmt:check"]
-run = "cargo fmt --check"
+run = "cargo fmt --all --check"
 
 [tasks.lint]
-run = "cargo clippy --locked --all-targets"
+run = "cargo clippy --locked --workspace --all-targets"
 
 [tasks.test]
-run = "cargo test --locked"
+run = "cargo test --locked --workspace --all-targets"
 
 [tasks.build]
 run = "cargo build --release --locked"

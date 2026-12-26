@@ -19,6 +19,13 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
+use greetlock_bus as bus;
+use greetlock_gl::Gl;
+use greetlock_os::LocalTime;
+use greetlock_os::process;
+use greetlock_render::text::Fonts;
+use greetlock_render::{Bitmap, cpu};
+use greetlock_secret::Secret;
 use rustix::event::{PollFd, PollFlags, Timespec};
 use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_output::{self, WlOutput};
@@ -47,17 +54,12 @@ use self::surface::{Prelock, View};
 use crate::auth::greetd::{Greetd, Login, Outcome};
 use crate::auth::pam::Pam;
 use crate::auth::{Event, fingerprint};
-use crate::bus;
 use crate::config::{Action, Config, Fade, Mode, Renderer, SCREENSHOT};
 use crate::images::{Decoded, Images};
 use crate::login1::{self, Presence};
-use crate::render::text::Fonts;
-use crate::render::{Bitmap, cpu, gl};
+use crate::mailbox::{Inbox, Mailbox};
 use crate::scene::{self, Field, OutputName, Scene, Size, State, Status};
-use crate::secret::Secret;
-use crate::sys::{self, Inbox, Mailbox};
 use crate::template::Variables;
-use crate::time::LocalTime;
 use crate::users::{self, Session, User};
 
 /// How long the first frame may wait for images before the screen locks without them.
@@ -77,7 +79,7 @@ pub enum Error {
     #[error("the compositor doesn't support {0}")]
     Unsupported(&'static str),
     #[error("can't draw: {0}")]
-    Draw(#[from] crate::render::Error),
+    Draw(#[from] greetlock_render::Error),
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -153,7 +155,7 @@ enum Phase {
 }
 
 enum Painter {
-    Gl(Box<gl::Gl>),
+    Gl(Box<Gl>),
     Cpu(cpu::Painter),
 }
 
@@ -342,7 +344,7 @@ pub fn end_compositor() -> Result<(), Error> {
 }
 
 fn end_compositor_of(connection: &Connection) -> io::Result<()> {
-    let compositor = sys::peer_pid(connection.as_fd())?;
+    let compositor = process::peer_pid(connection.as_fd())?;
     Ok(rustix::process::kill_process(
         compositor,
         rustix::process::Signal::TERM,
@@ -452,7 +454,7 @@ impl Ui {
             qh,
         };
         // The compositor may want to know who this is. There is nothing secret in memory yet
-        sys::with_open_proc(|| queue.roundtrip(&mut app))?;
+        process::with_open_proc(|| queue.roundtrip(&mut app))?;
         // The names, sizes and scales of the outputs
         queue.roundtrip(&mut app)?;
         app.check_globals()?;
@@ -530,7 +532,7 @@ impl Ui {
     fn begin(&mut self) -> Result<(), Error> {
         (self.app.progress)(Progress::Asked);
         if self.app.is_lock() {
-            sys::outlive_parent();
+            process::outlive_parent();
         }
         self.app.phase = Phase::Locking;
         self.app.accept(self.listener.as_ref());
@@ -764,11 +766,7 @@ impl App {
         if wanted == Renderer::Cpu {
             return Ok(());
         }
-        #[allow(unsafe_code)]
-        // SAFETY: the display belongs to the connection, which lives as long as the process draws: both are fields of
-        // `Ui`, and nothing of EGL is called after it is gone.
-        let gl = unsafe { gl::Gl::new(connection.backend().display_ptr().cast()) };
-        match gl {
+        match Gl::new(connection) {
             Ok(gl) => self.painter = Painter::Gl(Box::new(gl)),
             Err(error) if wanted == Renderer::Auto => {
                 tracing::warn!("drawing without the GPU: {error}");

@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer};
 
+pub use greetlock_render::style::{Align, Blur, Color, Gradient};
+
 pub const PATH: &str = "/etc/greetlock/config.toml";
 /// Also what is used when the file is missing or broken: a lock screen has to lock.
 const BUILT_IN: &str = include_str!("../dist/config.toml");
@@ -263,198 +265,6 @@ impl<'de> Deserialize<'de> for Length {
     }
 }
 
-/// `#rrggbb` or `#rrggbbaa`, in parts of one, not premultiplied.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Color {
-    pub r: f32,
-    pub g: f32,
-    pub b: f32,
-    pub a: f32,
-}
-
-impl Color {
-    pub const fn new(r: u8, g: u8, b: u8, a: u8) -> Self {
-        Self {
-            r: r as f32 / 255.0,
-            g: g as f32 / 255.0,
-            b: b as f32 / 255.0,
-            a: a as f32 / 255.0,
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        let hex = text.strip_prefix('#')?;
-        if !hex.is_ascii() || !matches!(hex.len(), 6 | 8) {
-            return None;
-        }
-        let channel = |i: usize| u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok();
-        let alpha = if hex.len() == 8 { channel(3)? } else { 255 };
-        Some(Self::new(channel(0)?, channel(1)?, channel(2)?, alpha))
-    }
-
-    pub fn fade(self, opacity: f32) -> Self {
-        Self {
-            a: self.a * opacity,
-            ..self
-        }
-    }
-
-    pub fn mix(self, other: Self, t: f32) -> Self {
-        let mix = |a: f32, b: f32| a + (b - a) * t;
-        Self {
-            r: mix(self.r, other.r),
-            g: mix(self.g, other.g),
-            b: mix(self.b, other.b),
-            a: mix(self.a, other.a),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for Color {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        Self::parse(&text).ok_or_else(|| {
-            de::Error::invalid_value(
-                de::Unexpected::Str(&text),
-                &"a color like \"#282a36\" or \"#282a36cc\"",
-            )
-        })
-    }
-}
-
-/// One color, or several with the angle they run at, in degrees.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Gradient {
-    /// Those after `count` are always the same
-    colors: [Color; Self::MAX],
-    count: usize,
-    pub angle: f32,
-}
-
-impl Gradient {
-    pub const MAX: usize = 8;
-
-    /// The first eight of them.
-    fn new(colors: impl IntoIterator<Item = Color>, angle: f32) -> Self {
-        let mut gradient = Self {
-            colors: [Color::new(0, 0, 0, 0); Self::MAX],
-            count: 0,
-            angle,
-        };
-        for (place, color) in gradient.colors.iter_mut().zip(colors) {
-            *place = color;
-            gradient.count += 1;
-        }
-        gradient
-    }
-
-    pub fn solid(color: Color) -> Self {
-        Self::new([color], 0.0)
-    }
-
-    pub fn colors(&self) -> &[Color] {
-        self.colors.get(..self.count).unwrap_or_default()
-    }
-
-    pub fn first(&self) -> Color {
-        self.colors[0]
-    }
-
-    #[allow(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss
-    )]
-    fn at(&self, position: f32) -> Color {
-        let last = self.count.saturating_sub(1);
-        let scaled = position * last as f32;
-        let index = (scaled as usize).min(last);
-        let colors = self.colors();
-        let from = colors.get(index).copied().unwrap_or_else(|| self.first());
-        let to = colors.get(index + 1).copied().unwrap_or(from);
-        from.mix(to, scaled - index as f32)
-    }
-
-    #[allow(clippy::cast_precision_loss)]
-    pub fn mix(&self, other: &Self, t: f32) -> Self {
-        if t <= 0.0 || self == other {
-            return *self;
-        }
-        if t >= 1.0 {
-            return *other;
-        }
-        let stops = match (self.count, other.count) {
-            (a, b) if a == b => a,
-            _ => Self::MAX,
-        };
-        let position = |i: usize| {
-            if stops > 1 {
-                i as f32 / (stops - 1) as f32
-            } else {
-                0.0
-            }
-        };
-        Self::new(
-            (0..stops).map(|i| self.at(position(i)).mix(other.at(position(i)), t)),
-            self.angle + (other.angle - self.angle) * t,
-        )
-    }
-}
-
-impl<'de> Deserialize<'de> for Gradient {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(
-            untagged,
-            expecting = "a color, or { colors = [...], angle = degrees } with up to 8 colors"
-        )]
-        enum Repr {
-            One(Color),
-            Many {
-                colors: Vec<Color>,
-                #[serde(default)]
-                angle: f32,
-            },
-        }
-        match Repr::deserialize(deserializer)? {
-            Repr::One(color) => Ok(Self::solid(color)),
-            Repr::Many { colors, angle } if (1..=Self::MAX).contains(&colors.len()) => {
-                Ok(Self::new(colors, angle))
-            }
-            Repr::Many { colors, .. } => {
-                Err(de::Error::invalid_length(colors.len(), &"1 to 8 colors"))
-            }
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct Blur {
-    /// More of them blur wider. 0: no blur
-    pub passes: u32,
-    pub size: f32,
-    pub noise: f32,
-    pub contrast: f32,
-    pub brightness: f32,
-    pub vibrancy: f32,
-    pub vibrancy_darkness: f32,
-}
-
-impl Default for Blur {
-    fn default() -> Self {
-        Self {
-            passes: 3,
-            size: 8.0,
-            noise: 0.0117,
-            contrast: 0.8917,
-            brightness: 0.8172,
-            vibrancy: 0.1686,
-            vibrancy_darkness: 0.05,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Shadow {
@@ -614,15 +424,6 @@ impl Default for Image {
             z: 0,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Align {
-    Left,
-    #[default]
-    Center,
-    Right,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -843,19 +644,6 @@ mod tests {
         assert_eq!(shape.at.y, Length::Percent(-5.0));
         assert!(parse("[[shape]]\nwidth = \"50\"").is_err());
         assert!(parse("[[shape]]\nwidth = \"NaN%\"").is_err());
-    }
-
-    #[test]
-    fn gradients() {
-        let config =
-            parse("[[input]]\nborder_color = { colors = [\"#000000\", \"#ffffff\"], angle = 45 }")
-                .unwrap();
-        let gradient = &config.input[0].border_color;
-        assert!((gradient.at(0.5).r - 0.5).abs() < 0.01);
-        let mixed = gradient.mix(&Gradient::solid(Color::new(255, 0, 0, 255)), 0.5);
-        assert_eq!(mixed.colors().len(), Gradient::MAX);
-        assert!((mixed.colors[0].r - 0.5).abs() < 0.01);
-        assert!(parse("[[input]]\nborder_color = { colors = [] }").is_err());
     }
 
     #[test]

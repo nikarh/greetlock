@@ -1,0 +1,25 @@
+[package]
+name = "greetlock-gl"
+description = "Drawing the operations of greetlock-render with OpenGL ES on Wayland"
+# The blur shaders are hyprlock's, see LICENSE-hyprlock
+license = "(MIT OR Apache-2.0) AND BSD-3-Clause"
+readme = "../../README.md"
+categories = ["graphics"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+keywords.workspace = true
+publish = false
+
+[dependencies]
+glow = "0.18.0"
+greetlock-render = { path = "../render" }
+khronos-egl = { version = "6.0.0", default-features = false, features = ["1_5", "dynamic"] }
+tracing = "0.1.45"
+wayland-backend = { version = "0.3.17", features = ["client_system"] }
+wayland-client = "0.31.15"
+wayland-egl = "0.32.11"
+
+[lints]
+workspace = true

@@ -1,7 +1,13 @@
 //! Drawing with the GPU, OpenGL ES 3 on EGL.
 //!
 //! The blur is hyprlock's, see `shaders/` and LICENSE-hyprlock.
-#![allow(unsafe_code)]
+#![allow(
+    unsafe_code,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -9,20 +15,19 @@ use std::ffi::c_void;
 use std::rc::{Rc, Weak};
 
 use glow::HasContext;
+use greetlock_render::style::{Blur, Color, Gradient};
+use greetlock_render::{Bitmap, Error, Memory, Op, Rect, to_oklab};
 use khronos_egl as egl;
 
-use super::{Bitmap, Error, Memory, Op, Rect, to_oklab};
-use crate::config::{Blur, Color, Gradient};
+use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_client::{Connection, Proxy};
 
 const PLATFORM_WAYLAND: egl::Enum = 0x31D8;
 
 type Egl = egl::DynamicInstance<egl::EGL1_5>;
 
 pub struct Gl {
-    egl: Egl,
-    display: egl::Display,
-    config: egl::Config,
-    context: egl::Context,
+    display: Rc<Display>,
     gl: glow::Context,
     image: Program,
     rounded_box: Program,
@@ -35,12 +40,114 @@ pub struct Gl {
     max_texture: u32,
 }
 
+struct Display {
+    egl: Egl,
+    display: egl::Display,
+    config: egl::Config,
+    context: egl::Context,
+    /// EGL uses its `wl_display`, so it has to live as long
+    connection: Connection,
+}
+
 /// A window of the compositor to draw in.
 pub struct Window {
+    display: Rc<Display>,
     surface: egl::Surface,
-    // Dropped after the surface, which uses it. See Gl::close
+    /// Dropped after the surface, which uses it
     window: wayland_egl::WlEglSurface,
+    /// EGL draws on it for as long as the compositor's side of it is there
+    of: WlSurface,
     size: Cell<(u32, u32)>,
+}
+
+impl Window {
+    fn current(&self) -> Result<(), Error> {
+        if !self.of.is_alive() {
+            return Err(Error("the surface is gone".into()));
+        }
+        self.display.current(Some(self.surface))
+    }
+}
+
+impl Display {
+    /// Its context is current afterwards.
+    fn new(connection: &Connection) -> Result<Self, Error> {
+        let display: *mut c_void = connection.backend().display_ptr().cast();
+        // SAFETY: loading a library runs its initializers, libEGL is made for that. The display is a valid one, of a
+        // connection that is kept in `Display` until EGL is done with it.
+        unsafe {
+            let egl = Egl::load_required().map_err(|e| fail("libEGL", e))?;
+            let display = egl
+                .get_platform_display(PLATFORM_WAYLAND, display, &[egl::ATTRIB_NONE])
+                .map_err(|e| fail("EGL display", e))?;
+            egl.initialize(display).map_err(|e| fail("EGL", e))?;
+            egl.bind_api(egl::OPENGL_ES_API)
+                .map_err(|e| fail("OpenGL ES", e))?;
+            let attributes = [
+                egl::SURFACE_TYPE,
+                egl::WINDOW_BIT,
+                egl::RENDERABLE_TYPE,
+                egl::OPENGL_ES3_BIT,
+                egl::RED_SIZE,
+                8,
+                egl::GREEN_SIZE,
+                8,
+                egl::BLUE_SIZE,
+                8,
+                egl::ALPHA_SIZE,
+                8,
+                egl::NONE,
+            ];
+            let config = egl
+                .choose_first_config(display, &attributes)
+                .map_err(|e| fail("EGL config", e))?
+                .ok_or_else(|| Error("no EGL config".into()))?;
+            let context = egl
+                .create_context(
+                    display,
+                    config,
+                    None,
+                    &[egl::CONTEXT_CLIENT_VERSION, 3, egl::NONE],
+                )
+                .map_err(|e| fail("OpenGL ES 3", e))?;
+            egl.make_current(display, None, None, Some(context))
+                .map_err(|e| fail("OpenGL without a surface", e))?;
+            Ok(Self {
+                egl,
+                display,
+                config,
+                context,
+                connection: connection.clone(),
+            })
+        }
+    }
+
+    fn current(&self, surface: Option<egl::Surface>) -> Result<(), Error> {
+        self.egl
+            .make_current(self.display, surface, surface, Some(self.context))
+            .map_err(|e| fail("EGL make current", e))
+    }
+
+    fn is_current(&self) -> bool {
+        self.egl.get_current_context() == Some(self.context)
+    }
+}
+
+impl Drop for Display {
+    fn drop(&mut self) {
+        let _ = self.egl.make_current(self.display, None, None, None);
+        let _ = self.egl.destroy_context(self.display, self.context);
+        let _ = self.egl.terminate(self.display);
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        // It lives on for as long as it is current
+        let _ = self.display.current(None);
+        let display = &self.display;
+        let _ = display.egl.destroy_surface(display.display, self.surface);
+    }
 }
 
 struct Texture {
@@ -131,50 +238,11 @@ unsafe fn load(egl: &Egl) -> glow::Context {
 }
 
 impl Gl {
-    /// # Safety
-    ///
-    /// `display` must be a `wl_display` that lives longer than the result.
-    pub unsafe fn new(display: *mut c_void) -> Result<Self, Error> {
-        // SAFETY: loading a library runs its initializers, libEGL is made for that. The display is the caller's promise.
-        // The function pointers come from the context that is current from here on, on this thread only.
+    pub fn new(connection: &Connection) -> Result<Self, Error> {
+        let display = Display::new(connection)?;
+        // SAFETY: the display's context is current from here on, on this thread only.
         unsafe {
-            let egl = Egl::load_required().map_err(|e| fail("libEGL", e))?;
-            let display = egl
-                .get_platform_display(PLATFORM_WAYLAND, display, &[egl::ATTRIB_NONE])
-                .map_err(|e| fail("EGL display", e))?;
-            egl.initialize(display).map_err(|e| fail("EGL", e))?;
-            egl.bind_api(egl::OPENGL_ES_API)
-                .map_err(|e| fail("OpenGL ES", e))?;
-            let attributes = [
-                egl::SURFACE_TYPE,
-                egl::WINDOW_BIT,
-                egl::RENDERABLE_TYPE,
-                egl::OPENGL_ES3_BIT,
-                egl::RED_SIZE,
-                8,
-                egl::GREEN_SIZE,
-                8,
-                egl::BLUE_SIZE,
-                8,
-                egl::ALPHA_SIZE,
-                8,
-                egl::NONE,
-            ];
-            let config = egl
-                .choose_first_config(display, &attributes)
-                .map_err(|e| fail("EGL config", e))?
-                .ok_or_else(|| Error("no EGL config".into()))?;
-            let context = egl
-                .create_context(
-                    display,
-                    config,
-                    None,
-                    &[egl::CONTEXT_CLIENT_VERSION, 3, egl::NONE],
-                )
-                .map_err(|e| fail("OpenGL ES 3", e))?;
-            egl.make_current(display, None, None, Some(context))
-                .map_err(|e| fail("OpenGL without a surface", e))?;
-            let gl = load(&egl);
+            let gl = load(&display.egl);
             tracing::info!("drawing with {}", gl.get_parameter_string(glow::RENDERER));
 
             let program = |source, uniforms| Program::new(&gl, source, uniforms);
@@ -223,10 +291,7 @@ impl Gl {
                     .get_parameter_i32(glow::MAX_TEXTURE_SIZE)
                     .try_into()
                     .unwrap_or(2048),
-                egl,
-                display,
-                config,
-                context,
+                display: Rc::new(display),
                 gl,
                 textures: HashMap::new(),
                 blurred: HashMap::new(),
@@ -237,58 +302,50 @@ impl Gl {
         }
     }
 
-    pub fn open(
-        &self,
-        window: wayland_egl::WlEglSurface,
-        size: (u32, u32),
-    ) -> Result<Window, Error> {
-        // SAFETY: the window is kept until after the surface is destroyed, in `close`.
-        let surface = unsafe {
-            self.egl
-                .create_window_surface(self.display, self.config, window.ptr().cast_mut(), None)
+    /// To draw on a surface of the same connection.
+    pub fn open(&self, surface: &WlSurface, size: (u32, u32)) -> Result<Window, Error> {
+        let Display {
+            egl,
+            display,
+            config,
+            connection,
+            ..
+        } = &*self.display;
+        let backend = surface.backend().upgrade().map(Connection::from_backend);
+        if backend.as_ref() != Some(connection) {
+            return Err(Error("a surface of another connection".into()));
         }
-        .map_err(|e| fail("EGL surface", e))?;
-        self.current(surface)?;
-        // The compositor says when to draw. Otherwise swapping would wait for an output that is off
-        self.egl
-            .swap_interval(self.display, 0)
-            .map_err(|e| fail("EGL swap interval", e))?;
-        Ok(Window {
-            surface,
+        let (width, height) = (size.0.cast_signed(), size.1.cast_signed());
+        let window = wayland_egl::WlEglSurface::new(surface.id(), width, height)
+            .map_err(|e| fail("EGL window", e))?;
+        // SAFETY: `Window` keeps the window until after the EGL surface is destroyed.
+        let egl_surface =
+            unsafe { egl.create_window_surface(*display, *config, window.ptr().cast_mut(), None) }
+                .map_err(|e| fail("EGL surface", e))?;
+        let window = Window {
+            display: self.display.clone(),
+            surface: egl_surface,
             window,
+            of: surface.clone(),
             size: Cell::new(size),
-        })
-    }
-
-    pub fn close(&self, window: Window) {
-        let _ = self
-            .egl
-            .make_current(self.display, None, None, Some(self.context));
-        let _ = self.egl.destroy_surface(self.display, window.surface);
-        drop(window.window);
-    }
-
-    fn current(&self, surface: egl::Surface) -> Result<(), Error> {
-        self.egl
-            .make_current(
-                self.display,
-                Some(surface),
-                Some(surface),
-                Some(self.context),
-            )
-            .map_err(|e| fail("EGL make current", e))
+        };
+        window.current()?;
+        // The compositor says when to draw. Otherwise swapping would wait for an output that is off
+        egl.swap_interval(*display, 0)
+            .map_err(|e| fail("EGL swap interval", e))?;
+        Ok(window)
     }
 
     /// Shows what was drawn.
     pub fn present(&self, window: &Window) -> Result<(), Error> {
-        self.current(window.surface)?;
-        self.egl
-            .swap_buffers(self.display, window.surface)
+        window.current()?;
+        let Display { egl, display, .. } = &*self.display;
+        egl.swap_buffers(*display, window.surface)
             .map_err(|e| fail("EGL swap", e))
     }
 
     pub fn draw(&mut self, window: &Window, size: (u32, u32), ops: &[Op]) -> Result<(), Error> {
-        self.current(window.surface)?;
+        window.current()?;
         if window.size.replace(size) != size {
             window
                 .window
@@ -309,15 +366,15 @@ impl Gl {
 
     /// Lets the GPU start with what was drawn, which `present` does too.
     pub fn flush(&self) {
-        // SAFETY: our context is the only one on this thread, so it is current.
-        unsafe { self.gl.flush() };
+        if self.display.is_current() {
+            // SAFETY: the context is current.
+            unsafe { self.gl.flush() };
+        }
     }
 
     /// Does what is slow about these ahead of time: uploads the images and blurs them.
     pub fn prepare(&mut self, size: (u32, u32), ops: &[Op]) -> Result<(), Error> {
-        self.egl
-            .make_current(self.display, None, None, Some(self.context))
-            .map_err(|e| fail("EGL make current", e))?;
+        self.display.current(None)?;
         for op in ops {
             // SAFETY: the context was made current above.
             unsafe {
@@ -496,16 +553,16 @@ impl Gl {
     }
 
     unsafe fn texture(&mut self, bitmap: &Rc<Bitmap>) -> Result<glow::Texture, Error> {
-        if let Some(texture) = self.textures.get(&bitmap.id) {
+        if let Some(texture) = self.textures.get(&bitmap.id()) {
             return Ok(texture.texture);
         }
-        let (width, height) = (bitmap.width, bitmap.height);
+        let (width, height) = (bitmap.width(), bitmap.height());
         let fits = width.max(height) <= self.max_texture;
         if !fits {
             // It may be a picture that a user chose for themselves: not a reason to have no login screen
             tracing::error!("an image of {width}x{height} is too large for the GPU");
         }
-        // SAFETY: the context is current, and the bitmap has as many pixels as its size says. The other is transparent.
+        // SAFETY: the context is current. The small one is transparent.
         let texture = unsafe {
             let set = |name, value: u32| {
                 self.gl
@@ -513,7 +570,7 @@ impl Gl {
             };
             let texture = if !fits {
                 self.new_texture((1, 1), Some(&[0; 4]))?
-            } else if let Memory::Shared(pixels, channels) = &*bitmap.pixels.borrow() {
+            } else if let Memory::Shared(pixels, channels) = &*bitmap.memory() {
                 let texture = self.new_texture((width, height), Some((**pixels).as_ref()))?;
                 let [red, green, blue] = channels.map(|c| glow::RED + c as u32);
                 set(glow::TEXTURE_SWIZZLE_R, red);
@@ -525,7 +582,7 @@ impl Gl {
                 self.new_texture((width, height), Some(&bitmap.pixels()))?
             };
             // Otherwise a large wallpaper flickers and looks jagged on a small screen
-            if bitmap.scaled {
+            if bitmap.is_scaled() {
                 self.gl.generate_mipmap(glow::TEXTURE_2D);
                 set(glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR);
             }
@@ -533,7 +590,7 @@ impl Gl {
         };
         bitmap.forget_pixels();
         self.textures.insert(
-            bitmap.id,
+            bitmap.id(),
             Texture {
                 of: Rc::downgrade(bitmap),
                 texture,
@@ -548,6 +605,11 @@ impl Gl {
         pixels: Option<&[u8]>,
     ) -> Result<glow::Texture, Error> {
         let gl = &self.gl;
+        // OpenGL reads as many bytes as the size says
+        let length = size.0 as usize * size.1 as usize * 4;
+        if pixels.is_some_and(|p| p.len() < length) {
+            return Err(Error("an image without its pixels".into()));
+        }
         // SAFETY: the context is current.
         unsafe {
             let texture = gl.create_texture().map_err(|e| fail("texture", e))?;
@@ -582,7 +644,7 @@ impl Gl {
         blur: &Blur,
         size: (u32, u32),
     ) -> Result<glow::Texture, Error> {
-        let key = (bitmap.id, size.0, size.1);
+        let key = (bitmap.id(), size.0, size.1);
         if let Some(image) = self.blurred.get(&key)
             && image.blur == *blur
         {

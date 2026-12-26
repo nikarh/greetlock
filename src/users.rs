@@ -1,11 +1,10 @@
 //! Who can log in, into which sessions, and what they chose the last time.
-#![allow(unsafe_code)]
 
 use std::collections::BTreeMap;
-use std::ffi::{CStr, c_char};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use greetlock_os::accounts::{self, Account};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,63 +14,43 @@ pub struct User {
     pub uid: u32,
 }
 
-/// SAFETY: `entry` must have come from getpwuid or getpwent, with no other such call since.
-unsafe fn user(entry: *const libc::passwd) -> Option<(User, String)> {
-    let text = |p: *const c_char| {
-        if p.is_null() {
-            return String::new();
+impl From<Account> for User {
+    fn from(account: Account) -> Self {
+        let full_name = account.comment.split(',').next().unwrap_or_default().trim();
+        Self {
+            full_name: if full_name.is_empty() {
+                account.name.clone()
+            } else {
+                full_name.to_owned()
+            },
+            name: account.name,
+            uid: account.uid,
         }
-        // SAFETY: libc's strings end with zero and live until the next call.
-        unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
-    };
-    // SAFETY: as the caller promises, or null.
-    let entry = unsafe { entry.as_ref()? };
-    let name = text(entry.pw_name);
-    let full_name = text(entry.pw_gecos)
-        .split(',')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_owned();
-    let full_name = if full_name.is_empty() {
-        name.clone()
-    } else {
-        full_name
-    };
-    Some((
-        User {
-            name,
-            full_name,
-            uid: entry.pw_uid,
-        },
-        text(entry.pw_shell),
-    ))
+    }
 }
 
 /// The user this process runs as.
 pub fn current() -> io::Result<User> {
     let uid = rustix::process::getuid().as_raw();
-    // SAFETY: called before there are other threads, the result is copied at once.
-    unsafe { user(libc::getpwuid(uid)) }
-        .map(|(user, _)| user)
+    accounts::by_id(uid)?
+        .map(User::from)
         .ok_or_else(|| io::Error::other(format!("there is no user with the id {uid}")))
 }
 
-/// Everybody who can log in, by their id. Asks libc, for users that aren't in `/etc/passwd`.
-///
-/// Must be called while there is only one thread, libc keeps the position in the list for the whole process.
+/// Everybody who can log in, by their id.
 pub fn all(hidden: &[String]) -> Vec<User> {
     let ids = login_ids(&std::fs::read_to_string("/etc/login.defs").unwrap_or_default());
-    let mut users = Vec::new();
-    // SAFETY: only one thread, see above. Each entry is copied before the next call.
-    unsafe {
-        libc::setpwent();
-        while let Some((user, shell)) = user(libc::getpwent()) {
-            if ids.contains(&user.uid) && can_log_in(&shell) && !hidden.contains(&user.name) {
-                users.push(user);
-            }
+    let mut users: Vec<User> = Vec::new();
+    let everybody = accounts::all(|account| {
+        if ids.contains(&account.uid)
+            && can_log_in(&account.shell)
+            && !hidden.contains(&account.name)
+        {
+            users.push(account.into());
         }
-        libc::endpwent();
+    });
+    if let Err(error) = everybody {
+        tracing::error!("can't read all users: {error}");
     }
     users.sort_by_key(|user| user.uid);
     users.dedup_by(|a, b| a.name == b.name);

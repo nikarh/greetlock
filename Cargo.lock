@@ -249,14 +249,14 @@ dependencies = [
 name = "greetlock"
 version = "0.1.0"
 dependencies = [
- "cosmic-text",
- "dbus",
- "glow",
- "image-webp",
- "khronos-egl",
- "libc",
+ "greetlock-bus",
+ "greetlock-fontconfig",
+ "greetlock-gl",
+ "greetlock-os",
+ "greetlock-pam",
+ "greetlock-render",
+ "greetlock-secret",
  "pico-args",
- "png",
  "rustix",
  "serde",
  "serde_json",
@@ -264,15 +264,76 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
- "wayland-backend",
  "wayland-client",
- "wayland-egl",
  "wayland-protocols",
  "wayland-protocols-wlr",
  "xkbcommon",
  "zeroize",
+]
+
+[[package]]
+name = "greetlock-bus"
+version = "0.1.0"
+dependencies = [
+ "dbus",
+]
+
+[[package]]
+name = "greetlock-fontconfig"
+version = "0.1.0"
+
+[[package]]
+name = "greetlock-gl"
+version = "0.1.0"
+dependencies = [
+ "glow",
+ "greetlock-render",
+ "khronos-egl",
+ "tracing",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-egl",
+]
+
+[[package]]
+name = "greetlock-os"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "tracing",
+]
+
+[[package]]
+name = "greetlock-pam"
+version = "0.1.0"
+dependencies = [
+ "greetlock-secret",
+ "libc",
+]
+
+[[package]]
+name = "greetlock-render"
+version = "0.1.0"
+dependencies = [
+ "cosmic-text",
+ "greetlock-fontconfig",
+ "image-webp",
+ "png",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tracing",
  "zune-core",
  "zune-jpeg",
+]
+
+[[package]]
+name = "greetlock-secret"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "zeroize",
 ]
 
 [[package]]

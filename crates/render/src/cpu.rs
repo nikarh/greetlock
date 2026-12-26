@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use super::{Bitmap, Op, Rect, distance, from_oklab, to_oklab};
-use crate::config::{Blur, Gradient};
+use crate::style::{Blur, Gradient};
 
 /// Premultiplied, in parts of one.
 type Pixel = [f32; 4];
@@ -116,7 +116,7 @@ enum OpData<'a> {
     },
 }
 
-fn premultiplied(color: crate::config::Color) -> Pixel {
+fn premultiplied(color: crate::style::Color) -> Pixel {
     [
         color.r * color.a,
         color.g * color.a,
@@ -473,8 +473,8 @@ fn box_blur_transposed(pixels: &[Pixel], width: usize, radius: usize) -> Vec<Pix
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Color;
-    use crate::render::Pixels;
+    use crate::Pixels;
+    use crate::style::Color;
 
     fn draw(ops: &[Op]) -> Vec<[u8; 4]> {
         let mut data = vec![7; 10 * 10 * 4];

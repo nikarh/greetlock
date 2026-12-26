@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use crate::time::LocalTime;
+use greetlock_os::LocalTime;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Variables {
@@ -124,7 +124,7 @@ mod tests {
 
     fn expanded(template: &str, variables: &Variables) -> String {
         let mut out = "something else".into();
-        let now = LocalTime::at(9, 5, 7, Duration::ZERO);
+        let now = LocalTime::utc(Duration::from_secs(1_798_275_907));
         expand(&mut out, template, variables, &now);
         out
     }
@@ -164,7 +164,7 @@ mod tests {
 
     #[test]
     fn changes_with_the_clock() {
-        let now = LocalTime::at(9, 5, 7, Duration::from_millis(250));
+        let now = LocalTime::utc(Duration::from_millis(1_798_275_907_250));
         assert_eq!(next_change("{name}", &now), None);
         assert_eq!(
             next_change("{time:%S}", &now),

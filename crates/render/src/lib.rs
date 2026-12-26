@@ -1,5 +1,6 @@
 //! Drawing. The scene says what to draw as a list of `Op`s, a painter puts them on a surface: with the GPU, or without
 //! one where there is none (yet), as in a VM, with a broken driver, or early at boot.
+#![forbid(unsafe_code)]
 #![allow(
     clippy::cast_possible_wrap,
     clippy::cast_precision_loss,
@@ -9,14 +10,14 @@
 
 pub mod cpu;
 mod decode;
-pub mod gl;
+pub mod style;
 pub mod text;
 
 use std::cell::{Ref, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::config::{Blur, Color, Gradient};
+use crate::style::{Blur, Color, Gradient};
 
 /// In physical pixels, from the top left corner.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -28,6 +29,7 @@ pub struct Rect {
 }
 
 impl Rect {
+    #[must_use]
     pub const fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
             x,
@@ -38,6 +40,7 @@ impl Rect {
     }
 
     /// On whole pixels, for sharp edges and text.
+    #[must_use]
     pub fn round(self) -> Self {
         Self {
             x: self.x.round(),
@@ -47,6 +50,7 @@ impl Rect {
         }
     }
 
+    #[must_use]
     pub fn grow(self, by: f32) -> Self {
         Self {
             x: self.x - by,
@@ -56,6 +60,7 @@ impl Rect {
         }
     }
 
+    #[must_use]
     pub fn moved(self, x: f32, y: f32) -> Self {
         Self {
             x: self.x + x,
@@ -64,11 +69,13 @@ impl Rect {
         }
     }
 
+    #[must_use]
     pub fn contains(self, x: f32, y: f32) -> bool {
         x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
     }
 
     /// Where something of this size goes to fill all of `self`, centered, with its proportions kept.
+    #[must_use]
     pub fn cover(self, width: f32, height: f32) -> Self {
         let scale = (self.width / width).max(self.height / height);
         let (width, height) = (width * scale, height * scale);
@@ -92,7 +99,8 @@ pub struct Bitmap {
     pixels: RefCell<Memory>,
 }
 
-enum Memory {
+/// The bytes of a `Bitmap`.
+pub enum Memory {
     /// RGBA with 8 bits each, premultiplied
     Rgba(Vec<u8>),
     /// Of the compositor, opaque and only for the GPU: 4 bytes per pixel, and which of them are red, green and blue
@@ -132,6 +140,7 @@ impl Bitmap {
     }
 
     /// Goes to the GPU as it is, without a copy on the way. None if there are too few bytes.
+    #[must_use]
     pub fn shared(
         size: (u32, u32),
         pixels: Box<dyn AsRef<[u8]>>,
@@ -142,7 +151,29 @@ impl Bitmap {
         enough.then(|| Self::new(size, Memory::Shared(pixels, channels)))
     }
 
+    /// Different for each.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn is_scaled(&self) -> bool {
+        self.scaled
+    }
+
+    pub fn memory(&self) -> Ref<'_, Memory> {
+        self.pixels.borrow()
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
     /// For one that is drawn in other sizes.
+    #[must_use]
     pub fn scaled(self) -> Self {
         Self {
             scaled: true,
@@ -155,7 +186,7 @@ impl Bitmap {
     }
 
     /// RGBA. Empty if only the GPU has it.
-    fn pixels(&self) -> Ref<'_, [u8]> {
+    pub fn pixels(&self) -> Ref<'_, [u8]> {
         Ref::map(self.pixels.borrow(), |pixels| match pixels {
             Memory::Rgba(data) => data.as_slice(),
             Memory::Shared(..) => &[],
@@ -163,7 +194,7 @@ impl Bitmap {
     }
 
     /// Frees the memory once a painter has its own copy, a wallpaper is large.
-    fn forget_pixels(&self) {
+    pub fn forget_pixels(&self) {
         self.pixels.replace(Memory::Rgba(Vec::new()));
     }
 }
@@ -198,6 +229,7 @@ pub enum Op {
 }
 
 impl Op {
+    #[must_use]
     pub fn fill(rect: Rect, color: Color) -> Self {
         Self::Box {
             rect,
@@ -224,7 +256,8 @@ fn distance(x: f32, y: f32, half_width: f32, half_height: f32, radius: f32) -> f
 
 #[allow(clippy::many_single_char_names)]
 /// `OkLab`, where gradients look even. <https://bottosson.github.io/posts/oklab/>
-fn to_oklab(color: Color) -> [f32; 4] {
+#[must_use]
+pub fn to_oklab(color: Color) -> [f32; 4] {
     let linear = |c: f32| {
         if c >= 0.04045 {
             ((c + 0.055) / 1.055).powf(2.4)

@@ -1,0 +1,18 @@
+[package]
+name = "greetlock-bus"
+description = "Calls and signals on the system bus, through libdbus"
+license = "MIT OR Apache-2.0"
+readme = "../../README.md"
+categories = ["os::linux-apis"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+keywords.workspace = true
+publish = false
+
+[dependencies]
+dbus = "0.9.12"
+
+[lints]
+workspace = true

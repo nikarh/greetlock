@@ -48,11 +48,13 @@ impl Secret {
         unsafe { std::slice::from_raw_parts_mut(self.page.as_ptr(), CAPACITY) }
     }
 
+    #[must_use]
     pub fn bytes(&self) -> &[u8] {
         // SAFETY: as above, and len never exceeds the mapping.
         unsafe { std::slice::from_raw_parts(self.page.as_ptr(), self.len) }
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -95,6 +97,7 @@ impl Secret {
     }
 
     /// How many characters it has.
+    #[must_use]
     pub fn count(&self) -> usize {
         self.bytes().iter().filter(|b| *b & 0xC0 != 0x80).count()
     }

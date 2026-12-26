@@ -1,24 +1,24 @@
 //! A lock screen, and the same as a login screen for greetd.
 
+#![forbid(unsafe_code)]
+
 mod auth;
-mod bus;
 mod config;
 mod greetd_config;
 mod images;
 mod login1;
-mod render;
+mod mailbox;
 mod scene;
-mod secret;
 mod supervisor;
-mod sys;
 mod template;
-mod time;
 mod ui;
 mod users;
 
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
+
+use greetlock_os::process;
 
 use crate::config::Config;
 use crate::supervisor::{Supervisor, Watcher};
@@ -135,7 +135,7 @@ fn run() -> Result<(), Error> {
 }
 
 fn lock(config: PathBuf, foreground: bool) -> Result<(), Error> {
-    sys::close_memory()?;
+    process::close_memory()?;
     if !foreground {
         if supervisor::socket_path().is_some_and(|path| supervisor::ask_standby(&path)) {
             return Ok(());
@@ -152,7 +152,7 @@ fn lock(config: PathBuf, foreground: bool) -> Result<(), Error> {
 }
 
 fn standby(config: PathBuf) -> Result<(), Error> {
-    sys::close_memory()?;
+    process::close_memory()?;
     let path = supervisor::socket_path()
         .ok_or_else(|| std::io::Error::other("XDG_RUNTIME_DIR isn't set"))?;
     let supervisor = Supervisor {
@@ -167,7 +167,7 @@ fn standby(config: PathBuf) -> Result<(), Error> {
 }
 
 fn greeter(config: &std::path::Path) -> Result<(), Error> {
-    sys::close_memory()?;
+    process::close_memory()?;
     Ok(supervisor::greet(config)?)
 }
 

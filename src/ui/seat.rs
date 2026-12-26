@@ -1,6 +1,7 @@
 //! Keyboards, pointers and touchscreens, of all seats.
 #![allow(clippy::cast_possible_truncation)]
 
+use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
 
 use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
@@ -360,18 +361,15 @@ impl Dispatch<WlKeyboard, u32> for App {
                 let Some(keyboard) = app.keyboard(*seat) else {
                     return;
                 };
-                #[allow(unsafe_code)]
-                // SAFETY: maps the file the compositor sent, privately. The compositor is trusted not to shrink it.
-                let keymap = unsafe {
-                    xkb::Keymap::new_from_fd(
+                let keymap = read_keymap(&fd, size).and_then(|text| {
+                    xkb::Keymap::new_from_string(
                         &keyboard.context,
-                        fd,
-                        size as usize,
+                        text,
                         xkb::KEYMAP_FORMAT_TEXT_V1,
                         xkb::KEYMAP_COMPILE_NO_FLAGS,
                     )
-                };
-                if let Ok(Some(keymap)) = keymap {
+                });
+                if let Some(keymap) = keymap {
                     keyboard.state = Some(xkb::State::new(&keymap));
                 } else {
                     tracing::error!("the keymap of the compositor can't be used");
@@ -493,3 +491,20 @@ impl Dispatch<WlTouch, u32> for App {
 
 delegate_noop!(App: WpCursorShapeManagerV1);
 delegate_noop!(App: WpCursorShapeDeviceV1);
+
+fn read_keymap(file: &OwnedFd, size: u32) -> Option<String> {
+    let mut text = vec![0; size as usize];
+    let mut read = 0;
+    // Not from where the file is at, which others that have it too can move
+    while let Some(rest) = text.get_mut(read..).filter(|rest| !rest.is_empty()) {
+        match rustix::io::pread(file, rest, read as u64) {
+            Ok(0) => break,
+            Ok(length) => read += length,
+            Err(rustix::io::Errno::INTR) => {}
+            Err(_) => return None,
+        }
+    }
+    // It ends with a zero
+    text.truncate(text.iter().take(read).position(|b| *b == 0).unwrap_or(read));
+    String::from_utf8(text).ok()
+}

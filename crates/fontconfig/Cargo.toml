@@ -1,0 +1,15 @@
+[package]
+name = "greetlock-fontconfig"
+description = "Finding fonts with fontconfig"
+license = "MIT OR Apache-2.0"
+readme = "../../README.md"
+categories = ["text-processing"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+keywords.workspace = true
+publish = false
+
+[lints]
+workspace = true

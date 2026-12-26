@@ -5,11 +5,11 @@
 
 use std::time::Duration;
 
-use dbus::arg::{AppendAll, PropMap, prop_cast};
-use dbus::{Message, Path};
+use greetlock_bus::arg::{AppendAll, PropMap, prop_cast};
+use greetlock_bus::{Bus, Result};
+use greetlock_bus::{Message, Path};
 
-use crate::bus::{Bus, Result};
-use crate::sys::Mailbox;
+use crate::mailbox::Mailbox;
 
 const FPRINT: &str = "net.reactivated.Fprint";
 const DEVICE: &str = "net.reactivated.Fprint.Device";

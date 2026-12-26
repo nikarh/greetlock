@@ -1,14 +1,11 @@
 //! Memory shared with the compositor, for pictures that don't come from the GPU.
-#![allow(unsafe_code)]
 
 use std::io;
 use std::os::fd::AsFd;
-use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rustix::fs::MemfdFlags;
-use rustix::mm::{MapFlags, ProtFlags};
+use greetlock_os::SharedMemory;
 use wayland_client::protocol::{wl_buffer::WlBuffer, wl_shm, wl_shm::WlShm};
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
 
@@ -19,8 +16,7 @@ pub struct Buffer {
     pub buffer: WlBuffer,
     pub width: u32,
     pub height: u32,
-    memory: NonNull<u8>,
-    len: usize,
+    memory: SharedMemory,
     busy: Arc<AtomicBool>,
 }
 
@@ -43,23 +39,9 @@ impl Buffer {
         if len == 0 || stride < width.saturating_mul(4) {
             return Err(io::Error::other("an empty buffer"));
         }
-        let file = rustix::fs::memfd_create("greetlock", MemfdFlags::CLOEXEC)?;
-        rustix::fs::ftruncate(&file, size)?;
-        // SAFETY: a new mapping of a file that is `len` long and that nobody can shrink but the compositor, which is
-        // trusted with everything that is shown anyway.
-        let memory = unsafe {
-            rustix::mm::mmap(
-                std::ptr::null_mut(),
-                len,
-                ProtFlags::READ | ProtFlags::WRITE,
-                MapFlags::SHARED,
-                &file,
-                0,
-            )?
-        };
-        let memory = NonNull::new(memory.cast()).ok_or(io::ErrorKind::OutOfMemory)?;
+        let memory = SharedMemory::new(len)?;
         let busy = Arc::new(AtomicBool::new(false));
-        let pool = shm.create_pool(file.as_fd(), pool_size, qh, ());
+        let pool = shm.create_pool(memory.as_fd(), pool_size, qh, ());
         let buffer = pool.create_buffer(
             0,
             width.cast_signed(),
@@ -75,7 +57,6 @@ impl Buffer {
             width,
             height,
             memory,
-            len,
             busy,
         })
     }
@@ -90,23 +71,19 @@ impl Buffer {
 
     /// Only look at it, and write into it, while the compositor doesn't.
     pub fn data(&mut self) -> &mut [u8] {
-        // SAFETY: the mapping is this long and lives as long as self. The kernel initialized it.
-        unsafe { std::slice::from_raw_parts_mut(self.memory.as_ptr(), self.len) }
+        self.memory.bytes_mut()
     }
 }
 
 impl AsRef<[u8]> for Buffer {
     fn as_ref(&self) -> &[u8] {
-        // SAFETY: as above, and nothing writes into it: `data` needs it exclusively, the compositor is done with it.
-        unsafe { std::slice::from_raw_parts(self.memory.as_ptr(), self.len) }
+        self.memory.bytes()
     }
 }
 
 impl Drop for Buffer {
     fn drop(&mut self) {
         self.buffer.destroy();
-        // SAFETY: nothing borrows from the mapping any more. The compositor has its own.
-        let _ = unsafe { rustix::mm::munmap(self.memory.as_ptr().cast(), self.len) };
     }
 }
 

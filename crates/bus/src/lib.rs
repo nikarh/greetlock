@@ -1,11 +1,16 @@
 //! Calls and signals on the system bus, through libdbus.
 
+#![forbid(unsafe_code)]
+
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use dbus::MessageType;
 use dbus::arg::AppendAll;
 use dbus::channel::{BusType, Channel};
-use dbus::{Error, Message, MessageType};
+
+pub use dbus::arg;
+pub use dbus::{Error, Message, Path};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
