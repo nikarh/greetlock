@@ -58,7 +58,7 @@ def user_data():
     users = "\n".join(
         f"  - {{name: {name}, gecos: {gecos}, shell: /bin/bash, lock_passwd: true}}" for name, gecos in USERS.items()
     )
-    passwords = "\n".join(f"  - echo '{name}:{name}-pass' | chpasswd" for name in USERS)
+    logins = "\n".join(f"  - echo '{name}:{name}-pass' | chpasswd" for name in USERS)
     packages = "\n".join(f"  - {p}" for p in PACKAGES)
     return f"""#cloud-config
 users:
@@ -72,7 +72,7 @@ package_upgrade: true
 packages:
 {packages}
 runcmd:
-{passwords}
+{logins}
   - systemctl set-default multi-user.target
   # Provisioned once: later boots of the image don't run cloud-init again
   - touch /etc/cloud/cloud-init.disabled
