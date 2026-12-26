@@ -219,7 +219,10 @@ impl App {
         output.view = Some(View {
             surface,
             role: Role::None,
-            scene: Scene::new(&self.config, self.mode, &output.name),
+            scene: output
+                .scene
+                .take()
+                .unwrap_or_else(|| Scene::new(&self.config, self.mode, &output.name)),
             viewport,
             fractional,
             alpha,
@@ -515,7 +518,8 @@ impl App {
             let Some(size) = output.size(None) else {
                 continue;
             };
-            let mut scene = Scene::new(&self.config, self.mode, &output.name);
+            let new = || Scene::new(&self.config, self.mode, &output.name);
+            let scene = output.scene.get_or_insert_with(new);
             let mut tools = Tools {
                 fonts: &mut self.fonts,
                 images: &mut self.images,

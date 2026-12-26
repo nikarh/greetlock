@@ -59,11 +59,75 @@ struct Program {
     uniforms: HashMap<&'static str, glow::UniformLocation>,
 }
 
+/// The ones that are called here. glow asks for all 700 that there are, and each takes a while to look up. Calling one
+/// that isn't in the list panics.
+const FUNCTIONS: &[&str] = &[
+    "AttachShader",
+    "BindFramebuffer",
+    "BindTexture",
+    "BlendFunc",
+    "CheckFramebufferStatus",
+    "Clear",
+    "ClearColor",
+    "CompileShader",
+    "CreateProgram",
+    "CreateShader",
+    "DeleteFramebuffers",
+    "DeleteShader",
+    "DeleteTextures",
+    "Disable",
+    "DrawArrays",
+    "Enable",
+    "Flush",
+    "FramebufferTexture2D",
+    "GenFramebuffers",
+    "GenTextures",
+    "GenerateMipmap",
+    "GetIntegerv",
+    "GetProgramInfoLog",
+    "GetProgramiv",
+    "GetShaderInfoLog",
+    "GetShaderiv",
+    "GetString",
+    "GetStringi",
+    "GetUniformLocation",
+    "LinkProgram",
+    "Scissor",
+    "ShaderSource",
+    "TexImage2D",
+    "TexParameteri",
+    "Uniform1f",
+    "Uniform1i",
+    "Uniform2f",
+    "Uniform4f",
+    "Uniform4fv",
+    "UseProgram",
+    "Viewport",
+];
+
 const VERTEX: &str = include_str!("shaders/quad.vert");
 const HEADER: &str = "#version 300 es\nprecision highp float;\n";
 
 fn fail(what: &str, error: impl std::fmt::Display) -> Error {
     Error(format!("{what}: {error}"))
+}
+
+/// # Safety
+///
+/// The context must be current.
+unsafe fn load(egl: &Egl) -> glow::Context {
+    let find = |name: &str| {
+        let wanted = name
+            .strip_prefix("gl")
+            .is_some_and(|n| FUNCTIONS.contains(&n));
+        wanted.then(|| egl.get_proc_address(name)).flatten()
+    };
+    // SAFETY: the functions are those of the current context, for the thread that it is current on.
+    unsafe {
+        glow::Context::from_loader_function(|name| {
+            find(name).map_or(std::ptr::null(), |f| f as *const c_void)
+        })
+    }
 }
 
 impl Gl {
@@ -110,10 +174,7 @@ impl Gl {
                 .map_err(|e| fail("OpenGL ES 3", e))?;
             egl.make_current(display, None, None, Some(context))
                 .map_err(|e| fail("OpenGL without a surface", e))?;
-            let gl = glow::Context::from_loader_function(|name| {
-                egl.get_proc_address(name)
-                    .map_or(std::ptr::null(), |f| f as *const c_void)
-            });
+            let gl = load(&egl);
             tracing::info!("drawing with {}", gl.get_parameter_string(glow::RENDERER));
 
             let program = |source, uniforms| Program::new(&gl, source, uniforms);

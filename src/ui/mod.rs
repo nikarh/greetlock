@@ -53,7 +53,7 @@ use crate::images::{Decoded, Images};
 use crate::login1::{self, Presence};
 use crate::render::text::Fonts;
 use crate::render::{Bitmap, cpu, gl};
-use crate::scene::{self, Field, OutputName, Size, State, Status};
+use crate::scene::{self, Field, OutputName, Scene, Size, State, Status};
 use crate::secret::Secret;
 use crate::sys::{self, Inbox, Mailbox};
 use crate::template::Variables;
@@ -190,6 +190,8 @@ struct Output {
     prelock: Option<Prelock>,
     capture: Option<capture::Capture>,
     desktop: Option<Rc<Bitmap>>,
+    /// For the view, with what could be drawn ahead of it
+    scene: Option<Scene>,
 }
 
 #[allow(
@@ -554,26 +556,34 @@ impl Ui {
                 for id in &ids {
                     self.app.start_capture(*id, &qh);
                 }
-                self.wait_until(Instant::now() + CAPTURE_TIMEOUT, |app| {
-                    let mut captures = app.outputs.iter().filter_map(|o| o.capture.as_ref());
-                    captures.all(capture::Capture::is_over)
-                })?;
-                self.app.finish_captures();
             }
-            self.wait_until(Instant::now() + IMAGES_TIMEOUT, |app| {
-                !app.images.are_loading()
+            let images = |app: &App| !app.images.are_loading();
+            self.wait_until(Instant::now() + IMAGES_TIMEOUT, images)?;
+            let captures = |app: &App, how: fn(&capture::Capture) -> bool| {
+                app.outputs
+                    .iter()
+                    .filter_map(|o| o.capture.as_ref())
+                    .all(how)
+            };
+            self.wait_until(Instant::now() + CAPTURE_TIMEOUT, |app| {
+                captures(app, capture::Capture::is_requested)
             })?;
+            // While the compositor copies the picture and draws
+            self.app.request_prelock_frames(&qh);
+            self.flush()?;
+            self.app.warm_up(Instant::now())?;
+            self.wait_until(Instant::now() + CAPTURE_TIMEOUT, |app| {
+                captures(app, capture::Capture::is_over)
+            })?;
+            self.app.finish_captures();
         }
-        // Right after the compositor drew a frame there is the most time to get ours into the next one. Two of them,
-        // since the first may have been on its way already. That one passes while ours is drawn
-        self.app.request_prelock_frames(&qh);
-        self.flush()?;
         for id in &ids {
             self.app.add_view(*id, &qh);
             self.app.draw_ahead(*id, Instant::now())?;
         }
+        // Right after the compositor drew a frame there is the most time to get ours into the next one. Two of them,
+        // since the first may have been on its way already. That one passes above, if the surface was ready for it
         let deadline = Instant::now() + PRELOCK_TIMEOUT;
-        // Once more for those that weren't ready for the first one before drawing
         for _ in 0..3 {
             self.wait_until(deadline, |app| {
                 let mut prelocks = app.outputs.iter().filter_map(|o| o.prelock.as_ref());
@@ -642,8 +652,12 @@ impl Ui {
 
     /// Waits for something to happen, no longer than until the deadline, and handles it.
     fn wait(&mut self, deadline: Option<Instant>) -> Result<(), Error> {
-        self.queue.dispatch_pending(&mut self.app)?;
+        // Drawing may have read the events already. Then there is something to do, and maybe nothing else to come
+        let handled = self.queue.dispatch_pending(&mut self.app)?;
         self.flush()?;
+        if handled > 0 {
+            return Ok(());
+        }
         let Some(guard) = self.queue.prepare_read() else {
             // There are events already
             self.queue.dispatch_pending(&mut self.app)?;
@@ -1406,6 +1420,7 @@ impl App {
                 prelock: None,
                 capture: None,
                 desktop: None,
+                scene: None,
             });
         } else if interface == wayland_client::protocol::wl_seat::WlSeat::interface().name
             && version >= 5

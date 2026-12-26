@@ -46,6 +46,11 @@ impl Capture {
     pub fn is_over(&self) -> bool {
         self.over
     }
+
+    /// Nothing is left to do but to wait.
+    pub fn is_requested(&self) -> bool {
+        self.over || self.buffer.is_some()
+    }
 }
 
 impl App {
