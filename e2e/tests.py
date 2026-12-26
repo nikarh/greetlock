@@ -1,7 +1,10 @@
 """What has to hold. Each test gets a desktop with nothing locked."""
 
 import contextlib
+import re
+import struct
 import time
+import zlib
 
 from desktop import BACKGROUND, COLORS, COMPOSITORS, GREETERS, Failed, Reader, install_module
 
@@ -104,7 +107,7 @@ def standby_locks_fast_and_again(d):
         d.lock()
         expect(before <= set(d.processes()), "it wasn't the waiting one that locked")
         d.unlock()
-        d.vm.wait_for("test $(pgrep -u alice -x greetlock | wc -l) = 3", 10)
+        d.vm.wait_for("test $(pgrep -u alice -x greetlock | wc -l) = 4", 10)
         time.sleep(1)
     d.vm.root("pkill -x greetlock")
     d.vm.wait_for("! pgrep -x greetlock", 5)
@@ -323,6 +326,42 @@ def several_outputs(d):
         d.environment = ""
 
 
+@test("robust", keeps_clean=False)
+def a_monitor_that_goes_off(d):
+    """In the middle of the fade, as when an idle daemon locks and turns it off at once. What it shows first when it
+    wakes up is the last frame it got, which must not have the desktop in it."""
+    config = d.vm.root("cat /etc/greetlock/config.toml")
+    d.vm.write("/etc/greetlock/config.toml", re.sub(r"\nfade_in = .*", "\nfade_in = { ms = 2000 }", config))
+    d.run("greetlock > /dev/null 2>&1 &")
+    time.sleep(1)
+    d.run("swaymsg 'output * power off'")
+    time.sleep(3)
+    # So that nothing else can come after it
+    screen = d.processes()[-2]
+    d.vm.root(f"kill -STOP {screen}")
+    d.run("swaymsg 'output * power on'")
+    for _ in range(10):
+        time.sleep(0.1)
+        red, _, _ = d.vm.screen().at(0.05, 0.6)
+        expect(red < 40, f"the desktop is still there, {red} of its red")
+    d.vm.root(f"kill -CONT {screen}")
+    d.wait_for_color(BACKGROUND)
+    d.unlock()
+
+
+@test("robust", keeps_clean=False)
+def says_when_it_did_not_work(d):
+    """Who runs it before a suspend has to know."""
+    config = d.vm.root("cat /etc/greetlock/config.toml")
+    d.vm.write("/etc/greetlock/config.toml", re.sub(r"\nfade_in = .*", "\nfade_in = { ms = 5000 }", config))
+    d.run("(greetlock; echo $? > /tmp/code) > /dev/null 2>&1 &")
+    time.sleep(1.5)
+    first, *others = d.processes()
+    d.vm.root(f"rm -f /tmp/code; kill -KILL {' '.join(map(str, others))}")
+    d.vm.wait_for("test -s /tmp/code")
+    expect(d.vm.root("cat /tmp/code") != "0", "it says that the screen is locked")
+
+
 @test("robust")
 def locks_without_an_output(d):
     d.run("swaymsg 'output Virtual-1 disable'")
@@ -409,10 +448,36 @@ def logind_can_lock(d):
     d.vm.wait_for(f"loginctl show-session {session} -p LockedHint | grep -q no", 5)
     # The waiting one died: the next one is there already
     time.sleep(1)
-    d.vm.root(f"kill -KILL {d.processes()[1]}")
+    _, watcher, waiting, _ = d.processes()
+    d.vm.root(f"kill -KILL {waiting}")
     d.lock()
     d.unlock()
+    # So is what listens to logind
+    d.vm.root(f"kill -KILL {watcher}")
+    time.sleep(2)
+    d.run("loginctl lock-session")
+    d.wait_for_color(BACKGROUND)
+    d.unlock()
     d.vm.root("pkill -x greetlock")
+
+
+@test("auth", keeps_clean=False)
+def no_request_of_logind_is_lost(d):
+    """Also not one that comes while the last lock screen fades out, or right after it."""
+    config = d.vm.root("cat /etc/greetlock/config.toml")
+    d.vm.write("/etc/greetlock/config.toml", config.replace("fade_out = { ms = 200 }", "fade_out = { ms = 1500 }"))
+    d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
+    d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
+    time.sleep(1.5)
+    d.lock()
+    for delay in [0.7, 1.4, 1.6, 1.8]:
+        d.enter("alice-pass")
+        d.vm.wait_for("tail -n 1 /tmp/lock.log | grep -q unlocked", 10, 0.05)
+        time.sleep(delay)
+        d.run("loginctl lock-session")
+        time.sleep(3)
+        d.assert_locked()
+        d.wait_for_color(BACKGROUND)
 
 
 def with_fingerprint(d):
@@ -545,6 +610,47 @@ def the_compositor_offers_nothing(d):
 
 
 @test("greeter", keeps_clean=False, prepare=lambda d: None)
+def comes_back_after_a_crash(d):
+    with greeter_of(d):
+        for signal in ["KILL", "ABRT", "KILL"]:
+            screen = d.vm.root("pgrep -u greeter -x greetlock").split()[-1]
+            d.vm.root(f"kill -{signal} {screen}")
+            d.vm.wait_for(f"! kill -0 {screen} && test $(pgrep -u greeter -x greetlock | wc -l) = 2", 10)
+            d.wait_for_color(BACKGROUND)
+        time.sleep(1)
+        d.unlock()
+
+
+@test("greeter", keeps_clean=False, prepare=lambda d: None)
+def a_picture_of_a_user_that_is_too_large(d):
+    """Users may choose their own. It must not take the login screen from everybody."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    width = 40000
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, 1, 8, 0, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(bytes(width + 1))) + chunk(b"IEND", b""))
+    path = d.vm.dir / "wide.png"
+    path.write_bytes(png)
+    d.vm.put(path, "/opt/e2e/icons/alice", "644")
+    original = d.greeter
+
+    def greeter(compositor):
+        command = original(compositor)
+        config = d.vm.root("cat /etc/greetlock/config.toml")
+        d.vm.write("/etc/greetlock/config.toml", config + '\n\n[[image]]\npath = "/opt/e2e/icons/{user}"\n')
+        return command
+
+    d.greeter = greeter
+    try:
+        with greeter_of(d):
+            time.sleep(1)
+            d.unlock()
+    finally:
+        d.greeter = original
+
+
+@test("greeter", keeps_clean=False, prepare=lambda d: None)
 def everything_with_the_pointer(d):
     d.vm.root("rm -f /var/lib/greetlock/state.toml")
     d.greeter()
@@ -640,12 +746,45 @@ def escape_goes_back(d):
 
 
 @test("users", keeps_clean=False)
+def escape_does_not_open_an_unlocked_session(d):
+    d.lock()
+    d.vm.press("down")
+    d.vm.press("ret")
+    wait_for_switch(d, away=True)
+    d.wait_for_color(BACKGROUND)
+    # alice came back in the meantime, and left without locking
+    d.run("busctl call org.freedesktop.login1 /org/freedesktop/login1/session/auto org.freedesktop.login1.Session "
+          "SetLockedHint b false")
+    d.vm.press("esc")
+    time.sleep(2)
+    expect(d.vm.root("cat /sys/class/tty/tty0/active") != "tty1", "that opened the session of alice")
+
+
+@test("users", keeps_clean=False)
+def no_unit_of_their_own(d):
+    """polkit's rule is about names, and systemd lets make up a unit with a name that has no file."""
+    command = ("busctl --allow-interactive-authorization=no call org.freedesktop.systemd1 /org/freedesktop/systemd1 "
+               "org.freedesktop.systemd1.Manager StartTransientUnit 'ssa(sv)a(sa(sv))' greetlock-greeter@{}.service replace "
+               "1 ExecStart 'a(sasb)' 1 /usr/bin/touch 2 /usr/bin/touch /root/owned false 0")
+    unit = "/usr/lib/systemd/system/greetlock-greeter@.service"
+    d.run(command.format("a"), check=False)
+    d.vm.root(f"mv {unit} /root/unit; systemctl daemon-reload")
+    try:
+        d.run(command.format("b"), check=False)
+        time.sleep(1)
+        expect(d.vm.root("test -e /root/owned; echo $?", check=False) == "1", "alice ran a command as root")
+    finally:
+        d.vm.root(f"mv /root/unit {unit}; systemctl daemon-reload; rm -f /root/owned")
+
+
+@test("users", keeps_clean=False)
 def only_that_unit_may_be_started(d):
     session = d.run("echo $XDG_SESSION_ID")
     for command in [
         "systemctl --no-ask-password start systemd-timesyncd.service",
         "systemctl --no-ask-password stop greetd.service",
         f"systemctl --no-ask-password restart greetlock-greeter@{session}:bob.service",
+        "systemctl --no-ask-password start greetlock-greeter@zz:bob.service",
         f"systemctl --no-ask-password start greetlock-greeter@{session}:root.service",
         f"systemctl --no-ask-password start greetlock-greeter@{session}:nobody.service",
         "systemctl --no-ask-password start 'greetlock-greeter@..-..-tmp:bob.service'",
