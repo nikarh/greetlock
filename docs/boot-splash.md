@@ -162,7 +162,7 @@ the compiled keymap and the record. The mkinitcpio hook and the dracut module on
 
 ## Milestones
 
-- [ ] The config and the scene become a crate that the splash and the binary share
+- [x] The config and the scene become a crate that the splash and the binary share
 - [ ] Prompts: KMS, keyboards, the password agent, the console as the way out
 - [ ] Steps, errors and the log
 - [ ] Time left

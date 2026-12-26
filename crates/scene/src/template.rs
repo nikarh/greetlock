@@ -97,6 +97,7 @@ pub fn expand(out: &mut String, template: &str, variables: &Variables, now: &Loc
 }
 
 /// How long until a text with the time in it changes, if it has any.
+#[must_use]
 pub fn next_change(template: &str, now: &LocalTime) -> Option<Duration> {
     let formats = template
         .split("{time")

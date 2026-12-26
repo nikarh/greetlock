@@ -85,7 +85,7 @@ password was checked by greetd. Escape goes back without a password, so only to 
 
 ## Drawing
 
-`scene.rs` turns widgets and state into a list of operations, `crates/gl` or `crates/render/src/cpu.rs` draws them. The second one
+`crates/scene` turns widgets and state into a list of operations, `crates/gl` or `crates/render/src/cpu.rs` draws them. The second one
 needs nothing but memory: for broken graphics drivers, and later for a boot splash that runs before there are any.
 
 ## Limits
@@ -104,8 +104,7 @@ in which the compositor may look who connects. Without it the compositor can't l
 
 ## Crates
 
-The binary is the package at the root: the processes, the lock, users, the config and what is on the screen. Below it, in
-`crates/`:
+The binary is the package at the root: the processes, the lock and the users. Below it, in `crates/`:
 
 | Crate | What it does | `unsafe` |
 | --- | --- | --- |
@@ -115,11 +114,12 @@ The binary is the package at the root: the processes, the lock, users, the confi
 | `fontconfig` | Finding a font file | yes |
 | `gl` | EGL and drawing with OpenGL ES | yes |
 | `render` | The operations to draw, drawing them without a GPU, text and pictures | forbidden |
+| `scene` | The config, and what is on the screen according to it | forbidden |
 | `bus` | Calls and signals on the system bus, over libdbus | forbidden |
 
 Each crate with `unsafe` can be read by itself: what it offers is safe to call, whatever the caller does. Everything that
-decides about locking and unlocking is in the binary, where `unsafe` is forbidden. A boot splash needs `render`, and
-neither `pam` nor `gl`.
+decides about locking and unlocking is in the binary, where `unsafe` is forbidden. The boot splash needs `scene`
+and `render`, and neither `pam` nor `gl`.
 
 ## Dependencies
 

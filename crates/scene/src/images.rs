@@ -60,11 +60,13 @@ impl Images {
         self.images.insert(path, image);
     }
 
+    #[must_use]
     pub fn are_loading(&self) -> bool {
         self.images.values().any(|i| matches!(i, Image::Loading))
     }
 
     #[cfg(test)]
+    #[must_use]
     pub fn for_tests() -> Self {
         Self {
             images: HashMap::new(),

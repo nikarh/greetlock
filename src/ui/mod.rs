@@ -54,13 +54,13 @@ use self::surface::{Prelock, View};
 use crate::auth::greetd::{Greetd, Login, Outcome};
 use crate::auth::pam::Pam;
 use crate::auth::{Event, fingerprint};
-use crate::config::{Action, Config, Fade, Mode, Renderer, SCREENSHOT};
-use crate::images::{Decoded, Images};
 use crate::login1::{self, Presence, Sleep};
 use crate::mailbox::{Inbox, Mailbox};
-use crate::scene::{self, Field, OutputName, Scene, Size, State, Status};
-use crate::template::Variables;
 use crate::users::{self, Session, User};
+use greetlock_scene::config::{Action, Config, Fade, Mode, Renderer, SCREENSHOT};
+use greetlock_scene::images::{Decoded, Images};
+use greetlock_scene::scene::{self, Field, OutputName, Scene, Size, State, Status};
+use greetlock_scene::template::Variables;
 
 /// How long the first frame may wait for images before the screen locks without them.
 const IMAGES_TIMEOUT: Duration = Duration::from_secs(1);
@@ -795,8 +795,10 @@ impl App {
     }
 
     fn wants_desktop(&self) -> bool {
-        let shown = |b: &crate::config::Background| b.mode.is_none_or(|m| m == Mode::Lock);
-        let screenshot = |b: &crate::config::Background| b.path.as_deref() == Some(SCREENSHOT);
+        let shown =
+            |b: &greetlock_scene::config::Background| b.mode.is_none_or(|m| m == Mode::Lock);
+        let screenshot =
+            |b: &greetlock_scene::config::Background| b.path.as_deref() == Some(SCREENSHOT);
         self.fade == Fade::Capture
             || self
                 .config

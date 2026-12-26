@@ -29,6 +29,7 @@ greetlock-gl = { path = "crates/gl" }
 greetlock-os = { path = "crates/os" }
 greetlock-pam = { path = "crates/pam" }
 greetlock-render = { path = "crates/render" }
+greetlock-scene = { path = "crates/scene" }
 greetlock-secret = { path = "crates/secret" }
 pico-args = "0.5.0"
 rustix = { version = "1.1.7", features = ["event", "net", "pipe", "process", "stdio"] }

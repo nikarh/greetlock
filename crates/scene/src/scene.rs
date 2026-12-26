@@ -116,6 +116,7 @@ impl OutputName {
 }
 
 impl Scene {
+    #[must_use]
     pub fn new(config: &Rc<Config>, mode: Mode, output: &OutputName) -> Self {
         let shown = |wanted: &Option<String>, only: Option<Mode>| {
             output.is(wanted.as_deref()) && only.is_none_or(|m| m == mode)
@@ -190,11 +191,13 @@ impl Scene {
     }
 
     /// Whether the next frame will differ from the last one even if the state stays the same.
+    #[must_use]
     pub fn is_animating(&self) -> bool {
         self.animating
     }
 
     /// What a click there does.
+    #[must_use]
     pub fn action_at(&self, x: f32, y: f32) -> Option<Action> {
         let hit = self
             .clickable
@@ -205,6 +208,7 @@ impl Scene {
     }
 
     /// When a text with the time in it changes next.
+    #[must_use]
     pub fn next_change(&self, time: &LocalTime) -> Option<Duration> {
         let labels = self.widgets.iter().filter_map(|w| match w.kind {
             Kind::Label(_) => self.config.label.get(w.index),
@@ -535,6 +539,7 @@ impl<T: Mix> Tween<T> {
 }
 
 /// How much of the time of an animation is over, from 0 to 1.
+#[must_use]
 pub fn progress(animation: Animation, elapsed: Duration) -> f32 {
     if animation.ms == 0 {
         return 1.0;
@@ -543,6 +548,7 @@ pub fn progress(animation: Animation, elapsed: Duration) -> f32 {
 }
 
 /// How far an animation is at a time: y at x of the cubic Bézier curve from (0, 0) to (1, 1).
+#[must_use]
 pub fn ease([x1, y1, x2, y2]: [f32; 4], x: f32) -> f32 {
     let at = |a: f32, b: f32, t: f32| {
         let u = 1.0 - t;

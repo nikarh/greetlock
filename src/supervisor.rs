@@ -17,9 +17,9 @@ use greetlock_os::process::{self, Fork};
 use rustix::event::{PollFd, PollFlags};
 use rustix::process::{Pid, PidfdFlags, WaitOptions, WaitStatus};
 
-use crate::config::{Config, Renderer, SCREENSHOT};
 use crate::login1;
 use crate::ui::{self, Exit, Progress};
+use greetlock_scene::config::{Config, Renderer, SCREENSHOT};
 
 /// How a lock screen says why it ended. Everything else is a crash.
 const DONE: i32 = 0;

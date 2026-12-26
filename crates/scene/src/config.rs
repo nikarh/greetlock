@@ -12,7 +12,7 @@ pub use greetlock_render::style::{Align, Blur, Color, Gradient};
 
 pub const PATH: &str = "/etc/greetlock/config.toml";
 /// Also what is used when the file is missing or broken: a lock screen has to lock.
-const BUILT_IN: &str = include_str!("../dist/config.toml");
+const BUILT_IN: &str = include_str!("../../../dist/config.toml");
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -224,6 +224,7 @@ impl Default for Length {
 
 impl Length {
     /// In physical pixels.
+    #[must_use]
     pub fn resolve(self, whole: f32, scale: f32) -> f32 {
         match self {
             Self::Pixels(pixels) => pixels * scale,
@@ -363,6 +364,7 @@ impl Default for Radius {
 }
 
 impl Radius {
+    #[must_use]
     pub fn resolve(self, width: f32, height: f32, scale: f32) -> f32 {
         let most = width.min(height) / 2.0;
         match self {
@@ -566,11 +568,13 @@ impl Config {
     }
 
     /// The one it comes with.
+    #[must_use]
     pub fn built_in() -> Self {
         Self::parse(BUILT_IN, Path::new("built-in")).unwrap_or_default()
     }
 
     /// Never fails: with a broken file it locks with the look it comes with.
+    #[must_use]
     pub fn load_or_built_in(path: &Path) -> Self {
         Self::load(path).unwrap_or_else(|error| {
             tracing::error!("{error}");
@@ -580,6 +584,7 @@ impl Config {
     }
 
     /// Images that aren't there.
+    #[must_use]
     pub fn missing_files(&self) -> Vec<&str> {
         let backgrounds = self.background.iter().filter_map(|b| b.path.as_deref());
         let images = self.image.iter().map(|i| i.path.as_str());

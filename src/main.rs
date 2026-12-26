@@ -3,14 +3,10 @@
 #![forbid(unsafe_code)]
 
 mod auth;
-mod config;
 mod greetd_config;
-mod images;
 mod login1;
 mod mailbox;
-mod scene;
 mod supervisor;
-mod template;
 mod ui;
 mod users;
 
@@ -20,8 +16,8 @@ use std::process::ExitCode;
 
 use greetlock_os::process;
 
-use crate::config::Config;
 use crate::supervisor::{Supervisor, Watcher};
+use greetlock_scene::config::{self, Config};
 
 const HELP: &str = "\
 A lock screen, and the same as a login screen for greetd

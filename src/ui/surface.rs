@@ -37,8 +37,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 use super::shm::Buffer;
 use super::{App, Painter};
-use crate::config::{Color, Fade};
-use crate::scene::{Scene, Size, Tools};
+use greetlock_scene::config::{Color, Fade};
+use greetlock_scene::scene::{Scene, Size, Tools};
 
 pub enum Role {
     /// Drawn ahead of time, before the screen is locked

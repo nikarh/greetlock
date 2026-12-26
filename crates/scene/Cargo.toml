@@ -1,0 +1,23 @@
+[package]
+name = "greetlock-scene"
+description = "The config of greetlock, and what is on the screen according to it"
+license = "MIT OR Apache-2.0"
+readme = "../../README.md"
+categories = ["gui"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+keywords.workspace = true
+publish = false
+
+[dependencies]
+greetlock-os = { path = "../os" }
+greetlock-render = { path = "../render" }
+serde = { version = "1.0.230", features = ["derive"] }
+thiserror = "2.0.24"
+toml = "1.2.3"
+tracing = "0.1.45"
+
+[lints]
+workspace = true

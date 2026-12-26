@@ -255,6 +255,7 @@ dependencies = [
  "greetlock-os",
  "greetlock-pam",
  "greetlock-render",
+ "greetlock-scene",
  "greetlock-secret",
  "pico-args",
  "rustix",
@@ -326,6 +327,18 @@ dependencies = [
  "tracing",
  "zune-core",
  "zune-jpeg",
+]
+
+[[package]]
+name = "greetlock-scene"
+version = "0.1.0"
+dependencies = [
+ "greetlock-os",
+ "greetlock-render",
+ "serde",
+ "thiserror",
+ "toml",
+ "tracing",
 ]
 
 [[package]]
