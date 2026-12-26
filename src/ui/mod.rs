@@ -291,6 +291,8 @@ pub struct App {
     locked_at: Option<Instant>,
     said_shown: bool,
     fail_until: Option<Instant>,
+    /// What the fingerprint reader says
+    reader: String,
     next_clock: Option<Instant>,
     lock_again: bool,
     clients: Vec<UnixStream>,
@@ -424,6 +426,7 @@ impl Ui {
             locked_at: None,
             said_shown: false,
             fail_until: None,
+            reader: String::new(),
             next_clock: None,
             lock_again: false,
             clients: Vec::new(),
@@ -975,7 +978,10 @@ impl App {
             }
             Message::Auth(event) => self.auth_event(event),
             Message::Fingerprint(event) => match event {
-                fingerprint::Event::Status(text) => self.state.variables.fingerprint = text,
+                fingerprint::Event::Status(text) => {
+                    self.reader = text;
+                    self.name_reader();
+                }
                 fingerprint::Event::Failure(text) => {
                     if self.state.field.status != Status::Checking {
                         self.failed(text);
@@ -1076,6 +1082,15 @@ impl App {
         self.select_user((self.people.selected + step) % count);
     }
 
+    /// A finger unlocks this session, whoever is selected. Next to the name of somebody else it would say otherwise.
+    fn name_reader(&mut self) {
+        self.state.variables.fingerprint = if self.people.is_other() {
+            String::new()
+        } else {
+            self.reader.clone()
+        };
+    }
+
     fn select_user(&mut self, index: usize) {
         self.people.selected = index;
         self.secret.clear();
@@ -1104,6 +1119,7 @@ impl App {
                 mailbox.send(Message::Presence(user.name, presence));
             });
         }
+        self.name_reader();
         self.ready();
     }
 
