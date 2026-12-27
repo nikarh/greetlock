@@ -161,8 +161,11 @@ fn lock(config: PathBuf, foreground: bool) -> Result<(), Error> {
 
 fn standby(config: PathBuf) -> Result<(), Error> {
     process::close_memory()?;
-    let path = supervisor::socket_path()
-        .ok_or_else(|| std::io::Error::other("XDG_RUNTIME_DIR isn't set"))?;
+    let path = supervisor::socket_path().ok_or_else(|| {
+        std::io::Error::other(
+            "needs XDG_RUNTIME_DIR, and WAYLAND_DISPLAY instead of WAYLAND_SOCKET",
+        )
+    })?;
     let supervisor = Supervisor {
         config,
         standby: Some(supervisor::listen(&path)?),

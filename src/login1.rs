@@ -185,7 +185,7 @@ pub fn switch_to(user: &str) -> Result<()> {
 }
 
 /// systemd's escaping of the name of an instance.
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     use std::fmt::Write;
     let mut escaped = String::new();
     for (i, byte) in text.bytes().enumerate() {

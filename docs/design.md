@@ -26,7 +26,8 @@ starts over.
 `greetlock standby` is a supervisor whose lock screen has everything ready (fonts, images on the GPU, blurs) and waits for
 a connection to `$XDG_RUNTIME_DIR/greetlock-<display>.sock`. `greetlock` connects, gets
 an `A` when the request arrived and an `L` when the screen is locked. Without one of them in time it locks by itself. The
-supervisor owns the socket, so that requests wait while a lock screen is replaced.
+supervisor owns the socket, so that requests wait while a lock screen is replaced. `<display>` is `WAYLAND_DISPLAY` in
+systemd's escaping, with the whole path if the compositor's socket is somewhere else, so two compositors never share one.
 
 ## Locking
 

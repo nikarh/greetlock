@@ -174,6 +174,24 @@ def says_that_it_locked_only_if_it_did(d):
     d.unlock()
 
 
+@test("process", keeps_clean=False)
+def locks_the_compositor_it_was_started_in(d):
+    """Another one can have a socket of the same name somewhere else."""
+    d.run("mkdir -m 700 /tmp/other; setsid env -u WAYLAND_DISPLAY -u DISPLAY -u SWAYSOCK XDG_RUNTIME_DIR=/tmp/other "
+          "WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway --config /dev/null > /tmp/other.log 2>&1 &")
+    d.vm.wait_for("test -S /tmp/other/wayland-1")
+    d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
+    d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
+    time.sleep(1.5)
+    d.run("WAYLAND_DISPLAY=/tmp/other/wayland-1 greetlock")
+    seen = d.vm.screen()
+    expect(seen.count(COLORS["alice"]) > seen.width * seen.height / 2, "it locked the other compositor")
+    # That one lets nobody else lock it now
+    code = d.run("WAYLAND_DISPLAY=/tmp/other/wayland-1 greetlock > /dev/null 2>&1; echo $?")
+    expect(code != "0", "it isn't locked")
+    d.vm.root("pkill -KILL -u alice -x greetlock")
+
+
 # Security
 
 

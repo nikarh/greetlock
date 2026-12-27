@@ -463,15 +463,24 @@ fn log_end(status: WaitStatus) {
     }
 }
 
-/// Of the process that waits for requests, one per compositor.
+/// Of the process that waits for requests, one per compositor. None if nothing says which one it is.
 pub fn socket_path() -> Option<PathBuf> {
-    let display = std::env::var_os("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into());
-    let name = Path::new(&display)
-        .file_name()?
-        .to_string_lossy()
-        .into_owned();
-    let folder = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty())?;
-    Some(Path::new(&folder).join(format!("greetlock-{name}.sock")))
+    let variable = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    // A connection that is there already, to whomever
+    if variable("WAYLAND_SOCKET").is_some() {
+        return None;
+    }
+    let folder = PathBuf::from(variable("XDG_RUNTIME_DIR")?);
+    let display = variable("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into());
+    Some(socket_of(&folder, Path::new(&display)))
+}
+
+/// Others can have a socket with the same name in another folder.
+fn socket_of(folder: &Path, display: &Path) -> PathBuf {
+    let path = folder.join(display);
+    let own = path.strip_prefix(folder).unwrap_or(&path);
+    let name = login1::escape(&own.to_string_lossy());
+    folder.join(format!("greetlock-{name}.sock"))
 }
 
 pub fn listen(path: &Path) -> std::io::Result<UnixListener> {
@@ -651,6 +660,23 @@ mod tests {
         lock.progress(UNLOCKED);
         assert_eq!(lock.ended(Some(LOCK_AGAIN)), NOW);
         assert!(lock.asked && !lock.locked && !lock.unlocked);
+    }
+
+    #[test]
+    fn every_compositor_has_a_socket_of_its_own() {
+        let folder = Path::new("/run/user/1000");
+        let name = |display: &str| socket_of(folder, Path::new(display));
+        let own = name("wayland-1");
+        assert_eq!(own, folder.join(r"greetlock-wayland\x2d1.sock"));
+        assert_eq!(name("/run/user/1000/wayland-1"), own);
+        let others = [
+            "wayland-2",
+            "/tmp/wayland-1",
+            "/tmp/a/wayland-1",
+            "/tmp/a-wayland-1",
+        ];
+        let all: std::collections::HashSet<_> = others.map(name).into_iter().chain([own]).collect();
+        assert_eq!(all.len(), 5, "{all:?}");
     }
 
     #[test]
