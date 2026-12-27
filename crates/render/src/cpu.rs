@@ -4,6 +4,7 @@
 //! The blur is simpler than the one of the GPU: it looks about the same, without vibrancy.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::{Rc, Weak};
 
 use super::{Bitmap, Op, Rect, distance, from_oklab, to_oklab};
@@ -17,7 +18,12 @@ pub struct Target<'a> {
     pub data: &'a mut [u8],
     pub width: usize,
     pub height: usize,
+    /// From one line to the next, in bytes
+    pub pitch: usize,
 }
+
+/// Fewer pixels than this aren't worth another thread.
+const PER_THREAD: usize = 1 << 16;
 
 struct BlurredImage {
     of: Weak<Bitmap>,
@@ -34,6 +40,17 @@ pub struct Painter {
 impl Painter {
     /// Draws a frame. What is left of the last one in the target is replaced.
     pub fn draw(&mut self, target: &mut Target, ops: &[Op]) {
+        let all = vec![0..target.width; target.height];
+        self.paint(target, &all, ops);
+    }
+
+    /// Draws a frame where the target still has the one of `before`: only where they differ.
+    pub fn redraw(&mut self, target: &mut Target, before: &[Op], ops: &[Op]) {
+        let changed = changed(before, ops, target.width, target.height);
+        self.paint(target, &changed, ops);
+    }
+
+    fn paint(&mut self, target: &mut Target, rows: &[Range<usize>], ops: &[Op]) {
         self.blurred.retain(|_, image| image.of.strong_count() > 0);
         let (width, height) = (target.width, target.height);
         let ops: Vec<Op> = ops
@@ -49,7 +66,7 @@ impl Painter {
                 op => op.clone(),
             })
             .collect();
-        paint(target, &ops);
+        paint(target, rows, &ops);
     }
 
     fn blurred(
@@ -125,45 +142,62 @@ fn premultiplied(color: crate::style::Color) -> Pixel {
     ]
 }
 
-fn intersect(a: Rect, b: Rect) -> Rect {
-    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
-    Rect::new(
-        x,
-        y,
-        (a.x + a.width).min(b.x + b.width) - x,
-        (a.y + a.height).min(b.y + b.height) - y,
-    )
+/// Which pixels of each row aren't the same with these ops as with those.
+fn changed(before: &[Op], ops: &[Op], width: usize, height: usize) -> Vec<Range<usize>> {
+    let mut rows = vec![width..0; height];
+    let mut add = |op: &Op| {
+        let screen = Rect::new(0.0, 0.0, width as f32, height as f32);
+        let area = op
+            .area()
+            .map_or(screen, |area| area.grow(1.0).intersection(screen));
+        if area.width <= 0.0 || area.height <= 0.0 {
+            return;
+        }
+        let (from, to) = (area.x as usize, (area.x + area.width).ceil() as usize);
+        let (top, bottom) = (area.y as usize, (area.y + area.height).ceil() as usize);
+        for row in rows.iter_mut().take(bottom).skip(top) {
+            *row = row.start.min(from)..row.end.max(to.min(width));
+        }
+    };
+    let pairs = || before.iter().zip(ops);
+    if before.len() == ops.len() {
+        for (a, b) in pairs().filter(|(a, b)| a != b) {
+            add(a);
+            add(b);
+        }
+    } else {
+        // Something came or went somewhere in between
+        let first = pairs().take_while(|(a, b)| a == b).count();
+        let ends = before.iter().rev().zip(ops.iter().rev());
+        let shorter = before.len().min(ops.len()) - first;
+        let last = ends.take(shorter).take_while(|(a, b)| a == b).count();
+        for list in [before, ops] {
+            let differ = list.len() - last;
+            list.iter().take(differ).skip(first).for_each(&mut add);
+        }
+    }
+    rows
 }
 
-fn paint(target: &mut Target, ops: &[Op]) {
+fn paint(target: &mut Target, rows: &[Range<usize>], ops: &[Op]) {
     let prepared: Vec<Prepared> = ops
         .iter()
         .map(|op| match op {
-            Op::Image {
-                bitmap, rect, clip, ..
-            } => Prepared {
+            Op::Image { bitmap, .. } => Prepared {
                 op,
-                area: clip.map_or(*rect, |clip| intersect(*rect, clip)),
+                area: op.area().unwrap_or_default(),
                 pixels: Some(bitmap.pixels()),
                 gradient: Vec::new(),
             },
-            Op::Box {
-                rect, border_color, ..
-            } => Prepared {
+            Op::Box { border_color, .. } => Prepared {
                 op,
-                area: rect.grow(1.0),
+                area: op.area().unwrap_or_default(),
                 pixels: None,
                 gradient: border_color.colors().iter().map(|c| to_oklab(*c)).collect(),
             },
-            Op::Shadow { rect, size, .. } => Prepared {
+            Op::Shadow { .. } | Op::Blurred { .. } => Prepared {
                 op,
-                area: rect.grow(*size + 1.0),
-                pixels: None,
-                gradient: Vec::new(),
-            },
-            Op::Blurred { .. } => Prepared {
-                op,
-                area: Rect::default(),
+                area: op.area().unwrap_or_default(),
                 pixels: None,
                 gradient: Vec::new(),
             },
@@ -171,30 +205,54 @@ fn paint(target: &mut Target, ops: &[Op]) {
         .collect();
     let shared: Vec<Shared> = prepared.iter().filter_map(share).collect();
 
-    let (width, height) = (target.width, target.height);
-    if width == 0 || height == 0 {
+    let pitch = target.pitch;
+    let is_some = |row: &Range<usize>| !row.is_empty();
+    let (Some(first), Some(last)) = (
+        rows.iter().position(is_some),
+        rows.iter().rposition(is_some),
+    ) else {
         return;
-    }
+    };
+    let pixels: usize = rows.iter().map(Range::len).sum();
     let threads = std::thread::available_parallelism()
         .map_or(1, usize::from)
-        .min(8);
-    let rows = height.div_ceil(threads);
+        .min(8)
+        .min(pixels.div_ceil(PER_THREAD));
+    let count = (last + 1 - first).div_ceil(threads);
+    let band = |top: usize, band: &mut [u8]| {
+        let mut line: Vec<Pixel> = vec![[0.0; 4]; target.width];
+        for ((y, row), bytes) in rows
+            .iter()
+            .enumerate()
+            .skip(top)
+            .zip(band.chunks_mut(pitch))
+        {
+            let Some(bytes) = bytes.get_mut(row.start * 4..row.end * 4) else {
+                continue;
+            };
+            let Some(pixels) = line.get_mut(row.clone()) else {
+                continue;
+            };
+            pixels.fill([0.0; 4]);
+            for op in &shared {
+                paint_line(op, y as f32, row.start, pixels);
+            }
+            for (bytes, [r, g, b, a]) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(pixels) {
+                *bytes = [*b, *g, *r, *a].map(|c| (c * 255.0 + 0.5) as u8);
+            }
+        }
+    };
+    let end = ((last + 1) * pitch).min(target.data.len());
+    let Some(data) = target.data.get_mut(first * pitch..end) else {
+        return;
+    };
+    if threads == 1 {
+        return band(first, data);
+    }
     std::thread::scope(|scope| {
-        for (i, band) in target.data.chunks_mut(rows * width * 4).enumerate() {
-            let shared = &shared;
-            scope.spawn(move || {
-                let mut line: Vec<Pixel> = vec![[0.0; 4]; width];
-                for (j, bytes) in band.chunks_mut(width * 4).enumerate() {
-                    line.fill([0.0; 4]);
-                    for op in shared {
-                        paint_line(op, (i * rows + j) as f32, &mut line);
-                    }
-                    for (bytes, [r, g, b, a]) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(&line)
-                    {
-                        *bytes = [b, g, r, a].map(|c| (c * 255.0 + 0.5) as u8);
-                    }
-                }
-            });
+        for (i, data) in data.chunks_mut(count * pitch).enumerate() {
+            let band = &band;
+            scope.spawn(move || band(first + i * count, data));
         }
     });
 }
@@ -255,13 +313,17 @@ fn blend(pixel: &mut Pixel, source: Pixel, coverage: f32) {
     }
 }
 
-fn paint_line(Shared { op, area }: &Shared, y: f32, line: &mut [Pixel]) {
+/// `line` begins at `start`.
+fn paint_line(Shared { op, area }: &Shared, y: f32, start: usize, line: &mut [Pixel]) {
     if y + 0.5 < area.y || y + 0.5 >= area.y + area.height {
         return;
     }
-    let from = area.x.round().max(0.0) as usize;
-    let to = ((area.x + area.width).round().max(0.0) as usize).min(line.len());
-    let Some(line) = line.get_mut(from..to) else {
+    let from = (area.x.round().max(0.0) as usize).max(start);
+    let to = ((area.x + area.width).round().max(0.0) as usize).min(start + line.len());
+    if from >= to {
+        return;
+    }
+    let Some(line) = line.get_mut(from - start..to - start) else {
         return;
     };
     let y = y + 0.5;
@@ -483,6 +545,7 @@ mod tests {
                 data: &mut data,
                 width: 10,
                 height: 10,
+                pitch: 40,
             },
             ops,
         );
@@ -520,6 +583,62 @@ mod tests {
         // The top of the circle covers almost all of its pixel
         assert_eq!(pixels[5], [0, 0, 248, 248]);
         assert_eq!(pixels[55], [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn only_what_differs_is_drawn_again() {
+        let fill = |x, y, color| Op::fill(Rect::new(x, y, 4.0, 4.0), color);
+        let back = fill(0.0, 0.0, Color::new(0, 255, 0, 255));
+        let round = |x: f32| Op::Box {
+            rect: Rect::new(x, 11.5, 7.0, 5.0),
+            radius: 2.5,
+            color: RED,
+            border: 1.0,
+            border_color: Gradient::solid(Color::new(0, 0, 255, 100)),
+        };
+        let shadow = Op::Shadow {
+            rect: Rect::new(20.0, 3.0, 4.0, 4.0),
+            radius: 1.0,
+            color: RED,
+            size: 3.0,
+        };
+        let frames = [
+            vec![],
+            vec![back.clone(), round(3.0)],
+            vec![back.clone(), round(3.7)],
+            vec![back.clone(), fill(12.0, 0.0, RED), round(3.7)],
+            vec![back.clone(), fill(12.0, 0.0, RED), shadow, round(28.0)],
+            vec![back.clone(), round(28.0)],
+            vec![back],
+        ];
+        // The lines are longer than the picture, and what is behind their end isn't ours
+        let (width, height, pitch) = (32, 20, 140);
+        let new = || vec![9; pitch * height];
+        let paint = |data: &mut [u8], before: Option<&[Op]>, ops: &[Op]| {
+            let mut target = Target {
+                data,
+                width,
+                height,
+                pitch,
+            };
+            match before {
+                Some(before) => Painter::default().redraw(&mut target, before, ops),
+                None => Painter::default().draw(&mut target, ops),
+            }
+        };
+        for before in &frames {
+            for ops in &frames {
+                let (mut expected, mut found) = (new(), new());
+                paint(&mut expected, None, ops);
+                paint(&mut found, None, before);
+                paint(&mut found, Some(before), ops);
+                assert_eq!(found, expected);
+                assert!(found.chunks(pitch).all(|line| line[128..] == [9; 12]));
+            }
+        }
+        let rows = changed(&frames[1], &frames[2], width, height);
+        assert_eq!(rows[5], width..0, "nothing happened there");
+        assert_eq!(rows[13], 1..13);
     }
 
     #[test]

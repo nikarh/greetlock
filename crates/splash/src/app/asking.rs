@@ -14,6 +14,7 @@ use crate::prompts::{self, From, Prompt};
 pub struct Answered {
     id: String,
     pid: Option<i32>,
+    message: String,
     /// Readable once they are gone
     pub process: OwnedFd,
 }
@@ -59,6 +60,7 @@ impl App {
                     self.answered.push(Answered {
                         id: prompt.id,
                         pid: prompt.pid,
+                        message: prompt.message,
                         process,
                     });
                 }
@@ -104,11 +106,16 @@ impl App {
     }
 
     fn show_prompt(&mut self, prompt: Option<Prompt>) {
-        // Who asks again didn't like the answer
+        // Who asks the same again didn't like the answer. Another question, such as for the passphrase after too many wrong
+        // PINs, speaks for itself
         let asked = prompt.as_ref().and_then(|p| p.pid);
-        let before = self.answered.len();
-        self.answered.retain(|a| a.pid.is_none() || a.pid != asked);
-        let wrong = self.answered.len() < before;
+        let same = |a: &Answered| prompt.as_ref().is_some_and(|p| p.message == a.message);
+        let mut wrong = false;
+        self.answered.retain(|answered| {
+            let checked = answered.pid.is_some() && answered.pid == asked;
+            wrong |= checked && same(answered);
+            !checked
+        });
 
         let message = prompt.as_ref().map(|p| p.message.as_str());
         let message = message.unwrap_or_default().trim_end_matches(':').to_owned();

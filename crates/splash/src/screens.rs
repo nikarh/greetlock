@@ -9,8 +9,10 @@ use std::rc::Rc;
 use drm::buffer::{Buffer as _, DrmFourcc};
 use drm::control::{
     Device as _, Event, Mode, ModeTypeFlags, PageFlipFlags, connector, crtc,
-    dumbbuffer::DumbBuffer, framebuffer,
+    dumbbuffer::DumbBuffer, framebuffer, property,
 };
+use greetlock_render::Op;
+use greetlock_render::cpu::{Painter, Target};
 use greetlock_scene::scene::{OutputName, Size};
 
 use crate::devices::Devices;
@@ -30,11 +32,30 @@ impl drm::control::Device for Device {}
 struct Buffer {
     memory: DumbBuffer,
     framebuffer: framebuffer::Handle,
+    /// What it was painted with, nothing if that isn't known any more
+    ops: Option<Vec<Op>>,
+}
+
+/// Which side of the panel is up in the machine, `panel orientation` of the driver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Up {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+/// For a panel that isn't the right way up: the picture as it is looked at.
+struct Turned {
+    up: Up,
+    picture: Vec<u8>,
+    ops: Option<Vec<Op>>,
 }
 
 /// What `T` is for each display is up to who draws.
 pub struct Screen<T> {
     pub name: OutputName,
+    /// As it is looked at
     pub size: Size,
     pub content: T,
     /// Whether it has to be drawn again
@@ -48,6 +69,7 @@ pub struct Screen<T> {
     lit: bool,
     /// Until the kernel says that the last picture is on the screen
     flipping: bool,
+    turned: Option<Turned>,
 }
 
 impl<T> Screen<T> {
@@ -244,6 +266,7 @@ impl<T> Card<T> {
             .or_else(|| info.modes().first().copied())
             .ok_or_else(|| io::Error::other("it has no modes"))?;
 
+        let up = self.up(info.handle());
         let (width, height) = mode.size();
         let first = Buffer::new(&self.device, width.into(), height.into())?;
         let second = Buffer::new(&self.device, width.into(), height.into())
@@ -252,12 +275,23 @@ impl<T> Card<T> {
             name: info.to_string(),
             description: String::new(),
         };
+        let on_its_side = matches!(up, Up::Left | Up::Right);
+        let (across, down) = if on_its_side {
+            (height, width)
+        } else {
+            (width, height)
+        };
         Ok(Screen {
             content: content(&name),
             name,
+            turned: (up != Up::Top).then(|| Turned {
+                up,
+                picture: vec![0; usize::from(width) * usize::from(height) * 4],
+                ops: None,
+            }),
             size: Size {
-                width: width.into(),
-                height: height.into(),
+                width: across.into(),
+                height: down.into(),
                 scale: scale((width.into(), height.into()), info.size()),
             },
             stale: true,
@@ -270,21 +304,62 @@ impl<T> Card<T> {
         })
     }
 
-    /// Puts a picture on a display, 4 bytes per pixel, blue first.
-    pub fn show(&mut self, index: usize, picture: &[u8]) -> io::Result<()> {
+    fn up(&self, connector: connector::Handle) -> Up {
+        let Ok(properties) = self.device.get_properties(connector) else {
+            return Up::Top;
+        };
+        for (handle, value) in properties {
+            let Ok(info) = self.device.get_property(handle) else {
+                continue;
+            };
+            if info.name().to_bytes() != b"panel orientation" {
+                continue;
+            }
+            if let property::Value::Enum(Some(value)) = info.value_type().convert_value(value) {
+                return match value.name().to_bytes() {
+                    b"Upside Down" => Up::Bottom,
+                    b"Left Side Up" => Up::Left,
+                    b"Right Side Up" => Up::Right,
+                    _ => Up::Top,
+                };
+            }
+        }
+        Up::Top
+    }
+
+    /// Puts a picture on a display.
+    pub fn show(&mut self, index: usize, ops: Vec<Op>, painter: &mut Painter) -> io::Result<()> {
         let device = &self.device;
         let Some(screen) = self.screens.get_mut(index) else {
             return Ok(());
         };
         screen.stale = false;
         let [_, next] = &mut screen.buffers;
-        let (pitch, row) = (next.memory.pitch() as usize, screen.size.width as usize * 4);
+        let pitch = next.memory.pitch() as usize;
+        let (width, height) = (screen.size.width as usize, screen.size.height as usize);
+        // If this fails in between nobody knows what is in there
+        let before = next.ops.take();
         {
             let mut memory = device.map_dumb_buffer(&mut next.memory)?;
-            for (to, from) in memory.chunks_mut(pitch).zip(picture.chunks_exact(row)) {
-                if let Some(to) = to.get_mut(..row) {
-                    to.copy_from_slice(from);
-                }
+            if let Some(turned) = &mut screen.turned {
+                let mut target = Target {
+                    data: &mut turned.picture,
+                    width,
+                    height,
+                    pitch: width * 4,
+                };
+                paint(painter, &mut target, turned.ops.as_deref(), &ops);
+                turn(turned.up, &turned.picture, width, &mut memory, pitch);
+                turned.ops = Some(ops);
+            } else {
+                let mut target = Target {
+                    data: &mut memory,
+                    width,
+                    height,
+                    pitch,
+                };
+                paint(painter, &mut target, before.as_deref(), &ops);
+                next.ops = Some(ops);
             }
         }
         let framebuffer = next.framebuffer;
@@ -325,6 +400,7 @@ impl Buffer {
             Ok(framebuffer) => Ok(Self {
                 memory,
                 framebuffer,
+                ops: None,
             }),
             Err(error) => {
                 let _ = device.destroy_dumb_buffer(memory);
@@ -336,6 +412,38 @@ impl Buffer {
     fn free(&self, device: &Device) {
         let _ = device.destroy_framebuffer(self.framebuffer);
         let _ = device.destroy_dumb_buffer(self.memory);
+    }
+}
+
+fn paint(painter: &mut Painter, target: &mut Target, before: Option<&[Op]>, ops: &[Op]) {
+    match before {
+        Some(before) => painter.redraw(target, before, ops),
+        None => painter.draw(target, ops),
+    }
+}
+
+/// Puts a picture, `width` pixels wide as it is looked at, on a panel whose lines are `pitch` bytes long.
+fn turn(up: Up, picture: &[u8], width: usize, panel: &mut [u8], pitch: usize) {
+    let picture = picture.as_chunks::<4>().0;
+    let height = picture.len() / width.max(1);
+    let (columns, rows) = match up {
+        Up::Top | Up::Bottom => (width, height),
+        Up::Left | Up::Right => (height, width),
+    };
+    for (y, line) in panel.chunks_mut(pitch).take(rows).enumerate() {
+        let line = line.as_chunks_mut::<4>().0;
+        for (x, pixel) in line.iter_mut().take(columns).enumerate() {
+            // Where this place of the panel is for who looks at it
+            let (x, y) = match up {
+                Up::Top => (x, y),
+                Up::Bottom => (width - 1 - x, height - 1 - y),
+                Up::Left => (width - 1 - y, x),
+                Up::Right => (y, height - 1 - x),
+            };
+            if let Some(from) = picture.get(y * width + x) {
+                *pixel = *from;
+            }
+        }
     }
 }
 
@@ -359,6 +467,28 @@ fn scale((width, height): (u32, u32), size: Option<(u32, u32)>) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turned_panels() {
+        // As it is looked at: 1 2 3 above 4 5 6
+        let picture: Vec<u8> = (1..=6).flat_map(|n| [n; 4]).collect();
+        for (up, columns, expected) in [
+            (Up::Top, 3, [1, 2, 3, 4, 5, 6]),
+            (Up::Bottom, 3, [6, 5, 4, 3, 2, 1]),
+            // The panel's left column is the upper line, from below
+            (Up::Left, 2, [3, 6, 2, 5, 1, 4]),
+            (Up::Right, 2, [4, 1, 5, 2, 6, 3]),
+        ] {
+            let pitch = columns * 4 + 8;
+            let mut panel = vec![0; pitch * (6 / columns)];
+            turn(up, &picture, 3, &mut panel, pitch);
+            let lines = panel.chunks(pitch);
+            let found: Vec<u8> = lines
+                .flat_map(|line| line[..columns * 4].iter().step_by(4).copied())
+                .collect();
+            assert_eq!(found, expected, "{up:?}");
+        }
+    }
 
     #[test]
     fn scales() {

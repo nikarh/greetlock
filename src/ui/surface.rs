@@ -440,6 +440,7 @@ impl App {
                     data: buffer.data(),
                     width: size.width as usize,
                     height: size.height as usize,
+                    pitch: size.width as usize * 4,
                 };
                 painter.draw(&mut target, &ops);
                 // The last one is the one to show

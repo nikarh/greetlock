@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use greetlock_keys::{Key, Keys};
 use greetlock_os::LocalTime;
-use greetlock_render::cpu::{Painter, Target};
+use greetlock_render::cpu::Painter;
 use greetlock_render::text::Fonts;
 use greetlock_scene::config::{self, Config, Mode};
 use greetlock_scene::images::Images;
@@ -79,7 +79,6 @@ pub struct App {
     fonts: Fonts,
     images: Images,
     painter: Painter,
-    picture: Vec<u8>,
     phase: Phase,
 }
 
@@ -141,7 +140,6 @@ impl App {
             fonts: Fonts::new(manifest::find),
             images: Images::waiting(),
             painter: Painter::default(),
-            picture: Vec::new(),
             phase: Phase::Shown,
             config,
         };
@@ -335,18 +333,10 @@ impl App {
                         .scene
                         .draw(&self.state, screen.size, &mut tools),
                 };
-                let (width, height) = (screen.size.width as usize, screen.size.height as usize);
-                self.picture.resize(width * height * 4, 0);
-                let mut target = Target {
-                    data: &mut self.picture,
-                    width,
-                    height,
-                };
-                self.painter.draw(&mut target, &ops);
                 let animating = screen.content.scene.is_animating();
                 screen.content.drawn = Some(now);
                 let name = screen.name.name.clone();
-                if let Err(error) = card.show(index, &self.picture) {
+                if let Err(error) = card.show(index, ops, &mut self.painter) {
                     tracing::warn!("can't draw on {name}: {error}");
                 } else if animating && let Some(screen) = card.screens.get_mut(index) {
                     screen.stale = true;
