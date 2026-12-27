@@ -346,6 +346,12 @@ impl Bitmap {
         enough.then(|| Self::new(size, Memory::Shared(pixels, channels)))
     }
 
+    /// Without pixels, for one that is on the GPU already.
+    #[must_use]
+    pub fn on_gpu(size: (u32, u32)) -> Self {
+        Self::new(size, Memory::Rgba(Vec::new()))
+    }
+
     /// Different for each.
     pub fn id(&self) -> u64 {
         self.id
@@ -395,6 +401,13 @@ impl Bitmap {
             Memory::Rgba(data) => data.as_slice(),
             Memory::Shared(..) => &[],
         })
+    }
+
+    /// Overwrites them, if they are ours.
+    pub fn wipe(&self) {
+        if let Memory::Rgba(data) = &mut *self.pixels.borrow_mut() {
+            data.zeroize();
+        }
     }
 
     /// Frees the memory once a painter has its own copy, a wallpaper is large.

@@ -26,6 +26,12 @@ pub struct Buffer {
 /// Set when the compositor is done with the buffer.
 pub struct Release(Arc<AtomicBool>);
 
+impl Release {
+    pub fn new(busy: Arc<AtomicBool>) -> Self {
+        Self(busy)
+    }
+}
+
 impl Buffer {
     /// Filled with zeros.
     pub fn new(

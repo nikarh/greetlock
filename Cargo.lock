@@ -358,8 +358,11 @@ name = "greetlock-gl"
 version = "0.1.0"
 dependencies = [
  "glow",
+ "greetlock-bench",
  "greetlock-render",
  "khronos-egl",
+ "libloading",
+ "rustix",
  "tracing",
  "wayland-backend",
  "wayland-client",

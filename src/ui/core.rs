@@ -486,16 +486,22 @@ impl Core {
         }
     }
 
+    /// Whether the picture of it is still needed once the lock screen has faded in.
+    pub fn needs_desktop_again(&self) -> bool {
+        self.wants_desktop() && (self.shows_desktop() || !self.fade_out_time().is_zero())
+    }
+
     pub fn wants_desktop(&self) -> bool {
+        self.fade == Fade::Capture || self.shows_desktop()
+    }
+
+    /// Behind the lock screen, blurred maybe.
+    fn shows_desktop(&self) -> bool {
         let shown = |b: &greetlock_scene::config::Background| b.mode.includes(&Mode::Lock);
         let screenshot =
             |b: &greetlock_scene::config::Background| b.path.as_deref() == Some(SCREENSHOT);
-        self.fade == Fade::Capture
-            || self
-                .config
-                .background
-                .iter()
-                .any(|b| shown(b) && screenshot(b))
+        let mut backgrounds = self.config.background.iter();
+        backgrounds.any(|b| shown(b) && screenshot(b))
     }
 
     /// Also in standby, for the first picture. There they run only this once: nobody sees what they say later.

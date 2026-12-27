@@ -22,7 +22,12 @@ use khronos_egl as egl;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Proxy};
 
+mod shared;
+pub use shared::{Format, Plane, Shared};
+
 const PLATFORM_WAYLAND: egl::Enum = 0x31D8;
+/// `DRM_FORMAT_MOD_INVALID`: only the driver knows how the pixels lie in memory.
+const NO_MODIFIER: u64 = 0x00ff_ffff_ffff_ffff;
 
 type Egl = egl::DynamicInstance<egl::EGL1_5>;
 
@@ -46,6 +51,8 @@ pub struct Gl {
     shaders: Vec<(Rc<Shader>, Option<Rc<Program>>)>,
     /// What backgrounds that aren't drawn in full resolution are drawn on, by their size
     canvases: HashMap<(u32, u32), glow::Texture>,
+    /// For pictures that the compositor draws, once there was one
+    memory: Option<shared::Memory>,
     max_texture: u32,
 }
 
@@ -250,7 +257,7 @@ unsafe fn load(egl: &Egl) -> glow::Context {
     let find = |name: &str| {
         let wanted = name
             .strip_prefix("gl")
-            .is_some_and(|n| FUNCTIONS.contains(&n));
+            .is_some_and(|n| FUNCTIONS.contains(&n) || cfg!(test) && n == "ReadPixels");
         wanted.then(|| egl.get_proc_address(name)).flatten()
     };
     // SAFETY: the functions are those of the current context, for the thread that it is current on.
@@ -338,6 +345,7 @@ impl Gl {
                 mixed: HashMap::new(),
                 shaders: Vec::new(),
                 canvases: HashMap::new(),
+                memory: None,
             };
             result.gl.enable(glow::BLEND);
             result.gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
@@ -523,6 +531,34 @@ impl Gl {
             }
         }
         bitmap.forget_pixels();
+    }
+
+    /// Overwrites an image and its blurs, and forgets them. Only for one that isn't drawn again.
+    pub fn wipe(&mut self, bitmap: &Rc<Bitmap>) {
+        if let Err(error) = self.display.current(None) {
+            tracing::warn!("can't wipe a picture: {error}");
+            return;
+        }
+        let size = (bitmap.width(), bitmap.height());
+        let texture = self.textures.remove(&bitmap.id());
+        let mut textures: Vec<_> = texture.map(|t| t.texture).into_iter().collect();
+        let of_it = |(id, ..): &(u64, u32, u32), _: &mut _| *id == bitmap.id();
+        textures.extend(self.blurred.extract_if(of_it).map(|(_, blur)| blur.texture));
+        for texture in textures {
+            // SAFETY: the context is current, and the texture is ours and not used again. All of it is cleared, whatever
+            // its size is.
+            unsafe {
+                let wiped = self.draw_on(texture, size, || {
+                    self.gl.clear_color(0.0, 0.0, 0.0, 0.0);
+                    self.gl.clear(glow::COLOR_BUFFER_BIT);
+                });
+                if let Err(error) = wiped {
+                    tracing::warn!("can't wipe a picture: {error}");
+                }
+                self.gl.delete_texture(texture);
+            }
+        }
+        self.flush();
     }
 
     fn forget_unused(&mut self) {

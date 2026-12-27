@@ -38,6 +38,7 @@ use wayland_protocols::ext::session_lock::v1::client::{
 use wayland_protocols::wp::alpha_modifier::v1::client::wp_alpha_modifier_v1::WpAlphaModifierV1;
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
+use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
@@ -62,7 +63,9 @@ const SHOWN_TIMEOUT: Duration = Duration::from_millis(1500);
 /// To say whether a file has changed, which takes no time unless its disk hangs.
 const FILES_TIMEOUT: Duration = Duration::from_millis(100);
 
-/// For the compositor to draw a frame with the transparent pixels.
+/// Of a display that doesn't say how fast it is. A fast one, so that there is no black frame on it either.
+const REFRESH: Duration = Duration::from_millis(7);
+/// For the compositor to draw frames with the transparent pixels.
 const PRELOCK_TIMEOUT: Duration = Duration::from_millis(50);
 
 enum Painter {
@@ -93,6 +96,7 @@ struct Globals {
     copy: Option<ExtImageCopyCaptureManagerV1>,
     copy_sources: Option<ExtOutputImageCaptureSourceManagerV1>,
     screencopy: Option<ZwlrScreencopyManagerV1>,
+    dmabuf: Option<ZwpLinuxDmabufV1>,
 }
 
 struct Output {
@@ -103,6 +107,8 @@ struct Output {
     millimeters: (u32, u32),
     scale: i32,
     transform: wl_output::Transform,
+    /// The time of one frame
+    refresh: Duration,
     /// The exact scale, where the compositor has one
     fractional: Option<f32>,
     /// In logical pixels, as a surface that covers it was told
@@ -113,6 +119,8 @@ struct Output {
     prelock: Option<Prelock>,
     capture: Option<capture::Capture>,
     desktop: Option<Rc<Bitmap>>,
+    /// The buffer that is in, if it is one of the GPU: can be shown as it is
+    desktop_buffer: Option<capture::OnGpu>,
     /// For the view, with what could be drawn ahead of it
     scene: Option<Scene>,
 }
@@ -183,6 +191,8 @@ pub struct App {
     window_size: (u32, u32),
     painter: Painter,
     arriving: Option<Arriving>,
+    /// Nothing had come from the compositor yet, so what comes next is from after it
+    quiet: Instant,
     repeat: Option<Repeat>,
     /// Tells logind whether the session is locked
     hint: Option<(mpsc::Sender<bool>, JoinHandle<()>)>,
@@ -196,6 +206,13 @@ pub struct Ui {
     listener: Option<UnixListener>,
     files: Option<Watched>,
     app: App,
+}
+
+impl Drop for Ui {
+    fn drop(&mut self) {
+        self.app.forget_desktop();
+        self.app.finish_drawing();
+    }
 }
 
 /// For a login screen that doesn't come up.
@@ -264,6 +281,7 @@ impl Ui {
             window_size: (0, 0),
             painter: Painter::Cpu(cpu::Painter::default()),
             arriving: None,
+            quiet: Instant::now(),
             repeat: None,
             hint: None,
             qh,
@@ -307,7 +325,7 @@ impl Ui {
             self.app.core.watch_power();
         }
         if self.app.core.phase == Phase::Standby {
-            self.app.warm_up(Instant::now())?;
+            self.stand_by()?;
         } else {
             self.app.core.warm_up_images();
             self.begin()?;
@@ -329,8 +347,24 @@ impl Ui {
             if self.app.core.phase != Phase::Standby {
                 self.app.take_in(now)?;
                 self.app.render(now, &self.queue.handle())?;
+                if self.app.core.is_lock() {
+                    self.flush()?;
+                    self.app.prepare_fade(now)?;
+                }
             }
         }
+    }
+
+    /// Makes ready what can be, until somebody asks.
+    fn stand_by(&mut self) -> Result<(), Error> {
+        self.app.warm_up(Instant::now())?;
+        self.app.prepare_captures();
+        // With them the exact sizes are known, and nothing is seen of them
+        let qh = self.queue.handle();
+        for id in self.app.ids() {
+            self.app.add_prelock(id, &qh);
+        }
+        Ok(())
     }
 
     /// Whether somebody is waiting to be accepted.
@@ -352,7 +386,7 @@ impl Ui {
         self.app.core.repeat_commands(Instant::now());
         self.app.core.accept(self.listener.as_ref());
         let qh = self.queue.handle();
-        let ids: Vec<u32> = self.app.outputs.iter().map(|o| o.id).collect();
+        let ids = self.app.ids();
         self.app.core.state.time = LocalTime::now();
 
         if !self.app.core.is_lock() {
@@ -372,6 +406,8 @@ impl Ui {
             for id in &ids {
                 self.app.add_prelock(*id, &qh);
             }
+            // One frame after the other from now on, so that it is known when the compositor draws
+            self.app.request_prelock_frames(&qh);
             if self.app.core.wants_desktop() {
                 for id in &ids {
                     self.app.start_capture(*id, &qh);
@@ -392,11 +428,9 @@ impl Ui {
             self.wait_until(Instant::now() + CAPTURE_TIMEOUT, |app| {
                 captures(app, capture::Capture::is_requested)
             })?;
-            // While the compositor copies the picture and draws
-            self.app.request_prelock_frames(&qh);
+            tracing::debug!("pictures of the desktop are asked for");
             self.flush()?;
             self.app.warm_up(Instant::now())?;
-            tracing::debug!("warmed up");
             self.wait_until(Instant::now() + CAPTURE_TIMEOUT, |app| {
                 captures(app, capture::Capture::is_over)
             })?;
@@ -405,34 +439,44 @@ impl Ui {
         }
         for id in &ids {
             self.app.add_view(*id, &qh);
-            self.app.draw_ahead(*id, Instant::now())?;
+            if !self.app.starts_with_desktop(*id, Instant::now(), &qh) {
+                self.app.draw_ahead(*id, Instant::now())?;
+            }
         }
         tracing::debug!("the first pictures are on their way");
-        // Once the lock is requested there is only one refresh of the display to show them
-        self.app.finish_drawing();
-        tracing::debug!("the first pictures are drawn");
-        // Right after the compositor drew a frame there is the most time to get ours into the next one. Two of them,
-        // since the first may have been on its way already. That one passes above, if the surface was ready for it
-        let deadline = Instant::now() + PRELOCK_TIMEOUT;
-        for _ in 0..3 {
-            self.wait_until(deadline, |app| {
-                let mut prelocks = app.outputs.iter().filter_map(|o| o.prelock.as_ref());
-                prelocks.all(|p| !p.is_waiting())
-            })?;
-            self.app.request_prelock_frames(&qh);
+        // The desktop stays there until the first picture if the compositor fades, however long that takes
+        if self.app.core.fade != Fade::Compositor {
+            self.wait_for_a_frame()?;
         }
-
         tracing::debug!("asking for the lock");
         let manager = self.app.globals.lock.as_ref();
         let manager = manager.ok_or(Error::Unsupported("ext-session-lock"))?;
         // Before, since nothing can be said any more if it crashes
         (self.app.core.progress)(Progress::Requested);
         self.app.lock = Some(manager.lock(&qh, ()));
-        let ids: Vec<u32> = self.app.outputs.iter().map(|o| o.id).collect();
-        for id in ids {
+        for id in self.app.ids() {
             self.app.show_on_lock(id, &qh);
         }
         Ok(())
+    }
+
+    /// Until there is enough time to show the first pictures before the compositor draws the next frame, which would be black
+    /// without them.
+    fn wait_for_a_frame(&mut self) -> Result<(), Error> {
+        // Those that the compositor drew itself are there
+        let mut views = self.app.outputs.iter().filter_map(|o| o.view.as_ref());
+        if views.any(|view| view.first.is_none()) {
+            self.app.finish_drawing();
+        }
+        tracing::debug!("the first pictures are drawn");
+        let deadline = Instant::now() + PRELOCK_TIMEOUT;
+        self.wait_until(deadline, |app| {
+            let now = Instant::now();
+            app.outputs.iter().all(|output| {
+                let prelock = output.prelock.as_ref();
+                prelock.is_none_or(|p| p.has_time(now, output.refresh))
+            })
+        })
     }
 
     fn end(&mut self, exit: Exit) -> Result<Exit, Error> {
@@ -513,9 +557,16 @@ impl Ui {
                 .map_or(nothing, AsFd::as_fd);
             let mut polls = [connection, nothing, pam, listener]
                 .map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN));
-            match rustix::event::poll(&mut polls, timeout.as_ref()) {
-                Ok(_) | Err(rustix::io::Errno::INTR) => {}
-                Err(error) => return Err(Error::Io(error.into())),
+            // What is there already may have come long ago, while something was drawn. What has to be waited for comes now
+            let locking = self.app.core.phase == Phase::Locking;
+            let there = locking
+                && rustix::event::poll(&mut polls, Some(&Timespec::default())).is_ok_and(|n| n > 0);
+            if !there {
+                match rustix::event::poll(&mut polls, timeout.as_ref()) {
+                    Ok(_) | Err(rustix::io::Errno::INTR) => {}
+                    Err(error) => return Err(Error::Io(error.into())),
+                }
+                self.app.quiet = Instant::now();
             }
             let [wayland, _, pam, asked] = polls.map(|p| !p.revents().is_empty());
             (wayland, pam, asked)
@@ -670,6 +721,10 @@ impl App {
         times.into_iter().flatten().min()
     }
 
+    fn ids(&self) -> Vec<u32> {
+        self.outputs.iter().map(|o| o.id).collect()
+    }
+
     fn is_shown(&self) -> bool {
         self.outputs.iter().any(|o| o.view.is_some())
     }
@@ -699,6 +754,9 @@ impl App {
         self.core.tick(now, seen, views.map(|view| &view.scene));
         if self.core.phase == Phase::Locked && !self.core.said_shown && self.is_complete(now) {
             self.core.say_shown();
+            if !self.core.needs_desktop_again() {
+                self.forget_desktop();
+            }
         }
     }
 
@@ -778,6 +836,7 @@ impl Dispatch<WlRegistry, ()> for App {
             } => app.global(registry, name, &interface, version, qh),
             wl_registry::Event::GlobalRemove { name } => {
                 app.remove_view(name);
+                app.forget_desktop_of(Some(name));
                 if let Some(at) = app.outputs.iter().position(|o| o.id == name) {
                     let output = app.outputs.remove(at);
                     output.output.release();
@@ -820,6 +879,7 @@ impl App {
             copy: ExtImageCopyCaptureManagerV1, 1;
             copy_sources: ExtOutputImageCaptureSourceManagerV1, 1;
             screencopy: ZwlrScreencopyManagerV1, 3;
+            dmabuf: ZwpLinuxDmabufV1, 4;
         }
         if interface == WlOutput::interface().name && version >= 3 {
             let output = registry.bind(name, version.min(4), qh, name);
@@ -831,6 +891,7 @@ impl App {
                 millimeters: (0, 0),
                 scale: 1,
                 transform: wl_output::Transform::Normal,
+                refresh: REFRESH,
                 fractional: None,
                 known_size: None,
                 done: false,
@@ -838,6 +899,7 @@ impl App {
                 prelock: None,
                 capture: None,
                 desktop: None,
+                desktop_buffer: None,
                 scene: None,
             });
         } else if interface == wayland_client::protocol::wl_seat::WlSeat::interface().name
@@ -879,9 +941,14 @@ impl Dispatch<WlOutput, u32> for App {
                 flags: WEnum::Value(flags),
                 width,
                 height,
-                ..
+                refresh,
             } if flags.contains(wl_output::Mode::Current) => {
                 let size = |x: i32| u32::try_from(x).unwrap_or(0);
+                // Times in 1000 s
+                let refresh = u64::try_from(refresh).ok().filter(|r| *r > 0);
+                output.refresh = refresh.map_or(REFRESH, |refresh| {
+                    Duration::from_nanos(1_000_000_000_000 / refresh)
+                });
                 output.mode = (size(width), size(height));
                 output.known_size = None;
             }
@@ -898,6 +965,8 @@ impl Dispatch<WlOutput, u32> for App {
                     if let Err(error) = app.prepare_view(*id, Instant::now()) {
                         tracing::warn!("can't draw ahead for a new display: {error}");
                     }
+                } else if first && app.core.phase == Phase::Standby && !app.relock {
+                    app.add_prelock(*id, qh);
                 } else if first && !app.core.is_lock() && app.core.phase == Phase::Locked {
                     app.show_greeter(*id, qh);
                 }
