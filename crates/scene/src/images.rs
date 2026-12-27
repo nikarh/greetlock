@@ -9,9 +9,13 @@ use std::sync::mpsc;
 use greetlock_render::style::Color;
 use greetlock_render::{Bitmap, Pixels, decode, icon::Icon};
 
-use crate::avatars::Avatars;
+use crate::avatars::{self, Avatars};
 use crate::config::General;
 use crate::manifest;
+
+/// In how many sizes the picture of a user is kept: displays of different scales show it in different ones, and a size that
+/// changes goes through many.
+const SIZES: usize = 8;
 
 /// Says that a file was read, or that it can't be.
 pub struct Decoded {
@@ -78,8 +82,8 @@ pub enum Portrait {
 
 enum Face {
     Loading,
-    /// As it was read, and in the size it was drawn in last
-    Ready(Pixels, Option<Rc<Bitmap>>),
+    /// As it was read, and in the sizes it was drawn in last
+    Ready(Pixels, Vec<Rc<Bitmap>>),
     Broken,
 }
 
@@ -104,16 +108,42 @@ impl Images {
     where
         F: Fn(Decoded) + Clone + Send + 'static,
     {
+        let avatars = Avatars::default();
+        let portrait = move |path: &Path, most| avatars.open(path, most);
+        Self::on_threads(config, PathBuf::from("/"), portrait, deliver)
+    }
+
+    /// Reads them in this directory, which is laid out like `/`, and keeps no copies anywhere.
+    pub fn within<F>(config: &General, root: PathBuf, deliver: F) -> Self
+    where
+        F: Fn(Decoded) + Clone + Send + 'static,
+    {
+        let portrait = |path: &Path, most| {
+            let large = Pixels::open(path, most)?;
+            Ok(large.square(avatars::SIDE))
+        };
+        Self::on_threads(config, root, portrait, deliver)
+    }
+
+    fn on_threads<F>(
+        config: &General,
+        root: PathBuf,
+        portrait: impl Fn(&Path, usize) -> Result<Pixels, decode::Error> + Send + 'static,
+        deliver: F,
+    ) -> Self
+    where
+        F: Fn(Decoded) + Clone + Send + 'static,
+    {
         // One after the other, as there can be many of them
         let (portraits, queue) = mpsc::channel::<Wanted>();
         let deliver_portrait = deliver.clone();
         std::thread::spawn(move || {
-            let avatars = Avatars::default();
             for wanted in queue {
-                deliver_portrait(wanted.read_with(|path, most| avatars.open(path, most)));
+                deliver_portrait(wanted.read_with(&portrait));
             }
         });
-        Self::with(config, move |wanted: Wanted| {
+        Self::with(config, move |mut wanted: Wanted| {
+            wanted.file = manifest::within(&root, &wanted.file);
             if wanted.portrait {
                 let _ = portraits.send(wanted);
             } else {
@@ -132,16 +162,6 @@ impl Images {
             limits: (config.picture_limit(), config.avatar_limit()),
             deliver: Box::new(deliver),
         }
-    }
-
-    /// Reads them when they are first needed, for where the files are in memory anyway: in this directory, which is laid out
-    /// like `/`.
-    #[must_use]
-    pub fn waiting(config: &General, root: PathBuf) -> Self {
-        Self::with(config, move |mut wanted: Wanted| {
-            wanted.file = manifest::within(&root, &wanted.file);
-            Some(wanted.read())
-        })
     }
 
     /// None until it is there. Starts reading it the first time.
@@ -170,9 +190,13 @@ impl Images {
             match self.faces.get_mut(path) {
                 Some(Face::Ready(pixels, drawn)) => {
                     let wanted = size.min(pixels.width);
-                    drawn.take_if(|drawn| drawn.width() != wanted);
-                    let new = || Rc::new(Bitmap::from(pixels.square(wanted)).scaled());
-                    return Portrait::Ready(drawn.get_or_insert_with(new).clone());
+                    if let Some(known) = drawn.iter().find(|drawn| drawn.width() == wanted) {
+                        return Portrait::Ready(known.clone());
+                    }
+                    let new = Rc::new(Bitmap::from(pixels.square(wanted)).scaled());
+                    drawn.truncate(SIZES - 1);
+                    drawn.insert(0, new.clone());
+                    return Portrait::Ready(new);
                 }
                 Some(Face::Loading) => return Portrait::Loading,
                 Some(Face::Broken) | None => {}
@@ -213,7 +237,7 @@ impl Images {
             pixels,
         } = decoded;
         if portrait {
-            let face = pixels.map_or(Face::Broken, |pixels| Face::Ready(pixels, None));
+            let face = pixels.map_or(Face::Broken, |pixels| Face::Ready(pixels, Vec::new()));
             self.faces.insert(path, face);
         } else {
             let image = pixels.map_or(Image::Broken, |pixels| {

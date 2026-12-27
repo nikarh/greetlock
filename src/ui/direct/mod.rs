@@ -15,7 +15,7 @@ use greetlock_display::{Action, Cards, Devices, Event, Open, Scales, Uevents};
 use greetlock_os::LocalTime;
 use greetlock_render::cpu::Painter;
 use greetlock_render::{Op, Rect};
-use greetlock_scene::config::{Color, Mode};
+use greetlock_scene::config::{Color, Config, Mode};
 use greetlock_scene::scene::{OutputName, Scene, Tools};
 use rustix::event::{PollFd, PollFlags, Timespec};
 
@@ -56,6 +56,15 @@ struct View {
     drawn: Option<Instant>,
     /// The last picture had the login screen as it is, not on its way there
     whole: bool,
+}
+
+/// What is on a new display.
+fn view(config: &Rc<Config>) -> impl FnMut(&OutputName) -> View {
+    |output| View {
+        scene: Scene::new(config, Mode::Greeter, output),
+        drawn: None,
+        whole: false,
+    }
 }
 
 pub struct Direct {
@@ -103,7 +112,7 @@ impl Direct {
         let mut direct = Self {
             news: seat.seat.file()?,
             uevents: Uevents::new()?,
-            cards: Cards::new(seat.clone(), scales),
+            cards: Cards::new(seat.clone(), scales)?,
             painter: Painter::default(),
             input,
             cursor: Cursor::new(),
@@ -134,7 +143,7 @@ impl Direct {
             self.wait(Some(deadline))?;
         }
         self.core.state.time = LocalTime::now();
-        self.find_displays(None);
+        self.find_displays();
         self.core.phase = Phase::Locked;
         self.core.locked_at = Some(Instant::now());
         self.core.watch_sleep();
@@ -194,6 +203,7 @@ impl Direct {
                 self.news.as_fd(),
                 self.uevents.as_fd(),
                 self.input.as_fd(),
+                self.cards.answers(),
             ];
             let mut polls: Vec<_> = others
                 .into_iter()
@@ -209,7 +219,7 @@ impl Direct {
         let is_ready = |index: usize| ready.get(index).copied().unwrap_or(false);
 
         for (index, card) in self.cards.cards.iter_mut().enumerate() {
-            if is_ready(index + 4) {
+            if is_ready(index + 5) {
                 card.read();
             }
         }
@@ -227,6 +237,9 @@ impl Direct {
         if is_ready(3) {
             self.input()?;
         }
+        if is_ready(4) {
+            self.displays_answered();
+        }
         Ok(())
     }
 
@@ -242,25 +255,29 @@ impl Direct {
                 self.active = true;
                 self.input.resume();
                 self.cards.activate();
-                self.find_displays(None);
+                self.find_displays();
             }
             _ => {}
         }
         Ok(())
     }
 
-    /// All of them, or one card.
-    fn find_displays(&mut self, card: Option<&str>) {
-        let config = &self.core.config;
-        let mut view = |output: &OutputName| View {
-            scene: Scene::new(config, Mode::Greeter, output),
-            drawn: None,
-            whole: false,
-        };
-        match card {
-            Some(name) => self.cards.look(name, &mut view),
-            None => self.cards.find(&mut view),
+    fn find_displays(&mut self) {
+        self.cards.find(&mut view(&self.core.config));
+        self.displays_changed();
+    }
+
+    /// Those of a card where something was plugged in or out.
+    fn displays_answered(&mut self) {
+        if self
+            .cards
+            .answered(self.active, &mut view(&self.core.config))
+        {
+            self.displays_changed();
         }
+    }
+
+    fn displays_changed(&mut self) {
         let sizes = self.cards.screens().map(|screen| screen.size).collect();
         self.cursor.set_screens(sizes);
     }
@@ -271,7 +288,7 @@ impl Direct {
             return;
         }
         match event {
-            Event::Lost => self.find_displays(None),
+            Event::Lost => self.find_displays(),
             Event::Device {
                 action,
                 subsystem,
@@ -279,9 +296,9 @@ impl Direct {
             } if subsystem == "drm" => {
                 if action == Action::Remove {
                     self.cards.remove(&name);
-                    self.find_displays(None);
+                    self.find_displays();
                 } else {
-                    self.find_displays(Some(&name));
+                    self.cards.ask(&name);
                 }
             }
             Event::Device { .. } => {}

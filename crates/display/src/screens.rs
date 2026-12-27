@@ -12,6 +12,7 @@ use drm::control::{
     Device as _, Event, Mode, ModeTypeFlags, PageFlipFlags, connector, crtc,
     dumbbuffer::DumbBuffer, framebuffer, property,
 };
+use greetlock_os::mailbox::{Inbox, Mailbox};
 use greetlock_render::Op;
 use greetlock_render::cpu::{Painter, Target};
 use greetlock_scene::manifest::Display;
@@ -101,6 +102,8 @@ pub struct Cards<T> {
     devices: Rc<dyn Open>,
     scales: Scales,
     pub cards: Vec<Card<T>>,
+    /// The names of the cards whose displays were asked, see `ask`
+    asked: (Mailbox<String>, Inbox<String>),
 }
 
 /// How large things are on each display.
@@ -186,12 +189,56 @@ fn is_firmware(device: &Device) -> bool {
 }
 
 impl<T> Cards<T> {
-    pub fn new(devices: Rc<dyn Open>, scales: Scales) -> Self {
-        Self {
+    pub fn new(devices: Rc<dyn Open>, scales: Scales) -> io::Result<Self> {
+        Ok(Self {
             devices,
             scales,
             cards: Vec::new(),
+            asked: Mailbox::new()?,
+        })
+    }
+
+    /// Something was plugged in or out. What can be plugged in there has to say what it is, which may take a tenth of a
+    /// second for each: that happens on another thread. `answered` has the name of the card afterwards.
+    pub fn ask(&self, name: &str) {
+        let (answered, _) = &self.asked;
+        let known = self.cards.iter().find(|card| card.name == name);
+        let device = known.and_then(|card| card.device.0.try_clone().ok());
+        let (answered, name) = (answered.clone(), name.to_owned());
+        // One that is new is asked when it is opened
+        let Some(device) = device.map(Device) else {
+            return answered.send(name);
+        };
+        std::thread::spawn(move || {
+            // The kernel remembers what they say
+            for connector in device
+                .resource_handles()
+                .iter()
+                .flat_map(drm::control::ResourceHandles::connectors)
+            {
+                let _ = device.get_connector(*connector, true);
+            }
+            answered.send(name);
+        });
+    }
+
+    /// Readable when there is an answer.
+    #[must_use]
+    pub fn answers(&self) -> BorrowedFd<'_> {
+        self.asked.1.fd()
+    }
+
+    /// Looks at the displays of the cards that were asked, unless somebody else draws: then everything is looked at again
+    /// later. Returns whether there were any.
+    pub fn answered(&mut self, active: bool, content: &mut impl FnMut(&OutputName) -> T) -> bool {
+        let mut any = false;
+        while let Some(name) = self.asked.1.next() {
+            if active {
+                any = true;
+                self.look_at(&name, false, content);
+            }
         }
+        any
     }
 
     /// Opens all that aren't yet, and looks again at what is plugged into the others.
@@ -202,10 +249,16 @@ impl<T> Cards<T> {
     }
 
     /// A card that is new, or where something was plugged in or out.
-    pub fn look(&mut self, name: &str, content: &mut impl FnMut(&OutputName) -> T) {
+    fn look(&mut self, name: &str, content: &mut impl FnMut(&OutputName) -> T) {
+        self.look_at(name, true, content);
+    }
+
+    /// `ask` the displays, or go by what they have said.
+    fn look_at(&mut self, name: &str, ask: bool, content: &mut impl FnMut(&OutputName) -> T) {
         if !name.starts_with("dri/card") {
             return;
         }
+        let ask = ask || !self.cards.iter().any(|card| card.name == name);
         if !self.cards.iter().any(|card| card.name == name) {
             match Card::open(&*self.devices, name) {
                 Ok(card) => self.cards.push(card),
@@ -213,7 +266,7 @@ impl<T> Cards<T> {
             }
         }
         for card in self.cards.iter_mut().filter(|card| card.name == name) {
-            if let Err(error) = card.look(&self.scales, content) {
+            if let Err(error) = card.look(&self.scales, ask, content) {
                 tracing::warn!("can't see what is plugged into {name}: {error}");
             }
         }
@@ -289,12 +342,13 @@ impl<T> Card<T> {
     fn look(
         &mut self,
         scales: &Scales,
+        ask: bool,
         content: &mut impl FnMut(&OutputName) -> T,
     ) -> io::Result<()> {
         let resources = self.device.resource_handles()?;
         let mut plugged = Vec::new();
         for handle in resources.connectors() {
-            let info = match self.device.get_connector(*handle, true) {
+            let info = match self.device.get_connector(*handle, ask) {
                 Ok(info) => info,
                 Err(error) => {
                     tracing::warn!("{}: {error}", self.name);
@@ -522,7 +576,8 @@ impl Buffer {
     }
 }
 
-fn paint(painter: &mut Painter, target: &mut Target, before: Option<&[Op]>, ops: &[Op]) {
+/// Draws where the target still has the picture of `before`, or all of it.
+pub fn paint(painter: &mut Painter, target: &mut Target, before: Option<&[Op]>, ops: &[Op]) {
     match before {
         Some(before) => painter.redraw(target, before, ops),
         None => painter.draw(target, ops),
