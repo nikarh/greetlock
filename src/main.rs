@@ -174,9 +174,12 @@ fn standby(config: PathBuf) -> Result<(), Error> {
     // It listens to logind from now on, also while another one has the socket
     let mut watcher = Watcher::new(path.clone());
     watcher.check();
+    let standby = Standby::listen(&path)?;
+    // In a terminal it looks like a program that hangs
+    tracing::info!("waiting, `greetlock` locks the screen now");
     let supervisor = Supervisor {
         config,
-        standby: Some(Standby::listen(&path)?),
+        standby: Some(standby),
         waiting: None,
         watcher: Some(watcher),
         compositor: None,

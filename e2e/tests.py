@@ -102,6 +102,7 @@ def killing_everything_keeps_it_locked(d):
 def standby_locks_fast_and_again(d):
     d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
     d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
+    d.vm.wait_for("grep -q waiting /tmp/lock.log", 5)
     time.sleep(1.5)
     for _ in range(3):
         before = set(d.processes())
