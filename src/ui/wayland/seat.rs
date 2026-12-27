@@ -115,7 +115,7 @@ impl App {
             return;
         };
         let keys = keyboard.keys.press(code);
-        let repeat = match (keys.as_slice(), keyboard.interval) {
+        let repeat = match (&keys[..], keyboard.interval) {
             ([key], Some(interval)) if key.repeats() => Some(Repeat {
                 keyboard: keyboard.keyboard.clone(),
                 code,
@@ -129,8 +129,8 @@ impl App {
         if !keys.is_empty() {
             self.repeat = repeat;
         }
-        for key in keys {
-            self.core.key(key);
+        for key in keys.iter() {
+            self.core.key(*key);
         }
         self.hide_pointers();
     }

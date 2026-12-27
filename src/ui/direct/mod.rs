@@ -289,11 +289,14 @@ impl Direct {
     }
 
     fn input(&mut self) -> Result<(), Error> {
-        for event in self.input.read()? {
+        self.input.read()?;
+        while let Some(event) = self.input.next_event() {
             match event {
-                input::Event::Key(key) => {
+                input::Event::Keys(keys) => {
                     self.cursor.hide();
-                    self.core.key(key);
+                    for key in keys.iter() {
+                        self.core.key(*key);
+                    }
                 }
                 input::Event::Layout => self.core.keys_changed(self.input.keys()),
                 input::Event::Terminal(number) => {
@@ -309,7 +312,11 @@ impl Direct {
                     self.cursor.moved_to(to);
                     self.pointed();
                 }
-                input::Event::Scrolled(by) => self.core.scroll(by),
+                input::Event::Scrolled(by) => {
+                    for steps in by.into_iter().filter(|steps| *steps != 0) {
+                        self.core.scroll(steps);
+                    }
+                }
                 input::Event::Clicked => self.click(self.cursor.at()),
                 input::Event::Touched(at) => self.click(self.cursor.place(at)),
             }

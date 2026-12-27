@@ -238,8 +238,8 @@ impl App {
             .rev()
             .filter(|i| is_ready(*i))
         {
-            for pressed in self.keyboards.read(index - first_keyboard) {
-                self.pressed(pressed);
+            while let Some(pressed) = self.keyboards.read(index - first_keyboard) {
+                self.pressed(&pressed);
             }
             self.keys_changed();
         }
@@ -426,19 +426,26 @@ impl App {
         self.redraw();
     }
 
-    fn pressed(&mut self, pressed: Pressed) {
-        let key = match pressed {
-            Pressed::Key(key) => key,
+    fn pressed(&mut self, pressed: &Pressed) {
+        match pressed {
+            Pressed::Keys(keys) => {
+                for key in keys.iter() {
+                    self.key(*key);
+                }
+            }
             // Nobody else gets the keys
             Pressed::Power => {
                 tracing::info!("telling systemd to turn off");
-                return tell_systemd(process::signal_systemd(POWER_OFF));
+                tell_systemd(process::signal_systemd(POWER_OFF));
             }
             Pressed::Reboot => {
                 tracing::info!("telling systemd about Ctrl+Alt+Del");
-                return tell_systemd(process::signal_ctrl_alt_del());
+                tell_systemd(process::signal_ctrl_alt_del());
             }
-        };
+        }
+    }
+
+    fn key(&mut self, key: Key) {
         // While an answer is checked nothing can be typed that would end up in the next question
         if self.state.field.status == Status::Checking {
             return;

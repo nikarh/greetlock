@@ -3,6 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::ops::Deref;
+
 use xkbcommon::xkb;
 use xkbcommon::xkb::keysyms;
 use zeroize::Zeroize;
@@ -27,6 +29,40 @@ impl Key {
     #[must_use]
     pub fn repeats(self) -> bool {
         !matches!(self, Self::Enter | Self::Escape | Self::Clear | Self::Tab)
+    }
+}
+
+/// The keys that a press stands for. A finished compose sequence may be several characters.
+///
+/// Not in a `Vec`: the heap would keep what was typed.
+#[derive(Debug, Clone)]
+pub struct Pressed {
+    keys: [Key; Self::MOST],
+    count: usize,
+}
+
+impl Pressed {
+    /// The library has no longer sequences, in bytes.
+    const MOST: usize = 256;
+
+    fn new(keys: impl IntoIterator<Item = Key>) -> Self {
+        let mut pressed = Self {
+            keys: [Key::Tab; Self::MOST],
+            count: 0,
+        };
+        for (to, key) in pressed.keys.iter_mut().zip(keys) {
+            *to = key;
+            pressed.count += 1;
+        }
+        pressed
+    }
+}
+
+impl Deref for Pressed {
+    type Target = [Key];
+
+    fn deref(&self) -> &[Key] {
+        self.keys.get(..self.count).unwrap_or_default()
     }
 }
 
@@ -156,10 +192,9 @@ impl Keys {
         Some((index, state.get_keymap().layout_get_name(index).to_owned()))
     }
 
-    /// The keys that a press stands for. A finished compose sequence may be several characters.
-    pub fn press(&mut self, key: u32) -> Vec<Key> {
+    pub fn press(&mut self, key: u32) -> Pressed {
         let Some(state) = &self.state else {
-            return Vec::new();
+            return Pressed::new(None);
         };
         let symbol = state.key_get_one_sym(code(key));
         let control = self.is_active(xkb::MOD_NAME_CTRL);
@@ -184,28 +219,28 @@ impl Keys {
                 || self.is_active(xkb::MOD_NAME_ALT)
                 || self.is_active(xkb::MOD_NAME_LOGO) =>
             {
-                return Vec::new();
+                return Pressed::new(None);
             }
             _ => return self.compose(symbol),
         };
         if let Some(compose) = &mut self.compose {
             compose.reset();
         }
-        vec![key]
+        Pressed::new([key])
     }
 
-    fn compose(&mut self, symbol: xkb::Keysym) -> Vec<Key> {
+    fn compose(&mut self, symbol: xkb::Keysym) -> Pressed {
         if let Some(compose) = &mut self.compose
             && compose.feed(symbol) == xkb::compose::FeedResult::Accepted
         {
             match compose.status() {
                 xkb::compose::Status::Composing | xkb::compose::Status::Cancelled => {
-                    return Vec::new();
+                    return Pressed::new(None);
                 }
                 xkb::compose::Status::Composed => {
                     let mut text = compose.utf8().unwrap_or_default();
                     let keys = text.chars().filter(|c| !c.is_control()).map(Key::Character);
-                    let keys = keys.collect();
+                    let keys = Pressed::new(keys);
                     text.zeroize();
                     return keys;
                 }
@@ -214,7 +249,7 @@ impl Keys {
         }
         let character = char::from_u32(xkb::keysym_to_utf32(symbol));
         let character = character.filter(|c| !c.is_control());
-        character.map(Key::Character).into_iter().collect()
+        Pressed::new(character.map(Key::Character))
     }
 }
 
@@ -266,7 +301,7 @@ mod tests {
     }
 
     fn tap(keys: &mut Keys, key: u32) -> Vec<Key> {
-        let pressed = keys.press(key);
+        let pressed = keys.press(key).to_vec();
         keys.moved(key, true);
         keys.moved(key, false);
         pressed
@@ -311,6 +346,17 @@ mod tests {
         // The apostrophe is a dead key there
         assert_eq!(tap(&mut intl, 40), []);
         assert_eq!(tap(&mut intl, E), [Key::Character('é')]);
+    }
+
+    #[test]
+    fn a_sequence_can_be_several_characters() {
+        let long = "ab".repeat(100);
+        let sequence = format!("<e> : \"{long}\"\n<a> : \"x\"\n");
+        let mut keys = Keys::with_compose(Some(sequence.as_bytes()));
+        assert!(keys.set_keymap(compile(&Layout::default()).unwrap()));
+        let characters: Vec<_> = long.chars().map(Key::Character).collect();
+        assert_eq!(tap(&mut keys, E), characters);
+        assert_eq!(tap(&mut keys, A), [Key::Character('x')]);
     }
 
     #[test]
