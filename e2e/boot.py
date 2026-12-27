@@ -337,8 +337,8 @@ def the_theme_mac(vm, film):
         return first[2] > 2 * first[0] and last[0] > 1.5 * last[2]
 
     film.restart()
-    # The field is darker than what is around it
-    film.question(lambda s: is_mac(s) and sum(s.at(0.64, 0.863)) < 0.9 * sum(s.at(0.76, 0.863)))
+    # The field is brighter than what is around it
+    film.question(lambda s: is_mac(s) and sum(s.at(0.64, 0.863)) > 1.15 * sum(s.at(0.64, 0.80)))
     vm.png(vm.dir / "mac-splash.png")
     vm.type(PASSWORD)
     film.still()

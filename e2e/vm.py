@@ -367,11 +367,22 @@ class VM:
 
     def click(self, x, y, button="left"):
         """At a place given in parts of the screen."""
-        where = [{"type": "abs", "data": {"axis": axis, "value": int(part * 0x7FFF)}} for axis, part in [("x", x), ("y", y)]]
-        self.command("input-send-event", events=where)
+        # The kernel says nothing about a place it is at already, and what has just started wouldn't know it
+        for aside in [40, 0]:
+            where = [("x", int(x * 0x7FFF) - aside), ("y", int(y * 0x7FFF))]
+            events = [{"type": "abs", "data": {"axis": axis, "value": value}} for axis, value in where]
+            self.command("input-send-event", events=events)
         for down in [True, False]:
             time.sleep(0.05)
             self.command("input-send-event", events=[{"type": "btn", "data": {"button": button, "down": down}}])
+
+    def scroll(self, notches):
+        """Turns the wheel: down, or up if it is negative."""
+        button = "wheel-down" if notches > 0 else "wheel-up"
+        for _ in range(abs(notches)):
+            for down in [True, False]:
+                self.command("input-send-event", events=[{"type": "btn", "data": {"button": button, "down": down}}])
+            time.sleep(0.03)
 
     def screen(self, name="screen", card=0):
         path = self.dir / f"{name}.ppm"
