@@ -389,6 +389,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tracing",
+ "zeroize",
  "zune-core",
  "zune-jpeg",
 ]
@@ -404,17 +405,18 @@ dependencies = [
  "thiserror",
  "toml",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
 name = "greetlock-secret"
 version = "0.1.0"
 dependencies = [
+ "greetlock-os",
  "libc",
  "memmap2",
- "greetlock-os",
- "greetlock-os",
  "rustix",
+ "tracing",
  "zeroize",
 ]
 

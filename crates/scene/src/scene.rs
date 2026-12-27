@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use greetlock_os::LocalTime;
 use greetlock_render::text::{self, Fonts, Style, Text};
 use greetlock_render::{Bitmap, Op, Pixels, Rect, Shader};
+use zeroize::Zeroizing;
 
 use self::field::InputView;
 use self::motion::Tween;
@@ -300,6 +301,16 @@ impl Scene {
         labels
             .filter_map(|l| template::next_change(&l.text, time))
             .min()
+    }
+
+    /// Nothing of what the field showed stays in memory once other pictures are on the screen. What it still shows is
+    /// drawn again.
+    pub fn forget_shown(&mut self) {
+        for widget in &mut self.widgets {
+            if let Kind::Input(view) = &mut widget.kind {
+                view.forget_text();
+            }
+        }
     }
 
     pub fn draw(&mut self, state: &State, size: Size, tools: &mut Tools) -> Vec<Op> {
@@ -652,7 +663,7 @@ fn image(image: &Image, frame: &mut Frame) -> Option<Click> {
 struct Cached(Option<Drawn>);
 
 struct Drawn {
-    text: String,
+    text: Zeroizing<String>,
     /// The style is always the same for a widget, but for this and the size
     scale: f32,
     /// How wide it may be
@@ -664,7 +675,7 @@ impl Cached {
     /// Only calls `draw` for something else than last time.
     fn get(&mut self, text: &str, scale: f32, room: f32, draw: impl FnOnce() -> Text) -> &Text {
         let same = |d: &Drawn| {
-            d.text == text
+            *d.text == text
                 && d.scale.to_bits() == scale.to_bits()
                 && d.room.to_bits() == room.to_bits()
         };
@@ -672,7 +683,7 @@ impl Cached {
             self.0 = None;
         }
         let new = || Drawn {
-            text: text.into(),
+            text: Zeroizing::new(text.into()),
             scale,
             room,
             drawn: draw(),

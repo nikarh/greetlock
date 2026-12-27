@@ -27,6 +27,9 @@ impl App {
         let text = || String::from_utf8_lossy(self.secret.bytes()).into_owned();
         if let Some(mut before) = self.state.field.shown.take() {
             before.zeroize();
+            for screen in self.cards.screens() {
+                screen.content.scene.forget_shown();
+            }
         }
         self.state.field.shown = (shown && !silent && !self.secret.is_empty()).then(text);
         self.state.field.typed = if silent { 0 } else { self.secret.count() };

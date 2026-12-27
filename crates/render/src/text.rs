@@ -6,9 +6,10 @@ use std::rc::Rc;
 
 use cosmic_text::fontdb::{Database, ID, Source};
 use cosmic_text::{
-    Attrs, Buffer, Family, FeatureTag, FontFeatures, FontSystem, Metrics, Shaping, SwashCache,
-    SwashContent, Weight, Wrap,
+    Attrs, AttrsList, Buffer, BufferLine, Family, FeatureTag, FontFeatures, FontSystem, LineEnding,
+    Metrics, Shaping, SwashCache, SwashContent, Weight, Wrap,
 };
+use zeroize::Zeroize;
 
 use super::{Bitmap, Pixels};
 use crate::style::{Align, Color};
@@ -113,7 +114,7 @@ impl Fonts {
         }
     }
 
-    fn shape(&mut self, text: &str, style: &Style) -> Buffer {
+    fn shape(&mut self, text: &str, style: &Style, private: bool) -> Buffer {
         let family = self.face(style.family, style.weight);
         // Digits of the same width: a clock must not move while it runs
         let mut features = FontFeatures::new();
@@ -127,13 +128,30 @@ impl Fonts {
             Metrics::relative(style.size.max(1.0), 1.25),
         );
         buffer.set_wrap(Wrap::None);
-        buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        if private {
+            // `set_text` leaves a copy behind
+            let attrs = AttrsList::new(&attrs);
+            let line = BufferLine::new(text, LineEnding::default(), attrs, Shaping::Advanced);
+            buffer.lines = vec![line];
+        } else {
+            buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        }
         buffer.shape_until_scroll(&mut self.system, false);
         buffer
     }
 
     pub fn draw(&mut self, text: &str, style: &Style) -> Text {
-        let mut buffer = self.shape(text, style);
+        self.draw_as(text, style, false)
+    }
+
+    /// For what nobody else may see, in one line. No copy of the text stays in memory, and none of the picture once that
+    /// is gone.
+    pub fn draw_private(&mut self, line: &str, style: &Style) -> Text {
+        self.draw_as(line, style, true)
+    }
+
+    fn draw_as(&mut self, text: &str, style: &Style, private: bool) -> Text {
+        let mut buffer = self.shape(text, style, private);
         // Glyph 0 stands for one the font doesn't have
         let lacking: Vec<char> = buffer
             .layout_runs()
@@ -149,7 +167,8 @@ impl Fonts {
         if !lacking.is_empty() {
             if let Some((file, _)) = (self.find)(style.family, style.weight, &lacking) {
                 self.load(file);
-                buffer = self.shape(text, style);
+                wipe(buffer);
+                buffer = self.shape(text, style, private);
             }
             self.missing.extend(lacking);
         }
@@ -226,12 +245,20 @@ impl Fonts {
         if let Some(shadow) = style.shadow {
             canvas.add_shadow(shadow);
         }
+        wipe(buffer);
+        let bitmap = Bitmap::from(canvas);
         Text {
-            bitmap: Rc::new(canvas.into()),
+            bitmap: Rc::new(if private { bitmap.private() } else { bitmap }),
             width,
             height,
             margin,
         }
+    }
+}
+
+fn wipe(buffer: Buffer) {
+    for line in buffer.lines {
+        line.into_text().zeroize();
     }
 }
 
