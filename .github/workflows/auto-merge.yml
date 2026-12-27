@@ -44,6 +44,8 @@ jobs:
             end-to-end (lock)
             end-to-end (security)
             end-to-end (others)
+            end-to-end (boot 1)
+            end-to-end (boot 2)
             dependency review
         run: |
           set -euo pipefail

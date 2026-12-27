@@ -117,8 +117,9 @@ jobs:
           - { part: lock, groups: lock/ }
           - { part: security, groups: security/ auth/ users/ }
           - { part: others, groups: robust/ greeter/ }
-          # The boot splash has a runner of its own, e2e/boot.py
-          - { part: boot, groups: "" }
+          # The boot splash has a program of its own, e2e/boot.py
+          - { part: boot 1, groups: "", boot: 1/2 }
+          - { part: boot 2, groups: "", boot: 2/2 }
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -141,6 +142,7 @@ jobs:
           GREETLOCK_BINARY: ${{ github.workspace }}/out/greetlock
           GREETLOCK_TARGET: ${{ github.workspace }}/out
           GREETLOCK_JOBS: 2
+          GREETLOCK_PART: ${{ matrix.boot }}
         run: |
           tar -xzf out/greetlock-x86_64-linux-gnu.tar.gz -C out greetlock greetlock-splash
           if [[ -z $GROUPS_TO_RUN ]]; then
