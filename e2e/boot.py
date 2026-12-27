@@ -226,7 +226,7 @@ class Film:
         self.begin(text)
         self.vm.press("ret")
 
-    def begin(self, text):
+    def begin(self, text, dots=dots):
         """Into an empty field. Every key has to be there as a dot."""
         # The question can be there before the driver of the keyboard, and then the first keys go nowhere
         for _ in range(5):
@@ -340,10 +340,15 @@ def the_theme_mac(vm, film):
         """Both ends are brighter than what is next to them, where the field of the login screen ends too."""
         return all(sum(screen.at(inside, 0.89)) > 1.15 * sum(screen.at(beside, 0.89)) for inside, beside in [(0.42, 0.40), (0.57, 0.60)])
 
+    def mac_dots(screen):
+        """Smaller than those of the other theme, and the button isn't one."""
+        line = "".join("#" if min(screen.at(x, 0.89)) > 0xC0 else " " for x in range(530, 690))
+        return sum(len(run) >= 5 for run in line.split())
+
     film.restart()
     film.question(lambda s: is_mac(s) and is_field(s))
     vm.png(vm.dir / "mac-splash.png")
-    vm.type(PASSWORD)
+    film.begin(PASSWORD, mac_dots)
     film.still()
     vm.png(vm.dir / "mac-splash-typed.png")
     vm.press("ret")
