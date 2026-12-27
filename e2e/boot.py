@@ -13,6 +13,7 @@ import contextlib
 import hashlib
 import inspect
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -563,7 +564,7 @@ def the_plymouth_command(vm, film):
     assert vm.root("cat /run/answer") == PASSWORD
     film.until(lambda screen: 396 <= (bar(screen) or 0) <= 400, 5, "the bar again")
     vm.root("plymouth quit")
-    vm.wait_for("! pgrep -x greetlock-splas")
+    vm.wait_for("! systemctl is-active greetlock-splash-shutdown")
 
 
 @test()
@@ -701,6 +702,56 @@ def a_panel_on_its_side(vm, film):
     film.enter(PASSWORD)
     vm.wait_for("test -b /dev/mapper/secret0", 40)
 
+
+def shutdown_splash(vm, film, start=True):
+    """Without a shutdown. Nothing else is on the screen, and it stays until somebody ends it."""
+    vm.root("systemctl stop greetd; loginctl terminate-user greeter", check=False)
+    if start:
+        vm.root("systemctl start greetlock-splash-shutdown", check=False)
+        film.until(is_splash, 10, "the splash")
+
+
+def is_there(vm):
+    """The program has another name there, as it runs from a copy of itself."""
+    return vm.root("systemctl is-active greetlock-splash-shutdown", check=False) == "active"
+
+
+def as_alice(vm, command, **options):
+    return vm.root(f"runuser -u alice -- sh -c {shlex.quote(command)}", **options)
+
+
+@test()
+def only_pictures_are_copied_and_only_for_root(vm, film):
+    """Whoever owns the directory of a picture can put a link to anything in its place."""
+    vm.write("/root/secret", "only for root", "600")
+    vm.write("/etc/greetlock/config.toml", config() + '\n[[background]]\npath = "/home/alice/wall.png"\ncolor = "#1e1f29"\n')
+    vm.root("ln -s /root/secret /home/alice/wall.png")
+    shutdown_splash(vm, film)
+    found = as_alice(vm, "grep -rls 'only for root' /run/greetlock-splash | wc -l")
+    assert found == "0", "alice can read what only root may"
+    assert vm.root("grep -rl 'only for root' /run/greetlock-splash | wc -l") == "0", "it isn't a picture"
+    vm.root("greetlock splash-image /root/image")
+    assert vm.root("grep -rl 'only for root' /root/image | wc -l") == "0", "it would be in the initramfs"
+    # What never ends doesn't keep the splash away
+    vm.root("systemctl stop greetlock-splash-shutdown; rm /home/alice/wall.png; mkfifo /home/alice/wall.png")
+    vm.root("systemctl start greetlock-splash-shutdown", check=False)
+    assert is_there(vm), "it waits for what isn't a file"
+    # And a picture is still one
+    vm.root("systemctl stop greetlock-splash-shutdown; rm /home/alice/wall.png")
+    vm.write("/opt/e2e/picture.py", PICTURE)
+    as_alice(vm, "python3 -I /opt/e2e/picture.py > /home/alice/wall.png")
+    vm.root("systemctl start greetlock-splash-shutdown")
+    film.until(is_desktop, 10, "the picture")
+
+
+# One in magenta
+PICTURE = """import struct, sys, zlib
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+rows = (b"\\0" + b"\\xff\\0\\xff" * 128) * 80
+sys.stdout.buffer.write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 128, 80, 8, 2, 0, 0, 0))
+                        + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+"""
 
 @test()
 def a_login_screen_that_cannot_start(vm, film):

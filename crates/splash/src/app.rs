@@ -97,15 +97,15 @@ impl App {
     /// `shutdown` is where `greetlock splash-image` has put what it needs when it takes the screen from a desktop. In the
     /// initramfs that is `/`.
     pub fn new(shutdown: Option<&Path>) -> io::Result<Self> {
-        let files = shutdown.unwrap_or(Path::new("/"));
+        let root = shutdown.unwrap_or(Path::new("/"));
         let config = Rc::new(Config::load_or_built_in(Path::new(config::PATH)));
-        let files = files.join(manifest::DIRECTORY.trim_start_matches('/'));
+        let files = root.join(manifest::DIRECTORY.trim_start_matches('/'));
         let manifest = Manifest::load(&files);
         let scales = Scales {
             config: config.general.scale.clone(),
             known: manifest.display.clone(),
         };
-        manifest.use_fonts();
+        manifest.use_fonts(root);
         let file = |name: &str| std::fs::read(files.join(name));
         let mut keys = Keys::with_compose(file("compose").ok().as_deref());
         let keymap = file("keymap").ok().and_then(|k| String::from_utf8(k).ok());
@@ -154,7 +154,7 @@ impl App {
             },
             failed_until: None,
             fonts: Fonts::new(manifest::find),
-            images: Images::waiting(),
+            images: Images::waiting(root.into()),
             painter: Painter::default(),
             phase: Phase::Shown,
             config,

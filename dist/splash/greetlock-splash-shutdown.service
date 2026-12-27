@@ -14,6 +14,7 @@ SurviveFinalKillSignal=yes
 Type=notify
 SyslogIdentifier=greetlock-splash
 RuntimeDirectory=greetlock-splash
+RuntimeDirectoryMode=0700
 # From the memory, so that it doesn't keep a file system busy
 ExecStartPre=/usr/bin/greetlock-splash --copy /run/greetlock-splash
 ExecStartPre=/usr/bin/greetlock splash-image /run/greetlock-splash

@@ -9,7 +9,7 @@
 )]
 
 pub mod cpu;
-mod decode;
+pub mod decode;
 pub mod icon;
 pub mod style;
 pub mod text;

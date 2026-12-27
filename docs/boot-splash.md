@@ -162,7 +162,8 @@ stopped and its time limit. It is on the screen before the desktop is gone, and 
 1. Sessions, login screens and users' services are ordered before `greetlock-splash-guard.service`, so when the machine
    shuts down, systemd stops that one first. Stopping it waits for the splash. (When only one of the others ends, nothing
    happens.)
-2. The splash copies itself, its libraries, the fonts and the keymap to `/run`, so that it keeps no file system busy.
+2. The splash copies itself, its libraries, the pictures, the fonts and the keymap to `/run`, so that it keeps no file
+   system busy. Only root can read that directory.
 3. It goes to a virtual terminal that nobody uses (63), in graphics mode. logind then takes the card from the compositor,
    which is still running, so its last picture stays on the screen.
 4. The splash draws its first picture over that, and only then says that it is ready. Now the sessions end.
@@ -176,6 +177,8 @@ For updates, PackageKit and others say how far they are through Plymouth's proto
 - A signed initramfs (a unified kernel image under Secure Boot) covers the splash, the config, the pictures and the copy
   of the record. Nothing is read from the EFI partition.
 - The protocol, the prompts' directory and the record only count if they belong to root.
+- The config can name a picture in a directory that belongs to somebody else. Only what is a picture is copied into the
+  image or to `/run`, and only root can read the copy.
 - The splash never starts a shell, and Escape doesn't lead to one.
 - The record has names of units and times, nothing else.
 

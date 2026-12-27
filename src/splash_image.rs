@@ -2,10 +2,15 @@
 //! and fonts it names, and the keymap, in a directory that is laid out like the image.
 
 use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use greetlock_display::Devices;
 use greetlock_keys::Layout;
+use greetlock_os::files;
+use greetlock_render::decode::{HEAD, is_picture};
 use greetlock_scene::config::{self, Config, Mode, Only, SCREENSHOT};
 use greetlock_scene::manifest::{self, Font, Manifest};
 
@@ -35,15 +40,19 @@ pub enum Error {
 struct Image<'a>(&'a Path);
 
 impl Image<'_> {
+    /// Only for root, as the original may be.
     fn write(&self, path: &str, content: &[u8]) -> Result<(), Error> {
         let to = self.0.join(path.trim_start_matches('/'));
         let write = || {
             std::fs::create_dir_all(to.parent().unwrap_or(self.0))?;
             // Another hook's symlink could point out of the image
-            if to.is_symlink() {
-                std::fs::remove_file(&to)?;
+            match std::fs::remove_file(&to) {
+                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+                _ => {}
             }
-            std::fs::write(&to, content)
+            let mut options = File::options();
+            let mut file = options.write(true).create_new(true).mode(0o600).open(&to)?;
+            file.write_all(content)
         };
         write().map_err(|source| Error::File {
             path: to.display().to_string(),
@@ -60,6 +69,23 @@ impl Image<'_> {
         })?;
         self.write(&path, &content)
     }
+}
+
+/// The config can name one that somebody else than root can replace, with a link to anything.
+fn read_picture(path: &str) -> io::Result<Vec<u8>> {
+    let mut file = files::open_file(Path::new(path))?;
+    let mut content = Vec::new();
+    Read::by_ref(&mut file)
+        .take(HEAD as u64)
+        .read_to_end(&mut content)?;
+    if !is_picture(&content) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "not a PNG, JPEG or WebP picture",
+        ));
+    }
+    file.read_to_end(&mut content)?;
+    Ok(content)
 }
 
 pub fn write(config_file: &Path, directory: &Path) -> Result<(), Error> {
@@ -84,10 +110,9 @@ pub fn write(config_file: &Path, directory: &Path) -> Result<(), Error> {
     };
 
     for path in pictures(&config) {
-        if Path::new(&path).exists() {
-            image.copy(Path::new(&path))?;
-        } else {
-            tracing::warn!("there is no picture {path}");
+        match read_picture(&path) {
+            Ok(content) => image.write(&path, &content)?,
+            Err(error) => tracing::warn!("the picture {path} is left out: {error}"),
         }
     }
 
@@ -209,6 +234,36 @@ fn add_compose(to: &mut String, file: &PathBuf, depth: u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn copies_only_pictures_and_only_for_root() {
+        let directory =
+            std::env::temp_dir().join(format!("greetlock-image-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let path = |name: &str| directory.join(name).display().to_string();
+        std::fs::write(path("secret"), "root:x:0:0").unwrap();
+        std::fs::write(path("short"), "R").unwrap();
+        std::os::unix::fs::symlink("/dev/zero", path("endless")).unwrap();
+        for name in ["secret", "short", "endless", "", "none"] {
+            assert!(read_picture(&path(name)).is_err(), "{name}");
+        }
+        let picture = b"\x89PNG\r\n\x1a\nand so on";
+        std::fs::write(path("picture"), picture).unwrap();
+        assert_eq!(read_picture(&path("picture")).unwrap(), picture);
+
+        let image = Image(&directory);
+        // Something else is there already, for all to read
+        std::fs::write(path("copy"), "old").unwrap();
+        image.write("/copy", picture).unwrap();
+        assert_eq!(std::fs::read(path("copy")).unwrap(), picture);
+        let mode = std::fs::metadata(path("copy"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn only_what_it_shows() {

@@ -1,7 +1,6 @@
 //! Pictures from PNG, JPEG and WebP files, straight to what the painters need.
 
 use std::fmt::Display;
-use std::fs::File;
 use std::io::{BufRead, BufReader, Seek};
 use std::path::Path;
 
@@ -11,6 +10,8 @@ use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
 use zune_jpeg::JpegDecoder;
 
+use greetlock_os::files;
+
 use super::Pixels;
 
 /// Of the pixels in bytes. Some of the pictures are of the user's choice
@@ -19,31 +20,45 @@ const MOST: usize = 512 << 20;
 impl Pixels {
     pub fn open(path: &Path) -> Result<Self, String> {
         let error = |e: &dyn Display| format!("{}: {e}", path.display());
-        let file = File::open(path).map_err(|e| error(&e))?;
+        let file = files::open_file(path).map_err(|e| error(&e))?;
         decode(BufReader::with_capacity(1 << 16, file)).map_err(|e| error(&e))
     }
 }
 
+/// How much of a file `is_picture` wants to see.
+pub const HEAD: usize = 12;
+
+/// Whether a file that starts like this is one that can be opened, or claims to be.
+#[must_use]
+pub fn is_picture(head: &[u8]) -> bool {
+    matches!(
+        head,
+        [0x89, b'P', b'N', b'G', ..]
+            | [0xFF, 0xD8, 0xFF, ..]
+            | [
+                b'R',
+                b'I',
+                b'F',
+                b'F',
+                _,
+                _,
+                _,
+                _,
+                b'W',
+                b'E',
+                b'B',
+                b'P',
+                ..
+            ]
+    )
+}
+
 fn decode(mut file: impl BufRead + Seek) -> Result<Pixels, String> {
     match file.fill_buf().map_err(|e| e.to_string())? {
+        head if !is_picture(head) => Err("not a PNG, JPEG or WebP picture".into()),
         [0x89, b'P', b'N', b'G', ..] => decode_png(file),
         [0xFF, 0xD8, 0xFF, ..] => decode_jpeg(file),
-        [
-            b'R',
-            b'I',
-            b'F',
-            b'F',
-            _,
-            _,
-            _,
-            _,
-            b'W',
-            b'E',
-            b'B',
-            b'P',
-            ..,
-        ] => decode_webp(file),
-        _ => Err("not a PNG, JPEG or WebP picture".into()),
+        _ => decode_webp(file),
     }
 }
 
