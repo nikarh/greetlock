@@ -68,12 +68,11 @@ struct Stages {
 
 impl Stages {
     fn new(config: &Config, mode: Mode) -> Self {
-        let here = |only: Option<Mode>| only.is_none_or(|m| m == mode);
-        let mut fields = config.input.iter().filter(|i| here(i.mode));
-        let lists = config.users.iter().filter(|u| here(u.mode));
+        let mut fields = config.input.iter().filter(|i| i.mode.includes(&mode));
+        let mut lists = config.users.iter().filter(|u| u.mode.includes(&mode));
         Self {
-            idle: fields.all(|i| !i.when.includes(Stage::Idle)),
-            choosing: lists.into_iter().any(|u| u.when.names(Stage::Choosing)),
+            idle: fields.all(|i| !i.when.includes(&Stage::Idle)),
+            choosing: lists.any(|u| u.when.names(&Stage::Choosing)),
         }
     }
 }
@@ -435,8 +434,7 @@ impl Core {
     }
 
     pub fn wants_desktop(&self) -> bool {
-        let shown =
-            |b: &greetlock_scene::config::Background| b.mode.is_none_or(|m| m == Mode::Lock);
+        let shown = |b: &greetlock_scene::config::Background| b.mode.includes(&Mode::Lock);
         let screenshot =
             |b: &greetlock_scene::config::Background| b.path.as_deref() == Some(SCREENSHOT);
         self.fade == Fade::Capture
@@ -449,7 +447,7 @@ impl Core {
 
     pub fn start_commands(&self) {
         for (index, label) in self.config.label.iter().enumerate() {
-            let shown = label.mode.is_none_or(|m| m == self.mode);
+            let shown = label.mode.includes(&self.mode);
             let Some((program, arguments)) = label.command.split_first().filter(|_| shown) else {
                 continue;
             };
@@ -495,8 +493,8 @@ impl Core {
     pub fn fade_in(&self, elapsed: Duration) -> f32 {
         let animation = match self.mode {
             Mode::Lock if self.fade == Fade::None => return 1.0,
-            // The same picture is there already
-            Mode::Greeter if self.splash.is_some() => return 1.0,
+            // The same picture is there already, or was until a moment ago on the lock screen
+            Mode::Greeter if self.splash.is_some() || self.people.from.is_some() => return 1.0,
             Mode::Lock => self.config.animation.fade_in,
             Mode::Greeter | Mode::Splash => self.config.animation.greeter_fade_in,
         };

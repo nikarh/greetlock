@@ -161,7 +161,8 @@ config itself has.
 - `default`: a clock and a field in the middle, for the keyboard.
 - `mac`: the picture and the name of who locked the screen. The field appears with the first key or a click, and a
   click on the picture shows everybody, with a mark on who is logged in. The login screen starts with that list, and has
-  buttons to suspend, restart and turn off.
+  buttons to suspend, restart and turn off. It looks best with the font Inter (`inter-font` on Arch); without it the
+  default font takes its place.
 
 Pictures come from `/var/lib/AccountsService/icons/`, where the settings of GNOME and KDE put them, and your own on your
 lock screen also from `~/.face`. Who has none gets the first letter of the name.
@@ -223,7 +224,7 @@ as many as you like. All of them have:
 | Key | |
 |---|---|
 | `output` | only there: the name, or the start of the description |
-| `mode` | only on the `"lock"`, `"greeter"` or `"splash"` screen |
+| `mode` | only on the `"lock"`, `"greeter"` or `"splash"` screen, or on some of them: `["lock", "greeter"]` |
 | `z` | what is in front, higher is closer |
 | `when` | only while nobody does anything (`"idle"`), the password is asked for (`"asking"`) or the list of users is open (`"choosing"`), or some of them: `["idle", "asking"]`. Not for the background and the bar |
 

@@ -69,6 +69,7 @@ shadow = { size = 5, color = "#00000040" }
 on_click = "ask"
 
 [[input]]
+mode = ["lock", "greeter"]
 when = "asking"
 at = { anchor = "bottom", y = 54 }
 width = 240
@@ -154,7 +155,29 @@ size = 15
 weight = 500
 color = "#ffffffd9"
 
-# The boot
+# The boot, where the questions are longer
+
+[[input]]
+mode = "splash"
+at = { anchor = "bottom", y = 100 }
+width = 460
+height = 38
+radius = "round"
+border = 1
+color = "#00000040"
+border_color = "#ffffff33"
+check_color = "#ffffff33"
+fail_color = "#ffffff33"
+caps_color = "#ffffff33"
+text_color = "#ffffffe6"
+font_size = 15
+weight = 500
+dot_size = 0.24
+align = "left"
+submit = true
+caps_icon = true
+shake = 14
+fail_text = "{error}"
 
 [[bar]]
 at = { anchor = "bottom", y = 160 }

@@ -24,7 +24,7 @@ use self::motion::Tween;
 use self::people::List;
 use crate::config::{
     Action, Anchor, Background, Bar, Button, Color, Config, Gradient, Icon, Image, Label, Mode,
-    Place, SCREENSHOT, Shadow, Shape, Stage, When,
+    Only, Place, SCREENSHOT, Shadow, Shape, Stage,
 };
 use crate::images::Images;
 use crate::template::{self, Variables};
@@ -183,7 +183,7 @@ impl Scene {
         macro_rules! add {
             ($list:ident, $kind:expr) => {
                 for (index, w) in config.$list.iter().enumerate() {
-                    if output.is(w.output.as_deref()) && w.mode.is_none_or(|m| m == mode) {
+                    if output.is(w.output.as_deref()) && w.mode.includes(&mode) {
                         let widget = Widget {
                             kind: $kind,
                             index,
@@ -307,7 +307,7 @@ impl Scene {
 impl Widget {
     fn is_wanted(&self, config: &Config, stage: Stage) -> bool {
         let index = self.index;
-        let when: Option<&When> = match self.kind {
+        let when: Option<&Only<Stage>> = match self.kind {
             Kind::Background(_) | Kind::Bar => None,
             Kind::Shape => config.shape.get(index).map(|w| &w.when),
             Kind::Image => config.image.get(index).map(|w| &w.when),
@@ -317,7 +317,7 @@ impl Widget {
             Kind::Label(_) => config.label.get(index).map(|w| &w.when),
             Kind::Input(_) => config.input.get(index).map(|w| &w.when),
         };
-        when.is_none_or(|when| when.includes(stage))
+        when.is_none_or(|when| when.includes(&stage))
     }
 
     /// What happens meanwhile isn't shown later.

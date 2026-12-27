@@ -4,9 +4,10 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
-use serde::de::{self, Visitor};
+use serde::de::{self, IntoDeserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 pub use greetlock_render::icon::Icon;
@@ -260,38 +261,54 @@ pub enum Stage {
     Choosing,
 }
 
-/// When a widget is shown: `"idle"` or `["idle", "asking"]`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct When(Option<Vec<Stage>>);
+/// Where or when a widget is shown: `"idle"` or `["idle", "asking"]`. Always if there is nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Only<T>(Option<Vec<T>>);
 
-impl When {
+impl<T> Default for Only<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T: PartialEq> Only<T> {
     #[must_use]
-    pub fn includes(&self, stage: Stage) -> bool {
-        self.0.as_ref().is_none_or(|stages| stages.contains(&stage))
+    pub fn includes(&self, one: &T) -> bool {
+        self.0.as_ref().is_none_or(|some| some.contains(one))
     }
 
     /// Says that it is shown then, and not always.
     #[must_use]
-    pub fn names(&self, stage: Stage) -> bool {
-        self.0.as_ref().is_some_and(|s| s.contains(&stage))
+    pub fn names(&self, one: &T) -> bool {
+        self.0.as_ref().is_some_and(|some| some.contains(one))
     }
 }
 
-impl<'de> Deserialize<'de> for When {
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Only<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(
-            untagged,
-            expecting = "\"idle\", \"asking\" or \"choosing\", or some of them in a list"
-        )]
-        enum Repr {
-            One(Stage),
-            Some(Vec<Stage>),
+        struct OnlyVisitor<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for OnlyVisitor<T> {
+            type Value = Vec<T>;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("one of the names, or a list of some")
+            }
+
+            // By these the errors say which names there are
+            fn visit_str<E: de::Error>(self, name: &str) -> Result<Vec<T>, E> {
+                T::deserialize(name.into_deserializer()).map(|one| vec![one])
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut names: A) -> Result<Vec<T>, A::Error> {
+                let mut some = Vec::new();
+                while let Some(one) = names.next_element()? {
+                    some.push(one);
+                }
+                Ok(some)
+            }
         }
-        Ok(Self(Some(match Repr::deserialize(deserializer)? {
-            Repr::One(stage) => vec![stage],
-            Repr::Some(stages) => stages,
-        })))
+        let some = deserializer.deserialize_any(OnlyVisitor(PhantomData))?;
+        Ok(Self(Some(some)))
     }
 }
 
@@ -401,7 +418,7 @@ impl Default for Shadow {
 pub struct Background {
     /// The name of an output, or the start of its description
     pub output: Option<String>,
-    pub mode: Option<Mode>,
+    pub mode: Only<Mode>,
     /// An image, or "screenshot" for the desktop, on the lock screen
     pub path: Option<String>,
     pub color: Gradient,
@@ -413,7 +430,7 @@ impl Default for Background {
     fn default() -> Self {
         Self {
             output: None,
-            mode: None,
+            mode: Only::default(),
             path: None,
             color: Gradient::solid(Color::new(17, 17, 17, 255)),
             blur: None,
@@ -428,8 +445,8 @@ pub const SCREENSHOT: &str = "screenshot";
 #[serde(deny_unknown_fields, default)]
 pub struct Shape {
     pub output: Option<String>,
-    pub mode: Option<Mode>,
-    pub when: When,
+    pub mode: Only<Mode>,
+    pub when: Only<Stage>,
     pub at: Place,
     pub width: Length,
     pub height: Length,
@@ -446,8 +463,8 @@ impl Default for Shape {
     fn default() -> Self {
         Self {
             output: None,
-            mode: None,
-            when: When::default(),
+            mode: Only::default(),
+            when: Only::default(),
             at: Place::default(),
             width: Length::Units(100.0),
             height: Length::Units(100.0),
@@ -540,8 +557,8 @@ impl<'de> Deserialize<'de> for Radius {
 #[serde(deny_unknown_fields, default)]
 pub struct Image {
     pub output: Option<String>,
-    pub mode: Option<Mode>,
-    pub when: When,
+    pub mode: Only<Mode>,
+    pub when: Only<Stage>,
     pub at: Place,
     pub path: String,
     /// The shorter side
@@ -558,8 +575,8 @@ impl Default for Image {
     fn default() -> Self {
         Self {
             output: None,
-            mode: None,
-            when: When::default(),
+            mode: Only::default(),
+            when: Only::default(),
             at: Place::default(),
             path: String::new(),
             size: 150.0,
@@ -578,8 +595,8 @@ impl Default for Image {
 #[serde(deny_unknown_fields, default)]
 pub struct Avatar {
     pub output: Option<String>,
-    pub mode: Option<Mode>,
-    pub when: When,
+    pub mode: Only<Mode>,
+    pub when: Only<Stage>,
     pub at: Place,
     pub size: f32,
     pub border: f32,
@@ -594,8 +611,8 @@ impl Default for Avatar {
     fn default() -> Self {
         Self {
             output: None,
-            mode: None,
-            when: When::default(),
+            mode: Only::default(),
+            when: Only::default(),
             at: Place::default(),
             size: 60.0,
             border: 0.0,
@@ -613,8 +630,8 @@ impl Default for Avatar {
 #[serde(deny_unknown_fields, default)]
 pub struct Users {
     pub output: Option<String>,
-    pub mode: Option<Mode>,
-    pub when: When,
+    pub mode: Only<Mode>,
+    pub when: Only<Stage>,
     pub at: Place,
     pub width: Length,
     /// Of each user
@@ -642,8 +659,8 @@ impl Default for Users {
     fn default() -> Self {
         Self {
             output: None,
-            mode: None,
-            when: When::default(),
+            mode: Only::default(),
+            when: Only::default(),
             at: Place::default(),
             width: Length::Units(300.0),
             row_height: 72.0,
@@ -668,8 +685,8 @@ impl Default for Users {
 #[serde(deny_unknown_fields, default)]
 pub struct Button {
     pub output: Option<String>,
-    pub mode: Option<Mode>,
-    pub when: When,
+    pub mode: Only<Mode>,
+    pub when: Only<Stage>,
     pub at: Place,
     pub size: f32,
     pub icon: Icon,
@@ -686,8 +703,8 @@ impl Default for Button {
     fn default() -> Self {
         Self {
             output: None,
-            mode: None,
-            when: When::default(),
+            mode: Only::default(),
+            when: Only::default(),
             at: Place::default(),
             size: 44.0,
             icon: Icon::PowerOff,
@@ -704,8 +721,8 @@ impl Default for Button {
 #[serde(deny_unknown_fields, default)]
 pub struct Label {
     pub output: Option<String>,
-    pub mode: Option<Mode>,
-    pub when: When,
+    pub mode: Only<Mode>,
+    pub when: Only<Stage>,
     pub at: Place,
     /// With variables, see `crate::template`
     pub text: String,
@@ -727,8 +744,8 @@ impl Default for Label {
     fn default() -> Self {
         Self {
             output: None,
-            mode: None,
-            when: When::default(),
+            mode: Only::default(),
+            when: Only::default(),
             at: Place::default(),
             text: String::new(),
             command: Vec::new(),
@@ -749,8 +766,8 @@ impl Default for Label {
 #[serde(deny_unknown_fields, default)]
 pub struct Input {
     pub output: Option<String>,
-    pub mode: Option<Mode>,
-    pub when: When,
+    pub mode: Only<Mode>,
+    pub when: Only<Stage>,
     pub at: Place,
     pub width: Length,
     pub height: Length,
@@ -793,8 +810,8 @@ impl Default for Input {
     fn default() -> Self {
         Self {
             output: None,
-            mode: None,
-            when: When::default(),
+            mode: Only::default(),
+            when: Only::default(),
             at: Place::default(),
             width: Length::Units(400.0),
             height: Length::Units(60.0),
@@ -972,7 +989,7 @@ mod tests {
                 config
                     .input
                     .iter()
-                    .any(|i| i.output.is_none() && i.mode.is_none_or(|m| m == mode)),
+                    .any(|i| i.output.is_none() && i.mode.includes(&mode)),
                 "a password field in {mode:?}"
             );
         }
@@ -986,8 +1003,8 @@ mod tests {
                 let mut fields = config.input.iter();
                 assert!(
                     fields.any(|i| i.output.is_none()
-                        && i.mode.is_none_or(|m| m == mode)
-                        && i.when.includes(Stage::Asking)),
+                        && i.mode.includes(&mode)
+                        && i.when.includes(&Stage::Asking)),
                     "a password field of {name} in {mode:?}"
                 );
             }
@@ -1025,12 +1042,14 @@ mod tests {
         let when =
             |text: &str| parse(&format!("[[label]]\n{text}")).map(|c| c.label[0].when.clone());
         let always = when("").unwrap();
-        assert!(always.includes(Stage::Idle) && !always.names(Stage::Idle));
+        assert!(always.includes(&Stage::Idle) && !always.names(&Stage::Idle));
         let one = when("when = \"idle\"").unwrap();
-        assert!(one.names(Stage::Idle) && !one.includes(Stage::Asking));
+        assert!(one.names(&Stage::Idle) && !one.includes(&Stage::Asking));
         let two = when("when = [\"idle\", \"choosing\"]").unwrap();
-        assert!(two.includes(Stage::Choosing) && !two.includes(Stage::Asking));
-        assert!(when("when = \"never\"").is_err());
+        assert!(two.includes(&Stage::Choosing) && !two.includes(&Stage::Asking));
+        let error = when("when = \"never\"").unwrap_err();
+        assert!(error.contains("choosing"), "{error}");
+        assert!(when("when = 1").is_err());
     }
 
     #[test]
