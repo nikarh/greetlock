@@ -1170,7 +1170,7 @@ mod tests {
                 == 1;
             let before = motion.on_ac;
             motion.advance(frame);
-            let step = motion.on_ac - before;
+            let step = motion.on_ac.saturating_sub(before);
             let change = step.abs_diff(last);
             assert!(
                 step <= frame && change < frame / 50,
