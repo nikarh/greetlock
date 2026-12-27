@@ -402,9 +402,14 @@ def the_plymouth_command(vm, film):
     # Only for root
     refused = vm.sh("plymouth --ping && plymouth display-message --text=hello; echo $?")
     assert refused != "0", "anybody can write on it"
-    vm.root("systemd-run -q --unit=asks sh -c 'plymouth ask-for-password --prompt=Secret > /run/answer'")
+    time.sleep(1)
+    # Not as a unit: a job of systemd's would make the splash look at everything again
+    vm.root("setsid -f sh -c 'exec plymouth ask-for-password --prompt=Secret > /run/answer 2>/dev/null < /dev/null'")
     film.until(asks, 5, "the question")
     film.enter(PASSWORD)
+    # The field takes the place of the bar, which would be in its middle
+    both = [s for _, s in film.pictures if asks(s) and s.at(780, 664) != s.at(780, 650)]
+    assert not both, "the bar shows through the field"
     vm.wait_for("test -s /run/answer")
     assert vm.root("cat /run/answer") == PASSWORD
     film.until(lambda screen: 396 <= (bar(screen) or 0) <= 400, 5, "the bar again")

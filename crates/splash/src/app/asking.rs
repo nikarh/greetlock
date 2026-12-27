@@ -130,6 +130,8 @@ impl App {
         self.failed_until = None;
         self.reveal = false;
         self.prompt = prompt;
+        // The bar and the step give way to it, or come back, in the same picture
+        self.news_changed();
         self.typed();
         self.redraw();
         if wrong {

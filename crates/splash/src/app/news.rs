@@ -81,6 +81,11 @@ impl App {
         self.news.next = Some(Instant::now());
     }
 
+    /// So that `show_news` looks before the next picture.
+    pub(super) fn news_changed(&mut self) {
+        self.news.next = Some(Instant::now());
+    }
+
     fn doing(&mut self, what: &'static str) {
         self.news.doing = what;
         self.show_message();
@@ -124,7 +129,7 @@ impl App {
 
     pub(super) fn percent(&mut self, percent: u8) {
         self.news.percent = Some(percent);
-        self.news.next = Some(Instant::now());
+        self.news_changed();
     }
 
     pub(super) fn journals(&self) -> impl Iterator<Item = &Journal> {

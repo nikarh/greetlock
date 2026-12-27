@@ -17,6 +17,8 @@ pub struct Journal {
     lines: VecDeque<String>,
 }
 
+const AUDIT: &[u8] = b" kernel: audit: type=";
+
 impl Journal {
     /// All of this boot, and what comes from now on.
     pub fn follow() -> Option<Self> {
@@ -86,8 +88,11 @@ impl Journal {
             }
             while let Some(end) = self.rest.iter().position(|b| *b == b'\n') {
                 let line: Vec<u8> = self.rest.drain(..=end).collect();
-                self.lines.push_back(readable(&line));
-                new = true;
+                // The kernel's copy of what the audit says, see `follow`
+                if !line.windows(AUDIT.len()).any(|part| part == AUDIT) {
+                    self.lines.push_back(readable(&line));
+                    new = true;
+                }
             }
         }
         let old = self.lines.len().saturating_sub(LINES);
