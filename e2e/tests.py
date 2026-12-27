@@ -1832,3 +1832,122 @@ def standby_knows_the_battery(d):
     d.wait(lambda screen: 10 < screen.at(0.05, 0.5)[0] < 60, 10, "it doesn't move when the machine is plugged in")
     d.unlock()
     d.vm.root("pkill -x greetlock")
+
+
+# At rest: the battery pays for whatever goes on while nobody looks. Counts, since they are the same on every machine
+
+# All that could want to do something all the time: a clock with seconds, a command, and a background that moves
+BUSY = """
+[[background]]
+shader = "/etc/greetlock/test.frag"
+animate = "always"
+
+[[label]]
+text = "{time:%H:%M:%S}"
+at = { anchor = "bottom", y = "40%" }
+
+[[label]]
+command = ["sh", "-c", "echo >> /tmp/runs-$USER; date +%S"]
+interval = 1
+at = { anchor = "bottom", y = "45%" }
+"""
+
+
+def busy(d):
+    shader("path = \"\"")(d)
+    d.vm.write("/etc/greetlock/config.toml", d.vm.root("cat /etc/greetlock/config.toml") + BUSY)
+
+
+def with_frames(prepare=lambda d: d.start()):
+    """sway writes down what it is told, so that frames can be counted."""
+    def prepared(d):
+        d.environment = "WAYLAND_DEBUG=server"
+        prepare(d)
+
+    return prepared
+
+
+def times_woken(d):
+    """How often each thread of greetlock has waited for something, and it came."""
+    pids = " ".join(d.vm.root("pgrep -x greetlock").split())
+    lines = d.vm.root(f"for p in {pids}; do grep -H ^voluntary /proc/$p/task/*/status; done; true").splitlines()
+    return {line.split(":")[0]: int(line.split()[-1]) for line in lines}
+
+
+def at_rest(d, seconds=60):
+    """How often greetlock is woken up in a minute, how many frames there are, and how often the command ran."""
+    log = f"/tmp/sway-{d.user}.log"
+    ran = f"cat /tmp/runs-{d.user} 2> /dev/null | wc -l"
+    size, runs, before = int(d.vm.root(f"cat {log} | wc -c")), int(d.vm.root(ran)), times_woken(d)
+    time.sleep(seconds)
+    after = times_woken(d)
+    woken = sum(count - before.get(thread, 0) for thread, count in after.items())
+    frames = int(d.vm.root(rf"tail -c +{size + 1} {log} | grep -cE 'wl_surface[@#][0-9]+\.commit' ; true"))
+    runs = int(d.vm.root(ran)) - runs
+    print(f"in {seconds} s: woken {woken} times, {frames} frames, {runs} commands")
+    return woken, frames, runs
+
+
+@test("rest", keeps_clean=False, prepare=with_frames(busy))
+def standby_does_nothing(d):
+    d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
+    d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
+    time.sleep(3)
+    woken, frames, runs = at_rest(d, 20)
+    expect(woken <= 2 and frames == 0 and runs == 0, f"new: woken {woken} times, {frames} frames, {runs} commands")
+    before = int(d.vm.root("cat /tmp/runs-alice | wc -l"))
+    d.lock()
+    d.vm.wait_for(f"test $(cat /tmp/runs-alice | wc -l) -ge {before + 3}", 5)
+    d.unlock()
+    for change in ["disable", "enable"] * 2:
+        d.run(f"swaymsg 'output Virtual-1 {change}'")
+        time.sleep(1)
+    time.sleep(2)
+    woken, frames, runs = at_rest(d)
+    expect(woken <= 2 and frames == 0 and runs == 0, f"later: woken {woken} times, {frames} frames, {runs} commands")
+    d.vm.root("pkill -x greetlock")
+
+
+@test("rest", keeps_clean=False, prepare=with_frames(busy))
+def nothing_happens_while_the_display_is_off(d):
+    d.lock()
+    time.sleep(1)
+    _, frames, runs = at_rest(d, 5)
+    expect(frames > 20 and runs >= 3, f"it doesn't move, so this can't tell: {frames} frames, {runs} commands")
+    d.run("swaymsg 'output Virtual-1 power off'")
+    time.sleep(3)
+    woken, frames, runs = at_rest(d)
+    expect(woken <= 3 and frames == 0 and runs == 0, f"woken {woken} times, {frames} frames, {runs} commands")
+    d.run("swaymsg 'output Virtual-1 power on'")
+    time.sleep(1)
+    _, frames, runs = at_rest(d, 5)
+    expect(frames > 20 and runs >= 3, f"it doesn't go on: {frames} frames, {runs} commands")
+    d.unlock()
+
+
+@test("rest", keeps_clean=False, prepare=with_frames())
+def a_locked_screen_rests(d):
+    d.lock()
+    time.sleep(3)
+    # The clock changes once
+    woken, frames, _ = at_rest(d)
+    expect(woken <= 12 and frames <= 2, f"woken {woken} times, {frames} frames")
+    d.unlock()
+
+
+@test("rest", compositors=("direct",), keeps_clean=False, prepare=lambda d: None)
+def the_login_screen_rests(d):
+    d.config = config() + BUSY.replace("[[background]]", "[[background]]\ncolor = \"#1e1f29\"")
+    with greeter_of(d):
+        d.user = "greeter"
+        d.vm.wait_for("test $(cat /tmp/runs-greeter | wc -l) -ge 3", 10)
+        # Another terminal is on the screen
+        d.vm.root("chvt 3")
+        time.sleep(3)
+        woken, _, runs = at_rest(d)
+        # Also for each device that the kernel says something about. The clock alone would be 60 times
+        expect(woken <= 20 and runs == 0, f"away: woken {woken} times, {runs} commands")
+        d.vm.root("chvt 1")
+        time.sleep(1)
+        _, _, runs = at_rest(d, 5)
+        expect(runs >= 3, "it doesn't go on")

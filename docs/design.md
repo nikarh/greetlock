@@ -190,6 +190,11 @@ the other on the thread that also hears the keys, so nothing there may wait: fil
 displays, `systemd` and PAM asked on threads of their own, which put the answer into a mailbox (`crates/os/src/mailbox.rs`).
 A still screen draws nothing.
 
+Nothing goes on while nobody can see it: in standby, with all displays off, or while another session is on them. A display
+that is off doesn't ask for another frame after the last one, and until one does no clock ticks, no command of a label runs
+and no background moves. What was due meanwhile happens when the display asks again, or when somebody wants the lock. The
+tests in the group `rest` of `e2e/tests.py` count how often greetlock is woken up in a minute, and its frames.
+
 - The background is mixed on the graphics card. Without one it is worked out once per size, on several cores.
 - Without a graphics card only what differs from the last picture in the same buffer is drawn again, row by row.
 - The first picture of a display that is plugged in while the screen is locked is prepared before the compositor asks for it.
