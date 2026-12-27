@@ -149,10 +149,10 @@ class Screen:
 
 
 class VM:
-    def __init__(self, name, backing=None, seed=False, memory="3G", cpus=2, disks=0, tpm=False):
+    def __init__(self, name, backing=None, seed=False, memory="3G", cpus=2, disks=0, tpm=False, cards=("virtio-gpu-pci",)):
         """`disks` more of them, of 64 MB. `tpm` is one in software, from e2e/qemu-modules.sh if it isn't installed."""
         self.name, self.backing, self.seed = name, backing, seed
-        self.disks, self.tpm = disks, tpm
+        self.disks, self.tpm, self.cards = disks, tpm, cards
         self.memory, self.cpus = memory, cpus
         self.dir = STATE / f"vm-{name}"
         self.disk = self.dir / "disk.qcow2"
@@ -189,11 +189,13 @@ class VM:
             "-drive", f"file={self.disk},if=none,id=system,discard=unmap,cache=unsafe",
             "-device", "virtio-blk-pci,drive=system,bootindex=1",
             "-netdev", f"user,id=net,hostfwd=tcp:127.0.0.1:{self.port}-:22", "-device", "virtio-net-pci,netdev=net",
-            "-vga", "none", "-device", "virtio-gpu-pci,xres=1280,yres=800", "-device", "virtio-keyboard-pci",
+            "-vga", "none", "-device", "virtio-keyboard-pci",
             "-device", "virtio-tablet-pci",
             "-display", "none", "-serial", f"file:{self.dir}/console.log",
             "-qmp", f"unix:{self.dir}/qmp.sock,server=on,wait=off",
         ]
+        for index, card in enumerate(self.cards):
+            args += ["-device", f"{card},id=card{index},xres=1280,yres=800"]
         if self.seed:
             seed = self.dir / "seed"
             seed.mkdir()
@@ -356,9 +358,9 @@ class VM:
             time.sleep(0.05)
             self.command("input-send-event", events=[{"type": "btn", "data": {"button": button, "down": down}}])
 
-    def screen(self, name="screen"):
+    def screen(self, name="screen", card=0):
         path = self.dir / f"{name}.ppm"
-        self.command("screendump", filename=str(path))
+        self.command("screendump", filename=str(path), device=f"card{card}")
         return Screen(path)
 
     def png(self, path):

@@ -36,12 +36,13 @@ def install(vm):
     vm.put(ROOT / "dist/splash/mkinitcpio", "/usr/lib/initcpio/install/greetlock-splash", "644")
     for unit in (ROOT / "dist/splash").glob("*.service"):
         vm.put(unit, f"/usr/lib/systemd/system/{unit.name}", "644")
-    dropin = "greetd.service.d/greetlock-splash.conf"
-    vm.put(ROOT / "dist/splash" / dropin, f"/usr/lib/systemd/system/{dropin}", "644")
+    for dropin in ["greetd.service.d/greetlock-splash.conf", "session-.scope.d/greetlock-splash.conf"]:
+        vm.put(ROOT / "dist/splash" / dropin, f"/usr/lib/systemd/system/{dropin}", "644")
     vm.root("cd /usr/lib/systemd/system; for name in quit quit-wait; do "
             "ln -sf greetlock-splash-quit.service plymouth-$name.service; done; "
             "ln -sf greetlock-splash.service plymouth-start.service; ln -sf greetlock-splash /usr/bin/plymouth; "
-            "ln -sf ../greetlock-splash-quit.service multi-user.target.wants/")
+            "ln -sf ../greetlock-splash-quit.service multi-user.target.wants/; "
+            "systemctl enable greetlock-splash-shutdown")
     vm.put(ROOT / "dist/config.toml", "/etc/greetlock/config.toml", "644")
     vm.root(f"sed -i 's/console=tty0 console=ttyS0,115200/{CMDLINE}/' /boot/grub/grub.cfg")
     vm.write("/usr/lib/initcpio/install/e2e", """build() {
@@ -125,6 +126,11 @@ def bar(screen):
     if not is_splash(screen) or asks(screen) or row[250] == BACKGROUND:
         return None
     return sum(color == DONE for color in row)
+
+
+def writes(screen, y):
+    """There is a line of text at this height, in the middle."""
+    return any(screen.at(x, int(y * screen.height) + line) != BACKGROUND for x in range(560, 720) for line in range(12))
 
 
 def is_login(screen):
@@ -359,6 +365,114 @@ def without_a_splash(vm, film):
 
 
 @test()
+def shutting_down(vm, film):
+    unit(vm, "slow.service", "[Unit]\nDescription=Something slow\n[Service]\nType=oneshot\nRemainAfterExit=yes\n"
+         "ExecStart=true\nExecStop=sleep 7\n")
+    vm.root("systemctl isolate graphical.target; systemctl start slow")
+    film.until(is_login, 30, "the login screen")
+    vm.events.clear()
+    film.pictures.clear()
+    vm.root("systemctl reboot", check=False)
+    film.until(lambda _: "RESET" in vm.events, 60, "the restart")
+    # For its journal
+    vm.wait_for("true", 60)
+    # The login screen has more on it
+    seen = [screen for _, screen in film.pictures if is_splash(screen) and not asks(screen)]
+    assert any(writes(screen, 0.89) and writes(screen, 0.93) for screen in seen), "it didn't say what it does"
+
+
+@test()
+def the_plymouth_command(vm, film):
+    """What others do with it: PackageKit's updates, scripts that ask for something."""
+    vm.root("systemctl stop greetd; loginctl terminate-user greeter; systemctl start greetlock-splash-shutdown", check=False)
+    film.until(is_splash, 10, "the splash")
+    vm.root("plymouth --ping; plymouth change-mode --updates; plymouth system-update --progress=50")
+    film.until(lambda screen: 246 <= (bar(screen) or 0) <= 250, 5, "the bar")
+    vm.root("plymouth system-update --progress=80")
+    film.until(lambda screen: 396 <= (bar(screen) or 0) <= 400, 5, "the bar")
+    # Only for root
+    refused = vm.sh("plymouth --ping && plymouth display-message --text=hello; echo $?")
+    assert refused != "0", "anybody can write on it"
+    vm.root("systemd-run -q --unit=asks sh -c 'plymouth ask-for-password --prompt=Secret > /run/answer'")
+    film.until(asks, 5, "the question")
+    film.enter(PASSWORD)
+    vm.wait_for("test -s /run/answer")
+    assert vm.root("cat /run/answer") == PASSWORD
+    film.until(lambda screen: 396 <= (bar(screen) or 0) <= 400, 5, "the bar again")
+    vm.root("plymouth quit")
+    vm.wait_for("! pgrep -x greetlock-splas")
+
+
+def kernel_options(vm, options):
+    vm.root(f"sed -i 's/{CMDLINE}/{options} {CMDLINE}/' /boot/grub/grub.cfg")
+
+
+def late_driver(vm):
+    encrypt(vm, [PASSWORD])
+    vm.write("/etc/modprobe.d/late.conf", "blacklist bochs\n")
+    unit(vm, "late.service", "[Unit]\nDefaultDependencies=no\nAfter=greetlock-splash.service\n"
+         "[Service]\nExecStart=sh -c 'sleep 5; modprobe bochs'\n", initrd=True)
+    build_image(vm)
+
+
+@test(disks=1, cards=("VGA",))
+def the_driver_replaces_the_firmware(vm, film):
+    """In the middle of the password. What was typed stays."""
+    vm.root("sed -i 's/gfxpayload=keep/gfxpayload=1280x800x32/' /boot/grub/grub.cfg")
+    late_driver(vm)
+    film.restart()
+    film.until(asks, 30, "the question")
+    vm.type(PASSWORD[:5])
+    film.during(7)
+    film.still()
+    vm.type(PASSWORD[5:])
+    film.during(0.5)
+    vm.press("ret")
+    film.until(is_login, 40, "the login screen")
+    vm.wait_for("test -b /dev/mapper/secret0")
+    displays = vm.root("journalctl -b -o cat -u greetlock-splash | grep ' is '")
+    assert displays.count("1280x800") == 2, displays
+
+
+@test(disks=1, cards=("VGA",))
+def there_is_no_display_at_first(vm, film):
+    late_driver(vm)
+    film.restart()
+    film.until(asks, 30, "the question")
+    film.enter(PASSWORD)
+    film.until(is_login, 40, "the login screen")
+    vm.wait_for("test -b /dev/mapper/secret0")
+
+
+@test(disks=1, cards=("virtio-gpu-pci", "virtio-gpu-pci"))
+def two_cards(vm, film):
+    encrypt(vm, [PASSWORD])
+    build_image(vm)
+    film.restart()
+    film.until(asks, 30, "the question")
+    vm.type("abc")
+    film.during(1)
+    first, second = film.still(), vm.screen("second", card=1)
+    assert first.pixels == second.pixels
+    film.pictures.append((99, second))
+
+
+@test(disks=1)
+def a_panel_on_its_side(vm, film):
+    encrypt(vm, [PASSWORD])
+    kernel_options(vm, "video=Virtual-1:panel_orientation=left_side_up")
+    build_image(vm)
+    film.restart()
+    # The field is near the right edge, where the lower one is for who looks at it, and the clock on the left
+    film.until(lambda s: s.at(0.02, 0.5) == BACKGROUND and s.at(1060, 200) != BACKGROUND, 30, "the question")
+    screen = film.still()
+    clock = [screen.at(x, y) for x in range(0, 400, 2) for y in range(200, 600, 2)]
+    assert sum(c != BACKGROUND for c in clock) > 1000
+    film.enter(PASSWORD)
+    vm.wait_for("test -b /dev/mapper/secret0", 40)
+
+
+@test()
 def a_login_screen_that_cannot_start(vm, film):
     unit(vm, "broken.service", "[Unit]\nDescription=Something important\nBefore=greetd.service\n[Service]\n"
          "Type=oneshot\nExecStart=sh -c 'echo the reason why; sleep 2; exit 3'\n[Install]\nRequiredBy=greetd.service\n")
@@ -422,7 +536,7 @@ def run_test(image, function, options):
                 function(vm, film)
             finally:
                 with contextlib.suppress(Exception):
-                    journal = vm.root("journalctl -b --no-pager -o short-monotonic; systemctl show greetlock-splash -p CPUUsageNSec; cat /var/lib/greetlock-splash/*", check=False, timeout=10)
+                    journal = vm.root("journalctl --no-pager -o short-monotonic; systemctl show greetlock-splash -p CPUUsageNSec; cat /var/lib/greetlock-splash/*", check=False, timeout=10)
                     (FILMS / f"{name}.log").write_text(journal)
                 if film.pictures:
                     film.sheet(FILMS / f"{name}.png")
