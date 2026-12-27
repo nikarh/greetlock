@@ -72,7 +72,7 @@ impl Stages {
         let mut lists = config.users.iter().filter(|u| u.mode.includes(&mode));
         Self {
             idle: fields.all(|i| !i.when.includes(&Stage::Idle)),
-            choosing: lists.any(|u| u.when.names(&Stage::Choosing)),
+            choosing: lists.any(|u| u.when.includes(&Stage::Choosing)),
         }
     }
 }
@@ -318,6 +318,7 @@ impl Core {
             Action::Ask => return self.ask(),
             Action::Submit => return self.submit(),
             Action::User(index) => return self.pick(index),
+            Action::Look(index) => return self.look_at(index),
             Action::NextUser => return self.move_user(true),
             Action::PreviousUser => return self.move_user(false),
             Action::NextSession => return self.move_session(true),
@@ -376,6 +377,20 @@ impl Core {
             }
         } else {
             self.choose();
+        }
+    }
+
+    /// The wheel or two fingers, while everybody is shown: so many further, but not around.
+    pub fn scroll(&mut self, by: isize) {
+        if self.phase == Phase::Locked && self.state.stage == Stage::Choosing {
+            let last = self.people.users.len().saturating_sub(1);
+            self.look_at(self.people.selected.saturating_add_signed(by).min(last));
+        }
+    }
+
+    fn look_at(&mut self, index: usize) {
+        if index < self.people.users.len() && index != self.people.selected && !self.people.asked {
+            self.select_user(index);
         }
     }
 
@@ -609,6 +624,9 @@ impl Core {
             (Stage::Choosing, Key::Escape) if self.is_lock() => return self.rest(),
             // Nobody has seen yet who it would be for
             (Stage::Idle, Key::Enter) => return self.ask(),
+            // They are side by side
+            (Stage::Choosing, Key::Left) => return self.move_user(false),
+            (Stage::Choosing, Key::Right) => return self.move_user(true),
             (Stage::Idle | Stage::Asking, Key::Up | Key::Down) => self.choose(),
             (Stage::Idle | Stage::Choosing, Key::Character(_))
                 if self.state.field.status != Status::Switch =>

@@ -11,7 +11,7 @@ use serde::de::{self, IntoDeserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 pub use greetlock_render::icon::Icon;
-pub use greetlock_render::style::{Align, Blur, Color, Gradient};
+pub use greetlock_render::style::{Align, Blur, Color, Glow, Gradient};
 
 pub const PATH: &str = "/etc/greetlock/config.toml";
 /// Also what is used when the file is missing or broken: a lock screen has to lock.
@@ -276,12 +276,6 @@ impl<T: PartialEq> Only<T> {
     pub fn includes(&self, one: &T) -> bool {
         self.0.as_ref().is_none_or(|some| some.contains(one))
     }
-
-    /// Says that it is shown then, and not always.
-    #[must_use]
-    pub fn names(&self, one: &T) -> bool {
-        self.0.as_ref().is_some_and(|some| some.contains(one))
-    }
 }
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Only<T> {
@@ -336,11 +330,13 @@ pub struct Place {
     pub y: Length,
 }
 
-/// The same on every display, see `physical`, or a part of the output: `12` or `"12%"`.
+/// The same on every display, see `physical`, or a part of the output, or both: `12`, `"12%"` or `"12% + 40"`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Length {
     Units(f32),
     Percent(f32),
+    /// Percent and units
+    Sum(f32, f32),
 }
 
 impl Default for Length {
@@ -356,7 +352,27 @@ impl Length {
         match self {
             Self::Units(units) => units * scale,
             Self::Percent(percent) => whole * percent / 100.0,
+            Self::Sum(percent, units) => whole * percent / 100.0 + units * scale,
         }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let number = |text: &str| {
+            let number = text.trim().parse::<f32>().ok();
+            number.filter(|number| number.is_finite())
+        };
+        let (percent, rest) = text.split_once('%')?;
+        let percent = number(percent)?;
+        let rest = rest.trim();
+        if rest.is_empty() {
+            return Some(Self::Percent(percent));
+        }
+        let units = match (rest.strip_prefix('+'), rest.strip_prefix('-')) {
+            (Some(units), _) => number(units)?,
+            (_, Some(units)) => -number(units)?,
+            _ => return None,
+        };
+        Some(Self::Sum(percent, units))
     }
 }
 
@@ -367,7 +383,7 @@ impl<'de> Deserialize<'de> for Length {
             type Value = Length;
 
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("a number or a percentage like \"12%\"")
+                f.write_str("a number, a percentage like \"12%\", or both: \"12% + 40\"")
             }
 
             #[allow(clippy::cast_precision_loss)]
@@ -381,11 +397,7 @@ impl<'de> Deserialize<'de> for Length {
             }
 
             fn visit_str<E: de::Error>(self, value: &str) -> Result<Length, E> {
-                value
-                    .strip_suffix('%')
-                    .and_then(|number| number.trim().parse::<f32>().ok())
-                    .filter(|number| number.is_finite())
-                    .map(Length::Percent)
+                Length::parse(value)
                     .ok_or_else(|| E::invalid_value(de::Unexpected::Str(value), &self))
             }
         }
@@ -422,6 +434,8 @@ pub struct Background {
     /// An image, or "screenshot" for the desktop, on the lock screen
     pub path: Option<String>,
     pub color: Gradient,
+    /// Lights on top of the color
+    pub glow: Vec<Glow>,
     pub blur: Option<Blur>,
     pub z: i32,
 }
@@ -433,6 +447,7 @@ impl Default for Background {
             mode: Only::default(),
             path: None,
             color: Gradient::solid(Color::new(17, 17, 17, 255)),
+            glow: Vec::new(),
             blur: None,
             z: -100,
         }
@@ -625,7 +640,7 @@ impl Default for Avatar {
     }
 }
 
-/// The list of all users, one below the other. A click on one selects them.
+/// Everybody side by side while somebody is chosen, and otherwise only who is, in the middle.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Users {
@@ -633,17 +648,15 @@ pub struct Users {
     pub mode: Only<Mode>,
     pub when: Only<Stage>,
     pub at: Place,
-    pub width: Length,
-    /// Of each user
-    pub row_height: f32,
-    /// How many are shown at once. The others come when the selection gets there
-    pub rows: usize,
     /// Of the pictures
     pub size: f32,
-    pub radius: Radius,
-    /// Behind the selected one
+    /// From one to the next
+    pub step: f32,
+    /// How many are shown at once, if there is room for them. The others come when the selection gets there
+    pub columns: usize,
+    /// Around the selected one
     pub selected_color: Color,
-    /// Behind the one under the pointer
+    /// Around the one under the pointer, and behind the arrows to those that aren't shown
     pub hover_color: Color,
     /// Of the mark on who is logged in
     pub mark_color: Color,
@@ -662,16 +675,14 @@ impl Default for Users {
             mode: Only::default(),
             when: Only::default(),
             at: Place::default(),
-            width: Length::Units(300.0),
-            row_height: 72.0,
-            rows: 6,
-            size: 56.0,
-            radius: Radius::Round,
-            selected_color: Color::new(255, 255, 255, 51),
-            hover_color: Color::new(255, 255, 255, 26),
+            size: 72.0,
+            step: 124.0,
+            columns: 7,
+            selected_color: Color::new(255, 255, 255, 230),
+            hover_color: Color::new(255, 255, 255, 90),
             mark_color: Color::new(255, 149, 0, 255),
             font: None,
-            font_size: 20.0,
+            font_size: 18.0,
             weight: 600,
             color: Color::new(255, 255, 255, 255),
             shadow: None,
@@ -860,6 +871,9 @@ pub enum Action {
     /// One of the list, by their number
     #[serde(skip)]
     User(usize),
+    /// Only selects them, so that others get into view
+    #[serde(skip)]
+    Look(usize),
     Suspend,
     Reboot,
     PowerOff,
@@ -1042,9 +1056,9 @@ mod tests {
         let when =
             |text: &str| parse(&format!("[[label]]\n{text}")).map(|c| c.label[0].when.clone());
         let always = when("").unwrap();
-        assert!(always.includes(&Stage::Idle) && !always.names(&Stage::Idle));
+        assert!(always.includes(&Stage::Idle) && always.includes(&Stage::Choosing));
         let one = when("when = \"idle\"").unwrap();
-        assert!(one.names(&Stage::Idle) && !one.includes(&Stage::Asking));
+        assert!(one.includes(&Stage::Idle) && !one.includes(&Stage::Asking));
         let two = when("when = [\"idle\", \"choosing\"]").unwrap();
         assert!(two.includes(&Stage::Choosing) && !two.includes(&Stage::Asking));
         let error = when("when = \"never\"").unwrap_err();
@@ -1078,7 +1092,18 @@ mod tests {
         assert!((shape.width.resolve(1000.0, 2.0) - 500.0).abs() < f32::EPSILON);
         assert!((shape.height.resolve(1000.0, 2.0) - 40.0).abs() < f32::EPSILON);
         assert_eq!(shape.at.y, Length::Percent(-5.0));
-        assert!(parse("[[shape]]\nwidth = \"50\"").is_err());
+        for (text, length) in [
+            ("5% + 20", Length::Sum(5.0, 20.0)),
+            ("5%-2.5", Length::Sum(5.0, -2.5)),
+        ] {
+            let config = parse(&format!("[[shape]]\nwidth = \"{text}\"")).unwrap();
+            assert_eq!(config.shape[0].width, length);
+        }
+        assert!((Length::Sum(5.0, 20.0).resolve(1000.0, 2.0) - 90.0).abs() < f32::EPSILON);
+        for wrong in ["50", "50% 20", "50% +", "20 + 50%", "50% + 1%"] {
+            let error = parse(&format!("[[shape]]\nwidth = \"{wrong}\""));
+            assert!(error.is_err(), "{wrong}");
+        }
         assert!(parse("[[shape]]\nwidth = \"NaN%\"").is_err());
     }
 

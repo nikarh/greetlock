@@ -105,7 +105,7 @@ themes. What makes one work differently from another are the widgets: they can b
 stages are in `src/ui/core.rs`, and it only goes to those that the theme has something for. In a theme without any, the
 password is asked for all the time.
 
-Who is clicked on in the list is asked for the password wherever that has to happen (see above): on the lock screen that is
+Whoever is clicked on is asked for the password wherever that has to happen (see above): on the lock screen that is
 always somewhere else, so it goes there at once.
 
 ## Drawing

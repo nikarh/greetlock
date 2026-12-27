@@ -309,6 +309,7 @@ impl Direct {
                     self.cursor.moved_to(to);
                     self.pointed();
                 }
+                input::Event::Scrolled(by) => self.core.scroll(by),
                 input::Event::Clicked => self.click(self.cursor.at()),
                 input::Event::Touched(at) => self.click(self.cursor.place(at)),
             }

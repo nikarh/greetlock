@@ -11,7 +11,7 @@ use greetlock_keys::{Key, Keys, Layout};
 use greetlock_scene::config::Config;
 use input::event::device::DeviceEvent;
 use input::event::keyboard::{KeyState, KeyboardEventTrait};
-use input::event::pointer::{ButtonState, PointerEvent};
+use input::event::pointer::{Axis, ButtonState, PointerEvent, PointerScrollEvent};
 use input::event::touch::{TouchEvent, TouchEventPosition};
 use input::event::{EventTrait, KeyboardEvent};
 use input::{Device, DeviceCapability, Led, Libinput, LibinputInterface};
@@ -19,6 +19,7 @@ use input::{Device, DeviceCapability, Led, Libinput, LibinputInterface};
 use super::Seat;
 use crate::keymap;
 use crate::login1;
+use crate::ui::Scroll;
 
 const LEFT_BUTTON: u32 = 0x110;
 /// F1 to F10, which have codes in a row, and the two that came later.
@@ -26,6 +27,8 @@ const F1: u32 = 59;
 const F10: u32 = 68;
 const F11: u32 = 87;
 const F12: u32 = 88;
+
+const AXES: [Axis; 2] = [Axis::Vertical, Axis::Horizontal];
 
 const DELAY: Duration = Duration::from_millis(400);
 const INTERVAL: Duration = Duration::from_millis(40);
@@ -42,6 +45,8 @@ pub enum Event {
     /// To a place between 0 and 1
     MovedTo((f32, f32)),
     Clicked,
+    /// So many steps down or to the right
+    Scrolled(isize),
     /// At a place between 0 and 1
     Touched((f32, f32)),
 }
@@ -74,6 +79,7 @@ pub struct Input {
     keyboards: Vec<Device>,
     keys: Keys,
     repeat: Option<Repeat>,
+    scroll: Scroll,
 }
 
 impl Input {
@@ -87,6 +93,7 @@ impl Input {
             keyboards: Vec::new(),
             keys: keys(config),
             repeat: None,
+            scroll: Scroll::default(),
         })
     }
 
@@ -149,6 +156,14 @@ impl Input {
                 {
                     events.push(Event::Clicked);
                 }
+                input::Event::Pointer(PointerEvent::ScrollWheel(event)) => {
+                    let by = |axis| event.has_axis(axis).then(|| event.scroll_value_v120(axis));
+                    self.scrolled(AXES.map(by), Scroll::NOTCH, &mut events);
+                }
+                input::Event::Pointer(PointerEvent::ScrollFinger(event)) => {
+                    let by = |axis| event.has_axis(axis).then(|| event.scroll_value(axis));
+                    self.scrolled(AXES.map(by), Scroll::FINGERS, &mut events);
+                }
                 input::Event::Touch(TouchEvent::Down(event)) => {
                     let (x, y) = (event.x_transformed(1), event.y_transformed(1));
                     events.push(Event::Touched((x as f32, y as f32)));
@@ -157,6 +172,15 @@ impl Input {
             }
         }
         Ok(events)
+    }
+
+    fn scrolled(&mut self, by: [Option<f64>; 2], step: f64, events: &mut Vec<Event>) {
+        for by in by.into_iter().flatten() {
+            let steps = self.scroll.add(by, step);
+            if steps != 0 {
+                events.push(Event::Scrolled(steps));
+            }
+        }
     }
 
     fn added(&mut self, mut device: Device) {

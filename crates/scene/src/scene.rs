@@ -21,7 +21,7 @@ use greetlock_render::{Bitmap, Op, Pixels, Rect};
 
 use self::field::InputView;
 use self::motion::Tween;
-use self::people::List;
+use self::people::{Letters, Row};
 use crate::config::{
     Action, Anchor, Background, Bar, Button, Color, Config, Gradient, Icon, Image, Label, Mode,
     Only, Place, SCREENSHOT, Shadow, Shape, Stage,
@@ -130,8 +130,8 @@ enum Kind {
     Background(Colors),
     Shape,
     Image,
-    Avatar(Cached),
-    Users(List),
+    Avatar(Letters),
+    Users(Row),
     Button,
     Label(Cached),
     Bar,
@@ -197,8 +197,8 @@ impl Scene {
         add!(background, Kind::Background(Colors::default()));
         add!(shape, Kind::Shape);
         add!(image, Kind::Image);
-        add!(avatar, Kind::Avatar(Cached::default()));
-        add!(users, Kind::Users(List::default()));
+        add!(avatar, Kind::Avatar(Letters::default()));
+        add!(users, Kind::Users(Row::default()));
         add!(button, Kind::Button);
         add!(label, Kind::Label(Cached::default()));
         for (index, w) in config.bar.iter().enumerate() {
@@ -339,15 +339,13 @@ impl Widget {
             }
             Kind::Shape => config.shape.get(index).and_then(|w| shape(w, frame)),
             Kind::Image => config.image.get(index).and_then(|w| image(w, frame)),
-            Kind::Avatar(letter) => {
+            Kind::Avatar(letters) => {
                 let widget = config.avatar.get(index);
-                widget.and_then(|w| people::avatar(w, letter, frame))
+                widget.and_then(|w| people::avatar(w, letters, frame))
             }
-            Kind::Users(list) => {
-                if let Some(widget) = config.users.get(index) {
-                    list.draw(widget, clicks, frame);
-                }
-                None
+            Kind::Users(row) => {
+                let widget = config.users.get(index);
+                return widget.is_some_and(|w| row.draw(w, clicks, frame));
             }
             Kind::Button => config.button.get(index).and_then(|w| button(w, frame)),
             Kind::Label(cached) => {
@@ -404,10 +402,10 @@ fn shadow_op(shadow: Shadow, rect: Rect, radius: f32, scale: f32) -> Op {
 struct Colors(Option<((u32, u32), Rc<Bitmap>)>);
 
 impl Colors {
-    fn get(&mut self, gradient: &Gradient, size: (u32, u32)) -> Rc<Bitmap> {
+    fn get(&mut self, background: &Background, size: (u32, u32)) -> Rc<Bitmap> {
         self.0.take_if(|(known, _)| *known != size);
         let new = || {
-            let pixels = Pixels::gradient(size, gradient);
+            let pixels = Pixels::gradient(size, &background.color, &background.glow);
             (size, Rc::new(Bitmap::from(pixels)))
         };
         self.0.get_or_insert_with(new).1.clone()
@@ -421,10 +419,11 @@ fn background(background: &Background, colors: &mut Colors, frame: &mut Frame) {
         Some(path) => frame.tools.images.get(path),
         None => None,
     };
-    if bitmap.is_none() && background.color.colors().len() > 1 {
+    let plain = background.color.colors().len() < 2 && background.glow.is_empty();
+    if bitmap.is_none() && !plain {
         let size = (frame.size.width, frame.size.height);
         return frame.ops.push(Op::Image {
-            bitmap: colors.get(&background.color, size),
+            bitmap: colors.get(background, size),
             rect: all,
             radius: 0.0,
             opacity: 1.0,
@@ -877,29 +876,103 @@ mod tests {
         assert!(!screen.scene.is_animating());
     }
 
+    /// Three of them fit next to each other: at 400, 500 and 600.
+    fn choosing(count: usize) -> Screen {
+        let mut screen = Screen::new(
+            "[animation]\nstages = { ms = 100 }\n[[users]]\ncolumns = 3\nstep = 100\nsize = 60",
+        );
+        screen.state.people = people(count);
+        screen.state.stage = Stage::Choosing;
+        screen
+    }
+
     #[test]
     fn a_click_selects_who_is_there() {
-        let mut screen = Screen::new("[[users]]\nrows = 3\nrow_height = 50");
-        screen.state.people = people(5);
+        let mut screen = choosing(5);
         screen.draw(0);
-        let at = |screen: &Screen, y| screen.scene.action_at(500.0, y);
-        assert_eq!(at(&screen, 170.0), None);
-        assert_eq!(at(&screen, 180.0), Some(Action::User(0)));
-        assert_eq!(at(&screen, 320.0), Some(Action::User(2)));
-        assert_eq!(at(&screen, 330.0), None);
+        assert!(!screen.scene.is_animating());
+        let at = |screen: &Screen, x| screen.scene.action_at(x, 240.0);
+        assert_eq!(at(&screen, 400.0), Some(Action::User(0)));
+        assert_eq!(at(&screen, 600.0), Some(Action::User(2)));
+        // An arrow only to where there are more
+        assert_eq!(at(&screen, 335.0), None);
+        assert_eq!(at(&screen, 665.0), Some(Action::Look(4)));
         // The others come into view when they are selected
         for (selected, first) in [(3, 1), (4, 2), (3, 2), (2, 2), (1, 1), (0, 0)] {
             screen.state.selected = selected;
             screen.draw(0);
-            assert_eq!(at(&screen, 180.0), Some(Action::User(first)), "{selected}");
+            screen.draw(100);
+            assert_eq!(at(&screen, 400.0), Some(Action::User(first)), "{selected}");
+            let back = (first > 0).then_some(Action::Look(0));
+            assert_eq!(at(&screen, 335.0), back, "{selected}");
+            assert_eq!(at(&screen, 665.0).is_some(), first < 2, "{selected}");
         }
         screen.state.people.truncate(1);
         screen.draw(0);
-        assert_eq!(at(&screen, 250.0), Some(Action::User(0)));
+        assert_eq!(at(&screen, 500.0), Some(Action::User(0)));
+        assert_eq!(at(&screen, 400.0), None);
         screen.state.people.clear();
+        screen.draw(0);
+        assert_eq!(at(&screen, 500.0), None);
+    }
+
+    #[test]
+    fn who_was_chosen_comes_to_the_middle_without_another_size() {
+        let mut screen = choosing(3);
+        screen.state.selected = 2;
+        let faces = |ops: &[Op]| -> Vec<Rect> {
+            let rects = ops.iter().filter_map(|op| match op {
+                Op::Image { rect, radius, .. } if *radius > 0.0 => Some(*rect),
+                _ => None,
+            });
+            rects.collect()
+        };
+        let before = faces(&screen.draw(0));
+        assert_eq!(
+            before.iter().map(|r| r.x).collect::<Vec<_>>(),
+            [370.0, 470.0, 570.0]
+        );
+        screen.state.stage = Stage::Asking;
+        screen.draw(0);
+        let between = faces(&screen.draw(30));
+        let last = between.last().unwrap().x;
+        assert!(last > 470.0 && last < 570.0, "{last}");
+        let after = faces(&screen.draw(100));
+        assert_eq!(
+            after,
+            [Rect {
+                x: 470.0,
+                ..before[2]
+            }]
+        );
+        assert!(!screen.scene.is_animating());
+        let action = |screen: &Screen, x| screen.scene.action_at(x, 240.0);
+        assert_eq!(action(&screen, 500.0), Some(Action::ChooseUser));
+        assert_eq!(action(&screen, 600.0), None);
+        // Nobody else to choose
+        screen.state.people.truncate(1);
         screen.state.selected = 0;
         screen.draw(0);
-        assert_eq!(at(&screen, 250.0), None);
+        assert_eq!(action(&screen, 500.0), None);
+    }
+
+    #[test]
+    fn long_names_are_cut_only_next_to_others() {
+        let mut screen = choosing(3);
+        screen.state.people[1].name = "Bartholomew Featherstonehaugh".into();
+        screen.state.selected = 1;
+        let widest = |ops: &[Op]| {
+            let widths = ops.iter().filter_map(|op| match op {
+                Op::Image { rect, radius, .. } if *radius == 0.0 => Some(rect.width),
+                _ => None,
+            });
+            widths.fold(0.0, f32::max)
+        };
+        let next_to_others = widest(&screen.draw(0));
+        assert!(next_to_others <= 100.0, "{next_to_others}");
+        screen.state.stage = Stage::Asking;
+        screen.draw(0);
+        assert!(widest(&screen.draw(200)) > 150.0);
     }
 
     #[test]

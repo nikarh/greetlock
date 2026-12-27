@@ -35,7 +35,7 @@ On Hyprland set `misc:allow_session_lock_restore = true`. Without it a lock scre
 |---|---|
 | Enter | check the password, or switch to the selected user |
 | Up, Down | another user |
-| Left, Right | another session, on the login screen |
+| Left, Right | another session, on the login screen. In a row of users another user |
 | Escape, Ctrl+U, Ctrl+Backspace | delete everything |
 | Escape on an empty field | back to your own lock screen or session |
 
@@ -116,7 +116,7 @@ systemd's own prompt is there, on the text console. How it works is in [docs/boo
 ## Switch the user
 
 Up and Down on the lock screen select somebody else, Enter goes there: to their locked session, or to a login screen if
-they have none. Escape on that one goes back. With the theme `mac` a click on the picture opens a list of everybody, and
+they have none. Escape on that one goes back. With the theme `mac` a click on the picture shows everybody, and
 a click on somebody goes there. Passwords are only ever typed into a program of the user they belong to,
 or into the login screen: your lock screen never sees the ones of others.
 
@@ -160,17 +160,18 @@ config itself has.
 
 - `default`: a clock and a field in the middle, for the keyboard.
 - `mac`: the picture and the name of who locked the screen. The field appears with the first key or a click, and a
-  click on the picture shows everybody, with a mark on who is logged in. The login screen starts with that list, and has
+  click on the picture shows everybody side by side, with a mark on who is logged in. More than seven, or than fit on
+  the screen, scroll with the wheel, the keys or the arrows at the ends. The login screen starts with them, and has
   buttons to suspend, restart and turn off. It looks best with the font Inter (`inter-font` on Arch); without it the
   default font takes its place.
 
 Pictures come from `/var/lib/AccountsService/icons/`, where the settings of GNOME and KDE put them, and your own on your
-lock screen also from `~/.face`. Who has none gets the first letter of the name.
+lock screen also from `~/.face`. Who has none gets the first letters of their names.
 
 ### Sizes and colors
 
 Sizes are fifths of a millimeter, so that `size = 20` is a text of 4 mm and a `width` of 500 is 10 cm on every display,
-whatever resolution it has and whatever scale your desktop has for it. Or they are parts of the screen like `"12%"`.
+whatever resolution it has and whatever scale your desktop has for it. Or they are parts of the screen like `"12%"`, or both: `"12% + 40"`.
 Colors are `"#rrggbb"` or `"#rrggbbaa"`. A border color can be a gradient: `{ colors = ["#bd93f9", "#ff79c6"], angle =
 45 }`.
 
@@ -226,24 +227,24 @@ as many as you like. All of them have:
 | `output` | only there: the name, or the start of the description |
 | `mode` | only on the `"lock"`, `"greeter"` or `"splash"` screen, or on some of them: `["lock", "greeter"]` |
 | `z` | what is in front, higher is closer |
-| `when` | only while nobody does anything (`"idle"`), the password is asked for (`"asking"`) or the list of users is open (`"choosing"`), or some of them: `["idle", "asking"]`. Not for the background and the bar |
+| `when` | only while nobody does anything (`"idle"`), the password is asked for (`"asking"`) or everybody is shown (`"choosing"`), or some of them: `["idle", "asking"]`. Not for the background and the bar |
 
-There is an idle stage only if the `[[input]]` isn't shown then, and a list only if there is a `[[users]]` for `"choosing"`.
+There is an idle stage only if the `[[input]]` isn't shown then, and one to choose only if there is a `[[users]]` for `"choosing"`.
 
 All but the background have `at = { anchor = "bottom", x = 0, y = "12%" }`: the distance from an edge (`top`, `bottom`,
 `left`, `right`), a corner (`top-left`, …) or the `center`. Shapes, images, avatars, buttons and labels can have
-`on_click`: `next-user`, `previous-user`, `choose-user` (opens the list), `ask` (shows the field), `submit`, `next-session`,
+`on_click`: `next-user`, `previous-user`, `choose-user` (shows everybody), `ask` (shows the field), `submit`, `next-session`,
 `previous-session`, `suspend`, `reboot`, `power-off`.
 
-- **background**: `color`, also a gradient, `path` (PNG, JPEG or WebP, or `"screenshot"` for the desktop), `blur = { passes, size, noise,
+- **background**: `color`, also a gradient, `glow = [{ x, y, size, color }]`, lights on it with places and sizes in percent, `path` (PNG, JPEG or WebP, or `"screenshot"` for the desktop), `blur = { passes, size, noise,
   contrast, brightness, vibrancy, vibrancy_darkness }`.
 - **shape**: `width`, `height`, `color`, `radius` (or `"round"`), `border`, `border_color`, `shadow = { size, color, x, y }`.
 - **image**: `path` (`{user}` is the login name), `size` of the shorter side, `radius`, `border`, `border_color`, `shadow`.
 - **avatar**: the picture of the selected user in a circle. `size`, `border`, `border_color`, `font`, `shadow`.
-- **users**: everybody, one below the other. `width`, `row_height`, `rows` (how many are shown at once), `size` of the
-  pictures, `radius`, `selected_color`, `hover_color`, `mark_color` (who is logged in), `font`, `font_size`, `weight`, `color`,
-  `shadow`.
-- **button**: `icon` (`power-off`, `reboot`, `suspend`, `submit`, `caps-lock`, `check`) in a circle, `size`, `icon_color`,
+- **users**: who logs in, and everybody side by side while that is chosen. `size` of the pictures, `step` from one to
+  the next, `columns` (how many are shown at once, at most), `selected_color`, `hover_color`, `mark_color` (who is logged
+  in), `font`, `font_size`, `weight`, `color`, `shadow`.
+- **button**: `icon` (`power-off`, `reboot`, `suspend`, `submit`, `caps-lock`, `check`, `previous`, `next`) in a circle, `size`, `icon_color`,
   `color`, `hover_color`.
 - **label**: `text`, or `command = ["program", "argument"]` every `interval` seconds, `font`, `size`, `weight`, `color`,
   `align`, `shadow`.

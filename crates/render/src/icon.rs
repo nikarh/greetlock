@@ -16,6 +16,8 @@ pub enum Icon {
     Submit,
     CapsLock,
     Check,
+    Previous,
+    Next,
 }
 
 /// In a square of 24. Angles are in turns, clockwise from the right.
@@ -77,6 +79,20 @@ impl Icon {
                     Line((10.2, 17.4), (18.5, 7.2)),
                 ],
                 3.2,
+            ),
+            Self::Previous => (
+                &[
+                    Line((14.5, 5.5), (8.0, 12.0)),
+                    Line((8.0, 12.0), (14.5, 18.5)),
+                ],
+                2.8,
+            ),
+            Self::Next => (
+                &[
+                    Line((9.5, 5.5), (16.0, 12.0)),
+                    Line((16.0, 12.0), (9.5, 18.5)),
+                ],
+                2.8,
             ),
         }
     }
@@ -151,6 +167,8 @@ mod tests {
             Icon::Submit,
             Icon::CapsLock,
             Icon::Check,
+            Icon::Previous,
+            Icon::Next,
         ] {
             for size in [12_usize, 24, 61] {
                 let bitmap = icon.draw(size as u32, white);

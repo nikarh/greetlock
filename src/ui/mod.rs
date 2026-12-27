@@ -86,19 +86,41 @@ pub struct Options {
     pub progress: Box<dyn Fn(Progress)>,
 }
 
+/// Counts whole steps of what comes in small parts.
+#[derive(Debug, Default)]
+struct Scroll(f64);
+
+impl Scroll {
+    /// A notch of a wheel, as libinput counts. Finer ones have parts of it.
+    const NOTCH: f64 = 120.0;
+    /// So far go two fingers for the same.
+    const FINGERS: f64 = 50.0;
+
+    fn add(&mut self, by: f64, step: f64) -> isize {
+        // The other way counts from here
+        if by * self.0 < 0.0 {
+            self.0 = 0.0;
+        }
+        self.0 += by;
+        let steps = (self.0 / step).trunc();
+        self.0 -= steps * step;
+        #[allow(clippy::cast_possible_truncation)]
+        let steps = steps as isize;
+        steps
+    }
+}
+
 /// Shows the lock screen until the user is back.
 pub fn lock(options: Options) -> Result<Exit, Error> {
     let own = users::current()?;
-    let mut users = Vec::new();
+    let mut users = vec![own.clone()];
     if options.config.lock.switch_user {
-        users = users::all(&options.config.general.hidden_users);
-        users.retain(|u| u.name != own.name);
+        let all = users::all(&options.config.general.hidden_users);
+        users.extend(all.into_iter().filter(|u| u.name != own.name));
     }
-    // Last, next to where the picture is when there is no list
-    users.push(own.clone());
     let pam = Pam::start(&options.config.lock.pam_service, &own.name)?;
     let people = People {
-        selected: users.len() - 1,
+        selected: 0,
         users,
         own: Some(own.name),
         sessions: Vec::new(),
@@ -160,5 +182,24 @@ fn authenticated(user: &str) -> Outcome {
             tracing::warn!("logind: {error}");
             Outcome::StartSession
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrolls_in_whole_steps() {
+        let mut wheel = Scroll::default();
+        assert_eq!(wheel.add(120.0, Scroll::NOTCH), 1);
+        assert_eq!(wheel.add(-240.0, Scroll::NOTCH), -2);
+        let mut fingers = Scroll::default();
+        let steps: Vec<_> = (0..5).map(|_| fingers.add(20.0, Scroll::FINGERS)).collect();
+        assert_eq!(steps, [0, 0, 1, 0, 1]);
+        fingers.add(40.0, Scroll::FINGERS);
+        // Turning around begins again
+        assert_eq!(fingers.add(-45.0, Scroll::FINGERS), 0);
+        assert_eq!(fingers.add(-10.0, Scroll::FINGERS), -1);
     }
 }
