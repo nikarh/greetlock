@@ -66,7 +66,8 @@ keyboards are found through the kernel's events.
 - Caps lock and num lock start as the keyboard's lights say.
 - While the splash has the keyboards, SysRq doesn't work: the kernel gives a grabbed keyboard's keys to nobody else.
 - With a grabbed keyboard, Ctrl+Alt+Del and the power key don't reach anybody else. The splash passes both on to
-  systemd.
+  systemd. Ctrl+Alt+Del as the kernel does it, so it starts `ctrl-alt-del.target`, or nothing if that is masked. The
+  power key always turns the machine off here: `HandlePowerKey=` is an option of logind's, which isn't there yet.
 
 Typed text lives only in `Secret`, and goes from there straight into the socket of who asked.
 

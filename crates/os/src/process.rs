@@ -170,6 +170,14 @@ pub fn outlive_parent() {
     let _ = rustix::process::set_parent_process_death_signal(None);
 }
 
+/// What the kernel tells the first process when somebody presses Ctrl+Alt+Del.
+pub fn signal_ctrl_alt_del() -> io::Result<()> {
+    Ok(rustix::process::kill_process(
+        rustix::process::Pid::INIT,
+        rustix::process::Signal::INT,
+    )?)
+}
+
 /// Asks systemd for one of its units, by a signal of its own: `SIGRTMIN+n`, see systemd(1).
 pub fn signal_systemd(n: i32) -> io::Result<()> {
     // SAFETY: only numbers. The process with the number 1 is always there.

@@ -857,6 +857,34 @@ def only_roots_questions_are_shown(vm, film):
 
 
 @test()
+def ctrl_alt_del_does_what_systemd_is_told(vm, film):
+    """Who turns it off with `systemctl mask ctrl-alt-del.target` has it off here too."""
+    shutdown_splash(vm, film)
+    # The image of the VM has a link there, and that is in the way of `mask`
+    vm.root("rm -f /etc/systemd/system/ctrl-alt-del.target; systemctl mask ctrl-alt-del.target")
+    vm.events.clear()
+    vm.press("ctrl", "alt", "delete")
+    film.during(8)
+    assert "RESET" not in vm.events, "it restarted"
+    assert vm.root("systemctl is-system-running", check=False) != "stopping", "it restarts"
+    vm.root("systemctl unmask ctrl-alt-del.target")
+    vm.press("ctrl", "alt", "delete")
+    film.until(lambda _: "RESET" in vm.events, 40, "the restart")
+
+
+@test(disks=1)
+def ctrl_alt_del_restarts_at_the_question(vm, film):
+    encrypt(vm, [PASSWORD])
+    build_image(vm)
+    film.restart()
+    film.question()
+    film.during(1)
+    vm.events.clear()
+    vm.press("ctrl", "alt", "delete")
+    film.until(lambda _: "RESET" in vm.events, 30, "the restart")
+
+
+@test()
 def a_login_screen_that_cannot_start(vm, film):
     unit(vm, "broken.service", "[Unit]\nDescription=Something important\nBefore=greetd.service\n[Service]\n"
          "Type=oneshot\nExecStart=sh -c 'echo the reason why; sleep 2; exit 3'\n[Install]\nRequiredBy=greetd.service\n")

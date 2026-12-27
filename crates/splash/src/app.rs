@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use greetlock_display::{Action, Cards, Devices, Event, Open, Scales, Uevents};
 use greetlock_keys::{Key, Keys};
 use greetlock_os::LocalTime;
+use greetlock_os::process;
 use greetlock_render::cpu::Painter;
 use greetlock_render::text::Fonts;
 use greetlock_scene::config::{self, Config, Mode, Stage};
@@ -41,9 +42,8 @@ const TERMINAL: u32 = 63;
 /// How long a desktop may take to let go of the screen.
 const PATIENCE: Duration = Duration::from_secs(2);
 
-/// What systemd takes these signals for.
+/// What systemd takes this signal for.
 const POWER_OFF: i32 = 4;
-const REBOOT: i32 = 5;
 
 struct View {
     scene: Scene,
@@ -430,8 +430,14 @@ impl App {
         let key = match pressed {
             Pressed::Key(key) => key,
             // Nobody else gets the keys
-            Pressed::Power => return tell_systemd(POWER_OFF),
-            Pressed::Reboot => return tell_systemd(REBOOT),
+            Pressed::Power => {
+                tracing::info!("telling systemd to turn off");
+                return tell_systemd(process::signal_systemd(POWER_OFF));
+            }
+            Pressed::Reboot => {
+                tracing::info!("telling systemd about Ctrl+Alt+Del");
+                return tell_systemd(process::signal_ctrl_alt_del());
+            }
         };
         // While an answer is checked nothing can be typed that would end up in the next question
         if self.state.field.status == Status::Checking {
@@ -481,9 +487,8 @@ fn take_screen(devices: &Devices) -> io::Result<()> {
     taken
 }
 
-fn tell_systemd(signal: i32) {
-    tracing::info!("telling systemd to turn off or restart");
-    if let Err(error) = greetlock_os::process::signal_systemd(signal) {
+fn tell_systemd(told: io::Result<()>) {
+    if let Err(error) = told {
         tracing::error!("systemd doesn't listen: {error}");
     }
 }
