@@ -25,6 +25,7 @@ ROOT = Path(__file__).parent.parent
 TARGET = Path(os.environ.get("GREETLOCK_TARGET", ROOT / "target/release"))
 FILMS = STATE / "films"
 PASSWORD = "kfhwqpzmtb"
+PIN = "4711"
 CMDLINE = "quiet console=ttyS0,115200 console=tty0"
 
 
@@ -111,6 +112,11 @@ def asks(screen):
 
 def says_wrong(screen):
     return asks(screen) and screen.count(FIELD_FAILED) > 500
+
+
+def is_checking(screen):
+    """The border of the field has the color of the bar, which isn't there then."""
+    return asks(screen) and screen.count(DONE, 8) > 300
 
 
 def bar(screen):
@@ -264,6 +270,48 @@ def the_bar_knows_the_last_boot(vm, film):
             assert max(lengths) > 350, lengths
 
 
+def seal(vm):
+    """The disk opens with a PIN and the TPM as well."""
+    vm.root("PASSWORD=%s NEWPIN=%s systemd-cryptenroll --tpm2-device=auto --tpm2-with-pin=yes --tpm2-pcrs= "
+            "/dev/disk/by-id/virtio-disk0" % (PASSWORD, PIN))
+    vm.root("sed -i 's/x-initrd.attach/tpm2-device=auto,x-initrd.attach/' /etc/crypttab")
+
+
+@test(disks=1, tpm=True)
+def a_pin_of_the_tpm(vm, film):
+    encrypt(vm, [PASSWORD])
+    seal(vm)
+    build_image(vm)
+    film.restart()
+    film.until(asks, 30, "the question")
+    film.enter("0000")
+    film.until(says_wrong, 15, "the failure")
+    film.enter(PIN)
+    film.until(is_login, 40, "the login screen")
+    vm.wait_for("test -b /dev/mapper/secret0")
+    log_of_unit = vm.root("journalctl -b -o cat -u systemd-cryptsetup@secret0")
+    assert "falling back" not in log_of_unit, log_of_unit
+
+
+@test(disks=1, tpm=True)
+def after_wrong_pins_the_passphrase(vm, film):
+    encrypt(vm, [PASSWORD])
+    seal(vm)
+    build_image(vm)
+    film.restart()
+    film.until(asks, 30, "the question")
+    for _ in range(12):
+        film.enter("0000")
+        film.until(is_checking, 5, "the check")
+        film.until(lambda screen: not is_checking(screen), 20, "its end")
+        # Only the same question again is a wrong answer
+        if not says_wrong(film.still()):
+            break
+    film.enter(PASSWORD)
+    film.until(is_login, 40, "the login screen")
+    vm.wait_for("test -b /dev/mapper/secret0")
+
+
 @test(disks=2)
 def two_disks(vm, film):
     encrypt(vm, [PASSWORD, PASSWORD + "2"])
@@ -374,7 +422,7 @@ def run_test(image, function, options):
                 function(vm, film)
             finally:
                 with contextlib.suppress(Exception):
-                    journal = vm.root("journalctl -b --no-pager -o short-monotonic; cat /var/lib/greetlock-splash/*", check=False, timeout=10)
+                    journal = vm.root("journalctl -b --no-pager -o short-monotonic; systemctl show greetlock-splash -p CPUUsageNSec; cat /var/lib/greetlock-splash/*", check=False, timeout=10)
                     (FILMS / f"{name}.log").write_text(journal)
                 if film.pictures:
                     film.sheet(FILMS / f"{name}.png")

@@ -33,7 +33,7 @@ KEY = STATE / "id_ed25519"
 # swaybg shows the "desktop" whose color must never be seen while locked. python-dbus is for the fake fprintd.
 PACKAGES = """
 sway hyprland niri labwc cage swaybg swaylock foot grim wlr-randr greetd polkit pam mesa ttf-dejavu cantarell-fonts
-fontconfig python-dbus python-gobject strace gdb jq wayland-utils
+fontconfig python-dbus python-gobject strace gdb jq wayland-utils tpm2-tss
 """.split()
 
 USERS = {"alice": "Alice Liddell", "bob": "Bob Builder", "carol": "Carol Danvers"}
@@ -150,13 +150,14 @@ class Screen:
 
 class VM:
     def __init__(self, name, backing=None, seed=False, memory="3G", cpus=2, disks=0, tpm=False):
-        """`disks` more of them, of 64 MB. `tpm` needs swtpm."""
+        """`disks` more of them, of 64 MB. `tpm` is one in software, from e2e/qemu-modules.sh if it isn't installed."""
         self.name, self.backing, self.seed = name, backing, seed
         self.disks, self.tpm = disks, tpm
         self.memory, self.cpus = memory, cpus
         self.dir = STATE / f"vm-{name}"
         self.disk = self.dir / "disk.qcow2"
         self.process = None
+        self.chip = None
         self.qmp = None
         # What QEMU said, such as "RESET"
         self.events = []
@@ -207,11 +208,30 @@ class VM:
             run("truncate", "-s", "64M", path)
             args += ["-drive", f"file={path},if=none,id=disk{index},format=raw,cache=unsafe",
                      "-device", f"virtio-blk-pci,drive=disk{index},serial=disk{index}"]
+        if self.tpm:
+            args += self.start_tpm()
         # From e2e/qemu-modules.sh, where QEMU's graphics card isn't installed
         modules = {"QEMU_MODULE_DIR": str(STATE / "modules")} if (STATE / "modules").is_dir() else {}
         self.process = subprocess.Popen([str(a) for a in args], stdin=subprocess.DEVNULL, env=os.environ | modules)
         self.connect_qmp()
         self.wait_for("true", 180, 0.5)
+
+    def start_tpm(self):
+        state, control, own = self.dir / "tpm", self.dir / "tpm.sock", STATE / "swtpm"
+        state.mkdir()
+        installed = shutil.which("swtpm")
+        environment = {} if installed else {"LD_LIBRARY_PATH": f"{own}/lib:{own}/lib/swtpm"}
+        self.chip = subprocess.Popen(
+            [installed or own / "bin/swtpm", "socket", "--tpm2", "--tpmstate", f"dir={state}", "--ctrl",
+             f"type=unixio,path={control}", "--flags", "startup-clear", "--log", f"file={self.dir}/tpm.log"],
+            stdin=subprocess.DEVNULL, env=os.environ | environment)
+        deadline = time.monotonic() + 5
+        while not control.exists():
+            if self.chip.poll() is not None or time.monotonic() > deadline:
+                raise Failed("swtpm didn't start")
+            time.sleep(0.02)
+        return ["-chardev", f"socket,id=tpm,path={control}", "-tpmdev", "emulator,id=tpm0,chardev=tpm",
+                "-device", "tpm-crb,tpmdev=tpm0"]
 
     @classmethod
     def attach(cls, name):
@@ -230,6 +250,9 @@ class VM:
         if self.process and self.process.poll() is None:
             self.process.kill()
             self.process.wait()
+        if self.chip:
+            self.chip.kill()
+            self.chip.wait()
         subprocess.run([*self.ssh_command(), "-O", "exit", "arch@127.0.0.1"], capture_output=True) if self.process else None
         with contextlib.suppress(FileNotFoundError):
             self.disk.unlink()
