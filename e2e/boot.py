@@ -803,6 +803,25 @@ def nobody_waits_for_a_splash_that_hangs(vm, film):
 
 
 @test()
+def a_crowd_does_not_hold_up_the_login_screen(vm, film):
+    """Only the login screen's word ends the splash early. Without it that takes 20 s."""
+    shutdown_splash(vm, film)
+    vm.root("plymouth deactivate")
+    vm.write("/opt/e2e/crowd.py", """import socket, time
+crowd = [socket.socket(socket.AF_UNIX) for _ in range(64)]
+for one in crowd:
+    one.connect("\\0/org/freedesktop/plymouthd")
+print("there", flush=True)
+time.sleep(60)
+""")
+    as_alice(vm, "setsid -f python3 -I /opt/e2e/crowd.py > /tmp/crowd 2>&1 < /dev/null")
+    vm.wait_for("grep -q there /tmp/crowd", 5)
+    assert is_there(vm), "it is gone already"
+    vm.root("runuser -u greeter -- timeout 5 plymouth quit --retain-splash", check=False)
+    vm.wait_for("! systemctl is-active greetlock-splash-shutdown", 3)
+
+
+@test()
 def only_roots_questions_are_shown(vm, film):
     """And only in a directory of root's: in one of their own, others could put back an old one."""
     directory, question = "/run/systemd/ask-password", "[Ask]\\nPID=1\\nSocket=/run/sck\\nMessage=Password\\nNotAfter=0\\n"

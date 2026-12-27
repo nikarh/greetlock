@@ -1,6 +1,6 @@
 //! Those who tell the splash something, or ask it, over Plymouth's socket.
 
-use std::io::{self, ErrorKind, IoSlice, Read};
+use std::io::{self, ErrorKind, IoSlice, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
@@ -10,6 +10,7 @@ use greetlock_os::process;
 use greetlock_secret::Secret;
 use rustix::event::epoll::{self, CreateFlags, EventData, EventFlags};
 use rustix::net::{SendAncillaryBuffer, SendFlags};
+use rustix::process::Uid;
 
 use crate::protocol::{self, Request};
 
@@ -23,18 +24,26 @@ pub struct Control {
     last: u64,
     /// Readable when anything is
     ready: OwnedFd,
-    /// Others than root may ask something as well
+    /// Others than root may say that the splash is over
     pub for_all: bool,
+    /// Root, but for the tests
+    root: Uid,
 }
 
 /// So many at once are enough for everybody.
 const MOST: usize = 64;
+/// And so many for each other user than root. All they have to say is that the login screen is there.
+const MOST_OF_OTHERS: usize = 8;
+/// Of new ones in one round. The others get their turn after everything else that the splash has to do.
+const NEW: usize = 16;
+/// How much of one is read in one round.
+const READ: usize = 4096;
 
 struct Client {
     id: u64,
     stream: UnixStream,
     pid: Option<i32>,
-    root: bool,
+    user: Uid,
     read: Vec<u8>,
 }
 
@@ -71,35 +80,39 @@ impl Control {
             last: LISTENER,
             ready,
             for_all: false,
+            root: Uid::ROOT,
         })
     }
 
-    /// What was asked since the last time.
+    /// What was asked since the last time. Not all of it if that is a lot: then this is still readable.
     pub fn read(&mut self) -> Vec<Asked> {
         let mut asked = Vec::new();
         let mut events = Vec::with_capacity(16);
         let now = rustix::event::Timespec::default();
-        while epoll::wait(
-            &self.ready,
-            rustix::buffer::spare_capacity(&mut events),
-            Some(&now),
-        )
-        .is_ok_and(|count| count > 0)
-        {
-            for event in events.drain(..) {
-                let id = event.data.u64();
-                if id == LISTENER {
-                    self.accept();
-                } else {
-                    self.read_from(id, &mut asked);
+        let buffer = rustix::buffer::spare_capacity(&mut events);
+        if epoll::wait(&self.ready, buffer, Some(&now)).is_err() {
+            return asked;
+        }
+        for event in events {
+            let id = event.data.u64();
+            if id == LISTENER {
+                let before = self.last;
+                self.accept();
+                for id in before..self.last {
+                    self.read_from(id + 1, &mut asked);
                 }
+            } else {
+                self.read_from(id, &mut asked);
             }
         }
         asked
     }
 
     fn accept(&mut self) {
-        while let Some(Ok((stream, _))) = self.listener.as_ref().map(UnixListener::accept) {
+        for _ in 0..NEW {
+            let Some(Ok((stream, _))) = self.listener.as_ref().map(UnixListener::accept) else {
+                return;
+            };
             self.last += 1;
             let id = self.last;
             let added = stream.set_nonblocking(true).and_then(|()| {
@@ -107,15 +120,17 @@ impl Control {
                 Ok(rustix::net::sockopt::socket_peercred(&stream)?)
             });
             match added {
-                Ok(peer) if !peer.uid.is_root() && !self.for_all => {
+                Ok(peer) if peer.uid != self.root && !self.for_all => {
                     tracing::warn!("process {:?} isn't root", peer.pid);
                 }
-                Ok(_) if self.clients.len() >= MOST => tracing::warn!("too many clients"),
+                Ok(peer) if self.has_enough(peer.uid) => {
+                    tracing::debug!("too many clients of user {}", peer.uid);
+                }
                 Ok(peer) => self.clients.push(Client {
                     id,
                     stream,
                     pid: Some(peer.pid.as_raw_nonzero().get()),
-                    root: peer.uid.is_root(),
+                    user: peer.uid,
                     read: Vec::new(),
                 }),
                 Err(error) => tracing::warn!("a client got lost: {error}"),
@@ -123,38 +138,67 @@ impl Control {
         }
     }
 
+    /// Nobody takes the place of somebody else.
+    fn has_enough(&self, user: Uid) -> bool {
+        let most = if user == self.root {
+            MOST
+        } else {
+            MOST_OF_OTHERS
+        };
+        self.clients.iter().filter(|c| c.user == user).count() >= most
+    }
+
     fn read_from(&mut self, id: u64, asked: &mut Vec<Asked>) {
         let Some(client) = self.clients.iter_mut().find(|c| c.id == id) else {
             return;
         };
         let mut buffer = [0; 1024];
+        let mut left = READ;
         let open = loop {
             match client.stream.read(&mut buffer) {
                 Ok(0) => break false,
-                Ok(length) => client
-                    .read
-                    .extend_from_slice(buffer.get(..length).unwrap_or_default()),
+                Ok(length) => {
+                    let read = buffer.get(..length).unwrap_or_default();
+                    client.read.extend_from_slice(read);
+                    left = left.saturating_sub(length);
+                    if left == 0 {
+                        break true;
+                    }
+                }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => break error.kind() == io::ErrorKind::WouldBlock,
             }
         };
         // systemd sends and leaves, and that counts too
-        let nonsense = loop {
-            match protocol::parse(&client.read) {
+        let mut parsed = 0;
+        let done = loop {
+            match protocol::parse(client.read.get(parsed..).unwrap_or_default()) {
                 Ok(Some((request, length))) => {
-                    client.read.drain(..length);
+                    parsed += length;
+                    let root = client.user == self.root;
+                    let quits = matches!(request, Request::Quit { .. });
+                    if !root && !quits {
+                        let _ = client.stream.write(&[protocol::REFUSED]);
+                        break true;
+                    }
                     asked.push(Asked {
                         client: id,
                         pid: client.pid,
-                        root: client.root,
+                        root,
                         request,
                     });
+                    if !root {
+                        // Once is enough
+                        parsed = client.read.len();
+                        break false;
+                    }
                 }
                 Ok(None) => break false,
                 Err(()) => break true,
             }
         };
-        if !open || nonsense {
+        client.read.drain(..parsed);
+        if !open || done {
             self.close(id);
         }
     }
@@ -235,7 +279,7 @@ mod tests {
     fn talks_to_several() {
         let name = format!("greetlock-test-{}", std::process::id());
         let mut control = Control::new(name.as_bytes()).unwrap();
-        control.for_all = true;
+        control.root = rustix::process::geteuid();
         assert_eq!(control.read(), []);
         let (mut a, mut b) = (connect(name.as_bytes()), connect(name.as_bytes()));
         a.write_all(b"*\x02\x05PI").unwrap();
@@ -283,6 +327,44 @@ mod tests {
     }
 
     #[test]
+    fn others_can_only_say_that_it_is_over() {
+        let name = format!("greetlock-others-{}", std::process::id());
+        let mut control = Control::new(name.as_bytes()).unwrap();
+        control.for_all = true;
+        // Tests don't run as root
+        let mut clients: Vec<_> = (0..20).map(|_| connect(name.as_bytes())).collect();
+        for client in &mut clients {
+            client.write_all(b"Q\0Q\0").unwrap();
+        }
+        let asked: Vec<_> = (0..3).flat_map(|_| control.read()).collect();
+        assert_eq!(asked.len(), MOST_OF_OTHERS, "each of them once");
+        assert!(asked.iter().all(|a| !a.root && control.is_open(a.client)));
+        control.close_all();
+        let mut client = connect(name.as_bytes());
+        client.write_all(b"*\x02\x05PIN?\0Q\0").unwrap();
+        assert_eq!(control.read(), []);
+        let mut answer = [0; 9];
+        assert_eq!(client.read(&mut answer).unwrap(), 1);
+        assert_eq!(answer[0], protocol::REFUSED);
+    }
+
+    #[test]
+    fn nobody_fills_the_memory() {
+        let name = format!("greetlock-much-{}", std::process::id());
+        let mut control = Control::new(name.as_bytes()).unwrap();
+        control.root = rustix::process::geteuid();
+        let mut client = connect(name.as_bytes());
+        client.set_nonblocking(true).unwrap();
+        let pings = b"P\0".repeat(1 << 16);
+        let sent = client.write(&pings).unwrap() / 2;
+        let first = control.read().len();
+        assert!(first < 4096 && first < sent, "{first} of {sent} at once");
+        // The rest comes later
+        let rest: usize = (0..sent).map(|_| control.read().len()).sum();
+        assert_eq!(first + rest, sent);
+    }
+
+    #[test]
     fn works_when_somebody_else_has_the_address() {
         let name = format!("greetlock-taken-{}", std::process::id());
         let address = SocketAddr::from_abstract_name(&name).unwrap();
@@ -296,7 +378,7 @@ mod tests {
     fn nonsense_ends_a_client() {
         let name = format!("greetlock-nonsense-{}", std::process::id());
         let mut control = Control::new(name.as_bytes()).unwrap();
-        control.for_all = true;
+        control.root = rustix::process::geteuid();
         let mut client = connect(name.as_bytes());
         client.write_all(b"GET / HTTP/1.1\r\n").unwrap();
         assert_eq!(control.read(), []);

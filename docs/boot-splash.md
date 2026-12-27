@@ -130,7 +130,9 @@ its own.
 Other programs talk to Plymouth: systemd itself (messages, the battery check), `emergency.service`, dracut, fwupd,
 PackageKit, and login managers for the handoff. The splash therefore
 
-- listens on Plymouth's socket and speaks its protocol, only with root,
+- listens on Plymouth's socket and speaks its protocol, only with root. Once it has let go of the screen, others can
+  say that the login screen is there, and nothing else. Nobody gets more than a small part of its time, or takes the
+  place of another user,
 - comes with a `plymouth` command, which is a symlink to it: `--ping`, `--wait`, `ask-for-password`, `ask-question`,
   `display-message`, `hide-message`, `change-mode`, `system-update`, `deactivate`, `reactivate`, `quit --retain-splash`,
   `update-root-fs`. A client only gets its answer once the command was carried out (Plymouth 28). It waits 10 seconds for
