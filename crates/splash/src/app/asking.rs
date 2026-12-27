@@ -141,6 +141,7 @@ impl App {
 
     fn failed(&mut self, error: &str) {
         self.state.field.status = Status::Failed;
+        self.state.field.failures += 1;
         self.state.variables.error = error.into();
         let timeout = Duration::from_millis(self.config.general.fail_timeout);
         self.failed_until = Some(Instant::now() + timeout);

@@ -9,11 +9,17 @@ use std::path::{Path, PathBuf};
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer};
 
+pub use greetlock_render::icon::Icon;
 pub use greetlock_render::style::{Align, Blur, Color, Gradient};
 
 pub const PATH: &str = "/etc/greetlock/config.toml";
 /// Also what is used when the file is missing or broken: a lock screen has to lock.
 const BUILT_IN: &str = include_str!("../../../dist/config.toml");
+/// By the name that `theme` has for them. Others are files.
+const THEMES: [(&str, &str); 2] = [
+    ("default", include_str!("../../../dist/themes/default.toml")),
+    ("mac", include_str!("../../../dist/themes/mac.toml")),
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -24,6 +30,8 @@ pub enum Error {
     },
     #[error("{}: {message}", path.display())]
     Parse { path: PathBuf, message: String },
+    #[error("{}: there is no theme {name:?}, only \"default\", \"mac\" and files like \"/etc/greetlock/theme.toml\"", path.display())]
+    Theme { path: PathBuf, name: String },
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -37,6 +45,9 @@ pub struct Config {
     pub background: Vec<Background>,
     pub shape: Vec<Shape>,
     pub image: Vec<Image>,
+    pub avatar: Vec<Avatar>,
+    pub users: Vec<Users>,
+    pub button: Vec<Button>,
     pub label: Vec<Label>,
     pub bar: Vec<Bar>,
     pub input: Vec<Input>,
@@ -45,12 +56,16 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct General {
+    /// The look that this config adds to: one that greetlock has, or the path of a file
+    pub theme: Option<String>,
     pub font: String,
     pub hide_cursor: bool,
     /// Enter does nothing while nothing was typed
     pub ignore_empty: bool,
     /// Users that are not offered on the login screen or for switching
     pub hidden_users: Vec<String>,
+    /// Where the pictures of the users are, the first one that is there counts. `~/` is only for who locked the screen
+    pub avatars: Vec<String>,
     /// How long a failure is shown, in milliseconds
     pub fail_timeout: u64,
     pub renderer: Renderer,
@@ -61,10 +76,15 @@ pub struct General {
 impl Default for General {
     fn default() -> Self {
         Self {
+            theme: None,
             font: "sans-serif".into(),
             hide_cursor: true,
             ignore_empty: true,
             hidden_users: Vec::new(),
+            avatars: vec![
+                "/var/lib/AccountsService/icons/{user}".into(),
+                "~/.face".into(),
+            ],
             fail_timeout: 3000,
             renderer: Renderer::Auto,
             scale: BTreeMap::new(),
@@ -163,6 +183,10 @@ pub struct Animations {
     pub greeter_fade_in: Animation,
     pub dots: Animation,
     pub colors: Animation,
+    /// From the widgets of one stage to those of another
+    pub stages: Animation,
+    /// The field after a wrong password
+    pub shake: Animation,
 }
 
 impl Default for Animations {
@@ -189,6 +213,14 @@ impl Default for Animations {
                 ms: 200,
                 curve: smooth,
             },
+            stages: Animation {
+                ms: 200,
+                curve: smooth,
+            },
+            shake: Animation {
+                ms: 450,
+                curve: [0.0, 0.0, 1.0, 1.0],
+            },
         }
     }
 }
@@ -213,6 +245,54 @@ pub enum Mode {
     Lock,
     Greeter,
     Splash,
+}
+
+/// What the user is doing. Only for themes with widgets that aren't there all the time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Stage {
+    /// Nothing yet
+    Idle,
+    /// Types the password
+    #[default]
+    Asking,
+    /// Looks at the list of users
+    Choosing,
+}
+
+/// When a widget is shown: `"idle"` or `["idle", "asking"]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct When(Option<Vec<Stage>>);
+
+impl When {
+    #[must_use]
+    pub fn includes(&self, stage: Stage) -> bool {
+        self.0.as_ref().is_none_or(|stages| stages.contains(&stage))
+    }
+
+    /// Says that it is shown then, and not always.
+    #[must_use]
+    pub fn names(&self, stage: Stage) -> bool {
+        self.0.as_ref().is_some_and(|s| s.contains(&stage))
+    }
+}
+
+impl<'de> Deserialize<'de> for When {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(
+            untagged,
+            expecting = "\"idle\", \"asking\" or \"choosing\", or some of them in a list"
+        )]
+        enum Repr {
+            One(Stage),
+            Some(Vec<Stage>),
+        }
+        Ok(Self(Some(match Repr::deserialize(deserializer)? {
+            Repr::One(stage) => vec![stage],
+            Repr::Some(stages) => stages,
+        })))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -324,7 +404,7 @@ pub struct Background {
     pub mode: Option<Mode>,
     /// An image, or "screenshot" for the desktop, on the lock screen
     pub path: Option<String>,
-    pub color: Color,
+    pub color: Gradient,
     pub blur: Option<Blur>,
     pub z: i32,
 }
@@ -335,7 +415,7 @@ impl Default for Background {
             output: None,
             mode: None,
             path: None,
-            color: Color::new(17, 17, 17, 255),
+            color: Gradient::solid(Color::new(17, 17, 17, 255)),
             blur: None,
             z: -100,
         }
@@ -349,6 +429,7 @@ pub const SCREENSHOT: &str = "screenshot";
 pub struct Shape {
     pub output: Option<String>,
     pub mode: Option<Mode>,
+    pub when: When,
     pub at: Place,
     pub width: Length,
     pub height: Length,
@@ -366,6 +447,7 @@ impl Default for Shape {
         Self {
             output: None,
             mode: None,
+            when: When::default(),
             at: Place::default(),
             width: Length::Units(100.0),
             height: Length::Units(100.0),
@@ -459,6 +541,7 @@ impl<'de> Deserialize<'de> for Radius {
 pub struct Image {
     pub output: Option<String>,
     pub mode: Option<Mode>,
+    pub when: When,
     pub at: Place,
     pub path: String,
     /// The shorter side
@@ -476,6 +559,7 @@ impl Default for Image {
         Self {
             output: None,
             mode: None,
+            when: When::default(),
             at: Place::default(),
             path: String::new(),
             size: 150.0,
@@ -489,11 +573,139 @@ impl Default for Image {
     }
 }
 
+/// The picture of the selected user in a circle, or the first letter of the name.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Avatar {
+    pub output: Option<String>,
+    pub mode: Option<Mode>,
+    pub when: When,
+    pub at: Place,
+    pub size: f32,
+    pub border: f32,
+    pub border_color: Gradient,
+    pub font: Option<String>,
+    pub shadow: Option<Shadow>,
+    pub on_click: Option<Action>,
+    pub z: i32,
+}
+
+impl Default for Avatar {
+    fn default() -> Self {
+        Self {
+            output: None,
+            mode: None,
+            when: When::default(),
+            at: Place::default(),
+            size: 60.0,
+            border: 0.0,
+            border_color: Gradient::solid(Color::new(255, 255, 255, 255)),
+            font: None,
+            shadow: None,
+            on_click: None,
+            z: 0,
+        }
+    }
+}
+
+/// The list of all users, one below the other. A click on one selects them.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Users {
+    pub output: Option<String>,
+    pub mode: Option<Mode>,
+    pub when: When,
+    pub at: Place,
+    pub width: Length,
+    /// Of each user
+    pub row_height: f32,
+    /// How many are shown at once. The others come when the selection gets there
+    pub rows: usize,
+    /// Of the pictures
+    pub size: f32,
+    pub radius: Radius,
+    /// Behind the selected one
+    pub selected_color: Color,
+    /// Behind the one under the pointer
+    pub hover_color: Color,
+    /// Of the mark on who is logged in
+    pub mark_color: Color,
+    pub font: Option<String>,
+    pub font_size: f32,
+    pub weight: u16,
+    pub color: Color,
+    pub shadow: Option<Shadow>,
+    pub z: i32,
+}
+
+impl Default for Users {
+    fn default() -> Self {
+        Self {
+            output: None,
+            mode: None,
+            when: When::default(),
+            at: Place::default(),
+            width: Length::Units(300.0),
+            row_height: 72.0,
+            rows: 6,
+            size: 56.0,
+            radius: Radius::Round,
+            selected_color: Color::new(255, 255, 255, 51),
+            hover_color: Color::new(255, 255, 255, 26),
+            mark_color: Color::new(255, 149, 0, 255),
+            font: None,
+            font_size: 20.0,
+            weight: 600,
+            color: Color::new(255, 255, 255, 255),
+            shadow: None,
+            z: 0,
+        }
+    }
+}
+
+/// An icon in a circle.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Button {
+    pub output: Option<String>,
+    pub mode: Option<Mode>,
+    pub when: When,
+    pub at: Place,
+    pub size: f32,
+    pub icon: Icon,
+    /// Of the icon
+    pub icon_color: Color,
+    pub color: Color,
+    /// Under the pointer
+    pub hover_color: Color,
+    pub on_click: Option<Action>,
+    pub z: i32,
+}
+
+impl Default for Button {
+    fn default() -> Self {
+        Self {
+            output: None,
+            mode: None,
+            when: When::default(),
+            at: Place::default(),
+            size: 44.0,
+            icon: Icon::PowerOff,
+            icon_color: Color::new(255, 255, 255, 255),
+            color: Color::new(255, 255, 255, 51),
+            hover_color: Color::new(255, 255, 255, 102),
+            on_click: None,
+            z: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Label {
     pub output: Option<String>,
     pub mode: Option<Mode>,
+    pub when: When,
     pub at: Place,
     /// With variables, see `crate::template`
     pub text: String,
@@ -516,6 +728,7 @@ impl Default for Label {
         Self {
             output: None,
             mode: None,
+            when: When::default(),
             at: Place::default(),
             text: String::new(),
             command: Vec::new(),
@@ -537,6 +750,7 @@ impl Default for Label {
 pub struct Input {
     pub output: Option<String>,
     pub mode: Option<Mode>,
+    pub when: When,
     pub at: Place,
     pub width: Length,
     pub height: Length,
@@ -563,6 +777,14 @@ pub struct Input {
     pub dot_spacing: f32,
     /// Don't show how many characters were typed: the border changes its color instead
     pub hide_length: bool,
+    /// Where the text and the dots are: in the middle, or from the left
+    pub align: Align,
+    /// A button at the right end, once there is something to submit. While it is checked, something turns there
+    pub submit: bool,
+    /// An icon while caps lock is on
+    pub caps_icon: bool,
+    /// How far the field moves to the sides after a wrong password
+    pub shake: f32,
     pub shadow: Option<Shadow>,
     pub z: i32,
 }
@@ -572,6 +794,7 @@ impl Default for Input {
         Self {
             output: None,
             mode: None,
+            when: When::default(),
             at: Place::default(),
             width: Length::Units(400.0),
             height: Length::Units(60.0),
@@ -593,6 +816,10 @@ impl Default for Input {
             dot_size: 0.22,
             dot_spacing: 0.35,
             hide_length: false,
+            align: Align::Center,
+            submit: false,
+            caps_icon: false,
+            shake: 0.0,
             shadow: None,
             z: 0,
         }
@@ -607,6 +834,15 @@ pub enum Action {
     PreviousUser,
     NextSession,
     PreviousSession,
+    /// Opens the list of users
+    ChooseUser,
+    /// Opens the field
+    Ask,
+    /// What Enter does
+    Submit,
+    /// One of the list, by their number
+    #[serde(skip)]
+    User(usize),
     Suspend,
     Reboot,
     PowerOff,
@@ -614,7 +850,16 @@ pub enum Action {
 
 impl Config {
     pub fn parse(text: &str, path: &Path) -> Result<Self, Error> {
-        toml::from_str(text).map_err(|e| Error::Parse {
+        // By itself first: only then errors can say the line
+        let own: Self = read(text, path)?;
+        let Some(name) = own.general.theme else {
+            return Ok(own);
+        };
+        let (theme, theme_path) = theme(&name, path)?;
+        read::<Self>(&theme, &theme_path)?;
+        let mut all = read(&theme, &theme_path)?;
+        merge(&mut all, read(text, path)?);
+        all.try_into().map_err(|e: toml::de::Error| Error::Parse {
             path: path.into(),
             message: e.to_string(),
         })
@@ -644,6 +889,13 @@ impl Config {
         })
     }
 
+    /// If it isn't one of greetlock's own.
+    #[must_use]
+    pub fn theme_file(&self) -> Option<&Path> {
+        let theme = Path::new(self.general.theme.as_ref()?);
+        theme.is_absolute().then_some(theme)
+    }
+
     /// Images that aren't there.
     #[must_use]
     pub fn missing_files(&self) -> Vec<&str> {
@@ -656,6 +908,50 @@ impl Config {
             .filter(|path| !path.contains("{user}") && !path.starts_with("~/"))
             .filter(|path| !Path::new(path).exists())
             .collect()
+    }
+}
+
+fn read<T: serde::de::DeserializeOwned>(text: &str, path: &Path) -> Result<T, Error> {
+    toml::from_str(text).map_err(|e| Error::Parse {
+        path: path.into(),
+        message: e.to_string(),
+    })
+}
+
+/// Its text and where that is from.
+fn theme(name: &str, config: &Path) -> Result<(String, PathBuf), Error> {
+    if let Some((_, text)) = THEMES.iter().find(|(known, _)| *known == name) {
+        return Ok(((*text).into(), format!("the theme {name:?}").into()));
+    }
+    // From where it was started doesn't matter, nor whose home it is
+    let path = Path::new(name);
+    if !path.is_absolute() {
+        return Err(Error::Theme {
+            path: config.into(),
+            name: name.into(),
+        });
+    }
+    let text = std::fs::read_to_string(path).map_err(|source| Error::Read {
+        path: path.into(),
+        source,
+    })?;
+    Ok((text, path.into()))
+}
+
+/// Widgets come on top of those of the theme, everything else replaces what it has.
+fn merge(theme: &mut toml::Table, config: toml::Table) {
+    for (key, value) in config {
+        match (theme.get_mut(&key), value) {
+            (Some(toml::Value::Table(theme)), toml::Value::Table(own)) => merge(theme, own),
+            (Some(toml::Value::Array(theme)), toml::Value::Array(own))
+                if own.first().is_some_and(toml::Value::is_table) =>
+            {
+                theme.extend(own);
+            }
+            (_, value) => {
+                theme.insert(key, value);
+            }
+        }
     }
 }
 
@@ -680,6 +976,61 @@ mod tests {
                 "a password field in {mode:?}"
             );
         }
+    }
+
+    #[test]
+    fn all_themes_can_be_typed_into() {
+        for (name, text) in THEMES {
+            let config = parse(text).unwrap();
+            for mode in [Mode::Lock, Mode::Greeter, Mode::Splash] {
+                let mut fields = config.input.iter();
+                assert!(
+                    fields.any(|i| i.output.is_none()
+                        && i.mode.is_none_or(|m| m == mode)
+                        && i.when.includes(Stage::Asking)),
+                    "a password field of {name} in {mode:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_config_adds_to_its_theme() {
+        let theme = parse("[general]\ntheme = \"mac\"").unwrap();
+        let config = "[general]\ntheme = \"mac\"\nfont = \"Mono\"\n[animation]\ndots = { ms = 1 }\n\
+                      [[background]]\npath = \"/a\"\n[[label]]\ntext = \"x\"";
+        let config = parse(config).unwrap();
+        assert_eq!(config.general.font, "Mono");
+        assert_eq!(config.general.hide_cursor, theme.general.hide_cursor);
+        assert_eq!(config.animation.dots.ms, 1);
+        assert_eq!(config.animation.fade_in, theme.animation.fade_in);
+        assert_eq!(config.background.len(), theme.background.len() + 1);
+        let last = config.background.last().unwrap();
+        assert_eq!(last.path.as_deref(), Some("/a"));
+        assert_eq!(config.label.len(), theme.label.len() + 1);
+        assert_eq!(config.input.len(), theme.input.len());
+
+        for unknown in ["mca", "theme.toml", "../mac"] {
+            let error = parse(&format!("[general]\ntheme = {unknown:?}")).unwrap_err();
+            assert!(error.contains("no theme"), "{error}");
+        }
+        let error = parse("[general]\ntheme = \"/nonexistent.toml\"").unwrap_err();
+        assert!(error.contains("/nonexistent.toml"), "{error}");
+        let error = parse("[general]\ntheme = \"mac\"\n[[label]]\ncolour = 1").unwrap_err();
+        assert!(error.contains("line 4"), "{error}");
+    }
+
+    #[test]
+    fn stages() {
+        let when =
+            |text: &str| parse(&format!("[[label]]\n{text}")).map(|c| c.label[0].when.clone());
+        let always = when("").unwrap();
+        assert!(always.includes(Stage::Idle) && !always.names(Stage::Idle));
+        let one = when("when = \"idle\"").unwrap();
+        assert!(one.names(Stage::Idle) && !one.includes(Stage::Asking));
+        let two = when("when = [\"idle\", \"choosing\"]").unwrap();
+        assert!(two.includes(Stage::Choosing) && !two.includes(Stage::Asking));
+        assert!(when("when = \"never\"").is_err());
     }
 
     #[test]

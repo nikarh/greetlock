@@ -89,21 +89,24 @@ pub struct Options {
 /// Shows the lock screen until the user is back.
 pub fn lock(options: Options) -> Result<Exit, Error> {
     let own = users::current()?;
-    let mut users = vec![own.clone()];
+    let mut users = Vec::new();
     if options.config.lock.switch_user {
-        let all = users::all(&options.config.general.hidden_users);
-        users.extend(all.into_iter().filter(|u| u.name != own.name));
+        users = users::all(&options.config.general.hidden_users);
+        users.retain(|u| u.name != own.name);
     }
+    // Last, next to where the picture is when there is no list
+    users.push(own.clone());
     let pam = Pam::start(&options.config.lock.pam_service, &own.name)?;
     let people = People {
+        selected: users.len() - 1,
         users,
-        selected: 0,
         own: Some(own.name),
         sessions: Vec::new(),
         session: 0,
         state: users::State::default(),
         from: None,
         asked: false,
+        chosen: false,
     };
     wayland::Ui::start(Mode::Lock, options, people, |_| Auth::Pam(pam))?.run()
 }
@@ -125,6 +128,7 @@ pub fn greet(options: Options) -> Result<Exit, Error> {
             .ok()
             .filter(|f| !f.is_empty()),
         asked: false,
+        chosen: false,
     };
     if people.users.is_empty() {
         tracing::error!("there is nobody who can log in");

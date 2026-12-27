@@ -75,6 +75,9 @@ pub fn write(config_file: &Path, directory: &Path) -> Result<(), Error> {
             source,
         })?;
         image.write(config::PATH, &text)?;
+        if let Some(theme) = config.theme_file() {
+            image.copy(theme)?;
+        }
         config
     } else {
         Config::built_in()

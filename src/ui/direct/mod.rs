@@ -113,6 +113,7 @@ impl Direct {
             seat,
         };
         direct.core.select_user(direct.core.people.selected);
+        direct.core.look_for_sessions();
         direct.core.warm_up_images();
         Ok(direct)
     }
@@ -324,13 +325,17 @@ impl Direct {
     }
 
     fn click(&mut self, at: (usize, f32, f32)) {
-        if let Some(action) = self.action_at(at) {
-            self.core.act(action);
-        }
+        let action = self.action_at(at);
+        self.core.click(action);
     }
 
     /// The pointer appears when it moves, or only where it can click on something.
     fn pointed(&mut self) {
+        let (number, x, y) = self.cursor.at();
+        for (index, screen) in self.cards.screens().enumerate() {
+            let at = (index == number).then_some((x, y));
+            screen.content.scene.point(at);
+        }
         if !self.core.config.general.hide_cursor || self.action_at(self.cursor.at()).is_some() {
             self.cursor.show();
         }

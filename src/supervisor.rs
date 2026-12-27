@@ -294,8 +294,10 @@ impl Supervisor {
             .filter_map(|b| b.path.as_deref())
             .filter(|p| *p != SCREENSHOT)
             .map(PathBuf::from);
+        let theme = config.theme_file().map(PathBuf::from);
+        let others = theme.into_iter().chain(images);
         let options = ui::Options {
-            files: std::iter::once(self.config.clone()).chain(images).collect(),
+            files: std::iter::once(self.config.clone()).chain(others).collect(),
             config,
             relock: lock.locked,
             waits,

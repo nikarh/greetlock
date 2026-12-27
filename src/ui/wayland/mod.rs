@@ -255,6 +255,7 @@ impl Ui {
         };
         ui.app.core.start_commands();
         ui.app.core.select_user(ui.app.core.people.selected);
+        ui.app.core.look_for_sessions();
         Ok(ui)
     }
 
@@ -632,10 +633,24 @@ impl App {
         output.view.as_ref()?.scene.action_at(x, y)
     }
 
-    fn click(&mut self, surface: &WlSurface, x: f64, y: f64) {
-        if let Some(action) = self.action_at(surface, x, y) {
-            self.core.act(action);
+    /// The pointer is there now, or not on the surface any more.
+    fn point(&mut self, surface: &WlSurface, at: Option<(f64, f64)>) {
+        let mut outputs = self.outputs.iter_mut();
+        let Some(output) = outputs.find(|o| o.view.as_ref().is_some_and(|v| v.surface == *surface))
+        else {
+            return;
+        };
+        let scale = f64::from(output.scale());
+        if let Some(view) = &mut output.view {
+            #[allow(clippy::cast_possible_truncation)]
+            let at = at.map(|(x, y)| ((x * scale) as f32, (y * scale) as f32));
+            view.dirty |= view.scene.point(at);
         }
+    }
+
+    fn click(&mut self, surface: &WlSurface, x: f64, y: f64) {
+        let action = self.action_at(surface, x, y);
+        self.core.click(action);
     }
 }
 

@@ -154,6 +154,7 @@ impl App {
         let Some((surface, x, y)) = self.pointer(seat).and_then(|p| p.at.clone()) else {
             return;
         };
+        self.point(&surface, Some((x, y)));
         let clickable = self.action_at(&surface, x, y).is_some();
         let Some(pointer) = self.pointer(seat) else {
             return;
@@ -327,7 +328,8 @@ impl Dispatch<WlPointer, u32> for App {
                     app.show_pointer(*seat);
                 }
             }
-            wl_pointer::Event::Leave { .. } => {
+            wl_pointer::Event::Leave { surface, .. } => {
+                app.point(&surface, None);
                 if let Some(pointer) = app.pointer(*seat) {
                     pointer.at = None;
                     pointer.shape = None;
