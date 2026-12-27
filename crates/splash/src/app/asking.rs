@@ -4,6 +4,7 @@ use std::io;
 use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
 
+use greetlock_scene::config::Stage;
 use greetlock_scene::scene::Status;
 use zeroize::Zeroize;
 
@@ -117,11 +118,18 @@ impl App {
             !checked
         });
 
-        let message = prompt.as_ref().map(|p| p.message.as_str());
+        // The question stays while its answer is checked
+        let checked = self.answered.last().map(|a| a.message.as_str());
+        let message = prompt.as_ref().map(|p| p.message.as_str()).or(checked);
         let message = message.unwrap_or_default().trim_end_matches(':').to_owned();
         self.state.variables.prompt = message;
         let checking = prompt.is_none() && !self.answered.is_empty();
         self.state.field.hidden = prompt.is_none() && !checking;
+        self.state.stage = if self.state.field.hidden {
+            Stage::Idle
+        } else {
+            Stage::Asking
+        };
         self.state.field.status = if checking {
             Status::Checking
         } else {

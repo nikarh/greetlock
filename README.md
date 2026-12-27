@@ -165,8 +165,15 @@ config itself has.
   buttons to suspend, restart and turn off. It looks best with the font Inter (`inter-font` on Arch); without it the
   default font takes its place.
 
-Pictures come from `/var/lib/AccountsService/icons/`, where the settings of GNOME and KDE put them, and your own on your
-lock screen also from `~/.face`. Who has none gets the first letters of their names.
+Pictures of the users are PNG, JPEG or WebP files in `/var/lib/AccountsService/icons/`, by the login name and without an
+extension. The settings of GNOME and KDE put them there, or you do:
+
+```sh
+sudo install -Dm644 picture.png /var/lib/AccountsService/icons/alice
+```
+
+Your own lock screen also takes `~/.face`, but the login screen can't read homes. Only the square in the middle is shown.
+Who has none gets the first letters of their names.
 
 ### Sizes and colors
 
@@ -227,7 +234,7 @@ as many as you like. All of them have:
 | `output` | only there: the name, or the start of the description |
 | `mode` | only on the `"lock"`, `"greeter"` or `"splash"` screen, or on some of them: `["lock", "greeter"]` |
 | `z` | what is in front, higher is closer |
-| `when` | only while nobody does anything (`"idle"`), the password is asked for (`"asking"`) or everybody is shown (`"choosing"`), or some of them: `["idle", "asking"]`. Not for the background and the bar |
+| `when` | only while nobody does anything (`"idle"`), the password is asked for (`"asking"`) or everybody is shown (`"choosing"`), or some of them: `["idle", "asking"]`. The boot splash is `"asking"` while there is a question. Not for the background and the bar |
 
 There is an idle stage only if the `[[input]]` isn't shown then, and one to choose only if there is a `[[users]]` for `"choosing"`.
 
@@ -244,13 +251,13 @@ All but the background have `at = { anchor = "bottom", x = 0, y = "12%" }`: the 
 - **users**: who logs in, and everybody side by side while that is chosen. `size` of the pictures, `step` from one to
   the next, `columns` (how many are shown at once, at most), `selected_color`, `hover_color`, `mark_color` (who is logged
   in), `font`, `font_size`, `weight`, `color`, `shadow`.
-- **button**: `icon` (`power-off`, `reboot`, `suspend`, `submit`, `caps-lock`, `check`, `previous`, `next`) in a circle, `size`, `icon_color`,
+- **button**: `icon` (`power-off`, `reboot`, `suspend`, `submit`, `caps-lock`, `check`, `previous`, `next`, `lock`) in a circle, `size`, `icon_color`,
   `color`, `hover_color`.
 - **label**: `text`, or `command = ["program", "argument"]` every `interval` seconds, `font`, `size`, `weight`, `color`,
   `align`, `shadow`.
 - **bar**: `width`, `height`, `radius`, `color`, `done_color`. How far the boot or an update is, only on the splash.
 - **input**: `width`, `height`, `radius`, `border`, `color`, `border_color`, `check_color`, `fail_color`, `caps_color`,
-  `text_color`, `font`, `font_size`, `weight`, `placeholder`, `check_text`, `fail_text`, `switch_text`, `dot_size`,
+  `text_color`, `font`, `font_size`, `weight`, `placeholder`, `prompt_text` (while there is a question, such as for a one-time code: `"{prompt}"`), `check_text`, `fail_text`, `switch_text`, `dot_size`,
   `dot_spacing`, `hide_length`, `align`, `submit` (a button once something was typed), `caps_icon`, `shake` (how far it
   moves after a wrong password), `shadow`.
 

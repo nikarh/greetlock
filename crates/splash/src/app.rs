@@ -145,7 +145,7 @@ impl App {
                     hidden: true,
                     ..Field::default()
                 },
-                stage: Stage::Asking,
+                stage: Stage::Idle,
                 people: Vec::new(),
                 selected: 0,
                 progress: None,

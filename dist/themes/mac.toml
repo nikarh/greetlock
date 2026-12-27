@@ -58,6 +58,7 @@ weight = 600
 shadow = { size = 8, color = "#00000040" }
 
 [[label]]
+mode = "lock"
 when = "idle"
 text = "{fingerprint|\"Enter Password\"}"
 at = { anchor = "bottom", y = "8% + 16" }
@@ -142,12 +143,28 @@ size = 15
 weight = 500
 color = "#ffffffd9"
 
-# The boot, where the questions are longer
+# The boot asks in the same place: a lock instead of a picture, and the question instead of a name
+
+[[button]]
+mode = "splash"
+when = "asking"
+icon = "lock"
+at = { anchor = "bottom", y = "8% + 88" }
+size = 72
+
+[[label]]
+mode = "splash"
+when = "asking"
+text = "{prompt}"
+at = { anchor = "bottom", y = "8% + 56" }
+size = 17
+weight = 600
+shadow = { size = 8, color = "#00000040" }
 
 [[input]]
 mode = "splash"
-at = { anchor = "bottom", y = 100 }
-width = 460
+at = { anchor = "bottom", y = "8% + 6" }
+width = 220
 height = 36
 radius = "round"
 border = 1
@@ -164,27 +181,28 @@ align = "left"
 submit = true
 caps_icon = true
 shake = 14
-fail_text = "{error}"
+prompt_text = "Password or PIN"
+fail_text = "Password or PIN"
 
 [[bar]]
-at = { anchor = "bottom", y = 160 }
-width = 260
+at = { anchor = "bottom", y = "8% + 58" }
+width = 220
 height = 6
 color = "#ffffff40"
 done_color = "#ffffffe6"
 
 [[label]]
 mode = "splash"
-text = "{step}"
-at = { anchor = "bottom", y = 98 }
+text = "{left}"
+at = { anchor = "bottom", y = "8% + 28" }
 size = 15
 weight = 500
 color = "#ffffffb3"
 
 [[label]]
 mode = "splash"
-text = "{left}"
-at = { anchor = "bottom", y = 120 }
+text = "{step}"
+at = { anchor = "bottom", y = "8% + 4" }
 size = 15
 weight = 500
 color = "#ffffffb3"
@@ -192,7 +210,7 @@ color = "#ffffffb3"
 [[label]]
 mode = "splash"
 text = "{failures}"
-at = { anchor = "bottom", y = 190 }
+at = { anchor = "bottom", y = "8% + 180" }
 size = 15
 weight = 500
 color = "#ffffff"
