@@ -79,7 +79,7 @@ impl Gradient {
     pub const MAX: usize = 8;
 
     /// The first eight of them.
-    fn new(colors: impl IntoIterator<Item = Color>, angle: f32) -> Self {
+    pub(crate) fn new(colors: impl IntoIterator<Item = Color>, angle: f32) -> Self {
         let mut gradient = Self {
             colors: [Color::new(0, 0, 0, 0); Self::MAX],
             count: 0,
@@ -100,6 +100,12 @@ impl Gradient {
     #[must_use]
     pub fn colors(&self) -> &[Color] {
         self.colors.get(..self.count).unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn fade(mut self, opacity: f32) -> Self {
+        self.colors = self.colors.map(|color| color.fade(opacity));
+        self
     }
 
     #[must_use]
