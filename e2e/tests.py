@@ -804,6 +804,19 @@ def switches_there_and_back(d):
 
 
 @test("users", keeps_clean=False)
+def the_login_screen_does_not_fade_in(d):
+    """Black is only what greetd shows before it, and then the picture of the lock screen is back at once."""
+    d.lock()
+    d.vm.press("down")
+    d.vm.press("ret")
+    seen, end = set(), time.monotonic() + 5
+    while time.monotonic() < end:
+        seen.add(d.vm.screen().at(0.02, 0.5))
+    expect(BACKGROUND in seen, "there is no login screen")
+    expect(seen <= {BACKGROUND, (0, 0, 0)}, f"there is something in between: {seen}")
+
+
+@test("users", keeps_clean=False)
 def escape_goes_back(d):
     d.lock()
     d.vm.press("down")
