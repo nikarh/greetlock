@@ -10,6 +10,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use greetlock_display::{Action, Cards, Devices, Event, Uevents};
 use greetlock_keys::{Key, Keys};
 use greetlock_os::LocalTime;
 use greetlock_render::cpu::Painter;
@@ -23,15 +24,12 @@ use greetlock_secret::Secret;
 use rustix::event::{PollFd, PollFlags, Timespec};
 
 use crate::control::Control;
-use crate::devices::Devices;
 use crate::journal::Journal;
 use crate::keyboards::{Keyboards, Pressed};
 use crate::prompts::{self, Prompt, Prompts};
 use crate::protocol;
-use crate::screens::Cards;
 use crate::systemd::Systemd;
 use crate::times::{self, Times};
-use crate::uevent::{Action, Event, Uevents};
 use asking::Answered;
 use news::News;
 

@@ -6,20 +6,19 @@ mod app;
 mod boot;
 mod client;
 mod control;
-mod devices;
 mod journal;
 mod keyboards;
 mod prompts;
 mod protocol;
-mod screens;
 mod systemd;
 mod times;
-mod uevent;
 
 use std::io::Write;
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 use std::process::ExitCode;
+
+use greetlock_display::{Devices, Open};
 
 const HELP: &str = "\
 The boot splash of greetlock, started by systemd in the initramfs
@@ -82,7 +81,7 @@ fn main() -> ExitCode {
 
 /// Runs after every end of the splash, also a bad one. With a login screen there is nothing to do.
 fn console() -> ExitCode {
-    let drawn = devices::Devices::new()
+    let drawn = Devices::new()
         .and_then(|devices| devices.open("tty0"))
         .and_then(greetlock_os::console::draw_again);
     match drawn {

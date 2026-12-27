@@ -1,0 +1,23 @@
+[package]
+name = "greetlock-display"
+description = "Displays straight on the kernel's drivers, for greetlock's boot splash and login screen"
+license = "MIT OR Apache-2.0"
+readme = "../../README.md"
+categories = ["os::linux-apis", "rendering"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+keywords.workspace = true
+publish = false
+
+[dependencies]
+drm = "0.15.0"
+greetlock-os = { path = "../os" }
+greetlock-render = { path = "../render" }
+greetlock-scene = { path = "../scene" }
+rustix = { version = "1.1.7", features = ["event", "fs", "net"] }
+tracing = "0.1.45"
+
+[lints]
+workspace = true

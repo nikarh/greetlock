@@ -15,7 +15,7 @@ use greetlock_render::Op;
 use greetlock_render::cpu::{Painter, Target};
 use greetlock_scene::scene::{OutputName, Size};
 
-use crate::devices::Devices;
+use crate::devices::Open;
 
 struct Device(File);
 
@@ -86,12 +86,12 @@ pub struct Card<T> {
 }
 
 pub struct Cards<T> {
-    devices: Rc<Devices>,
+    devices: Rc<dyn Open>,
     pub cards: Vec<Card<T>>,
 }
 
 impl<T> Cards<T> {
-    pub fn new(devices: Rc<Devices>) -> Self {
+    pub fn new(devices: Rc<dyn Open>) -> Self {
         Self {
             devices,
             cards: Vec::new(),
@@ -111,7 +111,7 @@ impl<T> Cards<T> {
             return;
         }
         if !self.cards.iter().any(|card| card.name == name) {
-            match Card::open(&self.devices, name) {
+            match Card::open(&*self.devices, name) {
                 Ok(card) => self.cards.push(card),
                 Err(error) => return tracing::warn!("can't open {name}: {error}"),
             }
@@ -143,7 +143,9 @@ impl<T> Cards<T> {
     /// Draws again after somebody else did.
     pub fn activate(&mut self) {
         for card in &mut self.cards {
-            if let Err(error) = drm::Device::acquire_master_lock(&card.device) {
+            if !self.devices.decides()
+                && let Err(error) = drm::Device::acquire_master_lock(&card.device)
+            {
                 tracing::warn!("can't get {} back: {error}", card.name);
             }
             for screen in &mut card.screens {
@@ -172,10 +174,12 @@ impl<T> Cards<T> {
 }
 
 impl<T> Card<T> {
-    fn open(devices: &Devices, name: &str) -> io::Result<Self> {
+    fn open(devices: &dyn Open, name: &str) -> io::Result<Self> {
         let device = Device(devices.open(name)?);
         // Whoever opens a card first is its master anyway
-        if let Err(error) = drm::Device::acquire_master_lock(&device) {
+        if !devices.decides()
+            && let Err(error) = drm::Device::acquire_master_lock(&device)
+        {
             tracing::warn!("somebody else draws on {name}: {error}");
         }
         Ok(Self {

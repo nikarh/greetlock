@@ -126,7 +126,7 @@ impl App {
             self.repeat = repeat;
         }
         for key in keys {
-            self.key(key);
+            self.core.key(key);
         }
         self.hide_pointers();
     }
@@ -138,31 +138,19 @@ impl App {
         // After a pause of the process not all that were missed at once
         repeat.next = (repeat.next + repeat.interval).max(now);
         let key = repeat.key;
-        self.key(key);
+        self.core.key(key);
     }
 
     fn layout_changed(&mut self, seat: u32) {
-        let Some(keyboard) = self.keyboard(seat) else {
-            return;
-        };
-        let caps_lock = keyboard.keys.caps_lock();
-        let Some((index, layout)) = keyboard.keys.layout() else {
-            return;
-        };
-        let variables = &mut self.state.variables;
-        variables.other_layout = if index > 0 {
-            layout.clone()
-        } else {
-            String::new()
-        };
-        variables.layout = layout;
-        self.state.field.caps_lock = caps_lock;
-        self.redraw();
+        let mut seats = self.seats.iter().filter(|s| s.id == seat);
+        if let Some(keyboard) = seats.find_map(|s| s.keyboard.as_ref()) {
+            self.core.keys_changed(&keyboard.keys);
+        }
     }
 
     /// The pointer appears when it moves.
     fn show_pointer(&mut self, seat: u32) {
-        let hide = self.config.general.hide_cursor;
+        let hide = self.core.config.general.hide_cursor;
         let Some((surface, x, y)) = self.pointer(seat).and_then(|p| p.at.clone()) else {
             return;
         };
@@ -326,7 +314,7 @@ impl Dispatch<WlPointer, u32> for App {
                 surface_x,
                 surface_y,
             } => {
-                let hide = app.config.general.hide_cursor;
+                let hide = app.core.config.general.hide_cursor;
                 let Some(pointer) = app.pointer(*seat) else {
                     return;
                 };

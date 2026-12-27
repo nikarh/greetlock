@@ -5,11 +5,10 @@ use std::io::{Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::rc::Rc;
 
+use greetlock_display::{Devices, Open};
 use greetlock_keys::{Key, Keys};
 use greetlock_os::input::{self, EV_KEY, EV_LED, EV_SYN, Event, SYN_DROPPED, SYN_REPORT};
 use zeroize::Zeroize;
-
-use crate::devices::Devices;
 
 const ENTER: u16 = 28;
 const KEYPAD_ENTER: u16 = 96;

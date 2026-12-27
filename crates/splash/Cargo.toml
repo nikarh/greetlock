@@ -12,8 +12,8 @@ keywords.workspace = true
 publish = false
 
 [dependencies]
-drm = "0.15.0"
 greetlock-bus = { version = "0.1.0", path = "../bus" }
+greetlock-display = { path = "../display" }
 greetlock-keys = { path = "../keys" }
 greetlock-os = { path = "../os" }
 greetlock-render = { path = "../render" }

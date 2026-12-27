@@ -210,7 +210,7 @@ impl App {
             ),
             _ => (None, None),
         };
-        let compositor_fades = self.fade == Fade::Compositor;
+        let compositor_fades = self.core.fade == Fade::Compositor;
         let alpha = globals
             .alpha
             .as_ref()
@@ -222,7 +222,7 @@ impl App {
             scene: output
                 .scene
                 .take()
-                .unwrap_or_else(|| Scene::new(&self.config, self.mode, &output.name)),
+                .unwrap_or_else(|| Scene::new(&self.core.config, self.core.mode, &output.name)),
             viewport,
             fractional,
             alpha,
@@ -317,12 +317,6 @@ impl App {
         view.surface.destroy();
     }
 
-    pub fn redraw(&mut self) {
-        for view in self.outputs.iter_mut().filter_map(|o| o.view.as_mut()) {
-            view.dirty = true;
-        }
-    }
-
     /// Draws the first frame before there is a place for it, which takes the longest: the images go to the GPU and
     /// get blurred. The size is a guess that is almost always right.
     pub fn draw_ahead(&mut self, id: u32, now: Instant) -> Result<(), Error> {
@@ -344,7 +338,12 @@ impl App {
 
     /// Draws what changed, wherever the compositor is ready for it.
     pub fn render(&mut self, now: Instant, qh: &QueueHandle<Self>) -> Result<(), Error> {
-        let faded_in = self.opacity(now) >= 1.0;
+        if std::mem::take(&mut self.core.stale) {
+            for view in self.outputs.iter_mut().filter_map(|o| o.view.as_mut()) {
+                view.dirty = true;
+            }
+        }
+        let faded_in = self.core.opacity(now) >= 1.0;
         for index in 0..self.outputs.len() {
             let Some(output) = self.outputs.get(index) else {
                 continue;
@@ -367,15 +366,15 @@ impl App {
                 self.draw(id, size, now)?;
             }
             self.show(id, logical, size, qh)?;
-            self.shown.get_or_insert(now);
+            self.core.shown.get_or_insert(now);
         }
         Ok(())
     }
 
     fn draw(&mut self, id: u32, size: Size, now: Instant) -> Result<(), Error> {
-        let opacity = self.opacity(now);
-        let fading = self.is_fading();
-        let lock = self.is_lock();
+        let opacity = self.core.opacity(now);
+        let fading = self.core.is_fading();
+        let lock = self.core.is_lock();
         let shm = self.globals.shm.clone();
         let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) else {
             return Ok(());
@@ -384,18 +383,18 @@ impl App {
             return Ok(());
         };
         let mut tools = Tools {
-            fonts: &mut self.fonts,
-            images: &mut self.images,
+            fonts: &mut self.core.fonts,
+            images: &mut self.core.images,
             desktop: output.desktop.as_ref(),
             now,
         };
-        let mut ops = view.scene.draw(&self.state, size, &mut tools);
+        let mut ops = view.scene.draw(&self.core.state, size, &mut tools);
         if opacity < 1.0 && view.alpha.is_none() {
             let screen = Rect::new(0.0, 0.0, size.width as f32, size.height as f32);
             let rest = 1.0 - opacity;
             if !lock {
                 ops.push(Op::fill(screen, Color::new(0, 0, 0, 255).fade(rest)));
-            } else if self.fade == Fade::Capture
+            } else if self.core.fade == Fade::Capture
                 && let Some(desktop) = &output.desktop
             {
                 ops.push(Op::Image {
@@ -511,15 +510,15 @@ impl App {
             let Some(size) = output.size(None) else {
                 continue;
             };
-            let new = || Scene::new(&self.config, self.mode, &output.name);
+            let new = || Scene::new(&self.core.config, self.core.mode, &output.name);
             let scene = output.scene.get_or_insert_with(new);
             let mut tools = Tools {
-                fonts: &mut self.fonts,
-                images: &mut self.images,
+                fonts: &mut self.core.fonts,
+                images: &mut self.core.images,
                 desktop: None,
                 now,
             };
-            let ops = scene.draw(&self.state, size, &mut tools);
+            let ops = scene.draw(&self.core.state, size, &mut tools);
             if let Painter::Gl(gl) = &mut self.painter {
                 gl.prepare((size.width, size.height), &ops)?;
             }
