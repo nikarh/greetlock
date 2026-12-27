@@ -1,5 +1,6 @@
 //! The other end of the Wayland connection: takes pictures and gives them back, as a compositor would that shows each of
-//! them at once. It has no display, no input and no socket that others could find, only one end of a socket pair.
+//! them at once. Only what lies over the desktop has to wait for the display's next frame, since the lock screen looks at
+//! those before it locks. It has no display, no input and no socket that others could find, only one end of a socket pair.
 //!
 //! It can't lock anything. It says that it could, since the lock screen doesn't start otherwise, and ends the benchmark if
 //! it is asked to, but for the one that measures how long that takes: that one hears that the screen is locked, and nothing
@@ -14,17 +15,21 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use rustix::event::{PollFd, PollFlags};
+use crate::FRAME;
+use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::fs::MemfdFlags;
 use wayland_backend::protocol::{Argument, Interface, Message};
 use wayland_backend::server::{
     Backend, ClientData, ClientId, GlobalHandler, GlobalId, Handle, ObjectData, ObjectId,
 };
 use wayland_client::protocol::{
-    wl_compositor::WlCompositor, wl_output::WlOutput, wl_seat::WlSeat, wl_shm::WlShm,
+    wl_buffer::WlBuffer, wl_compositor::WlCompositor, wl_output::WlOutput, wl_seat::WlSeat, wl_shm::WlShm,
 };
 use wayland_client::{Connection, Proxy};
+use wayland_protocols::ext::image_capture_source::v1::client::ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1;
+use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1;
 use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1;
+use wayland_protocols::wp::alpha_modifier::v1::client::wp_alpha_modifier_v1::WpAlphaModifierV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
@@ -61,6 +66,10 @@ pub struct Commit {
     pub at: Instant,
     /// For a locked screen
     pub locks: bool,
+    /// Nothing of the desktop is visible behind it
+    pub covers: bool,
+    /// It was said before it that the screen is locked
+    pub locked: bool,
 }
 
 /// Whether somebody may ask to lock the screen.
@@ -68,10 +77,25 @@ pub struct Commit {
 pub enum Locks {
     Never,
     AsAsked,
+    /// The desktop is visible behind a lock screen that says that it is translucent, and the screen is only locked once
+    /// all of them are opaque. After that it becomes visible again behind one that isn't, for it to fade out
+    OnceCovered,
+}
+
+/// What the stand-in does when it is asked for a picture of the desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Copies {
+    Good,
+    /// It can't draw into memory of the GPU after all
+    FailOnGpu,
+    Fail,
+    /// Nothing is heard of them
+    Never,
 }
 
 enum Order {
     Key(u32),
+    Copies(Copies),
 }
 
 /// Ends with the connection.
@@ -101,6 +125,13 @@ impl Stub {
             locks,
             serial: 0,
             started: Instant::now(),
+            attached: HashMap::new(),
+            drawn: vec![None; outputs.len()],
+            due: Vec::new(),
+            copies: Copies::Good,
+            multipliers: HashMap::new(),
+            lock: None,
+            said_locked: false,
             committed,
         };
         std::thread::spawn(move || serve(state, ours, &woken, &ordered));
@@ -116,6 +147,12 @@ impl Stub {
     /// Somebody presses a key and lets go of it, by the kernel's number.
     pub fn press(&self, key: u32) {
         self.orders.send(Order::Key(key)).expect("the stub");
+        (&self.wake).write_all(b"x").expect("the stub");
+    }
+
+    /// From now on.
+    pub fn set_copies(&self, copies: Copies) {
+        self.orders.send(Order::Copies(copies)).expect("the stub");
         (&self.wake).write_all(b"x").expect("the stub");
     }
 
@@ -150,6 +187,9 @@ struct Surface {
     /// One over the desktop, until it knows its size
     layer: Option<(ObjectId, usize)>,
     locks: bool,
+    covers: bool,
+    /// The output that it lies over, with the desktop below
+    over: Option<usize>,
 }
 
 struct Picture {
@@ -172,6 +212,17 @@ struct State {
     locks: Locks,
     serial: u32,
     started: Instant,
+    /// The buffers for pictures of the desktop, by what asks for one
+    attached: HashMap<ObjectId, ObjectId>,
+    /// When there was a frame last, or will be the next one, for each output
+    drawn: Vec<Option<Instant>>,
+    /// Who hears of the next one, and when. A picture of the desktop is one of a frame
+    due: Vec<(Instant, ObjectId)>,
+    copies: Copies,
+    /// Of the surfaces, by what sets them. Counts from the next commit on
+    multipliers: HashMap<ObjectId, (ObjectId, u32)>,
+    lock: Option<ObjectId>,
+    said_locked: bool,
     committed: Sender<Commit>,
 }
 
@@ -189,10 +240,13 @@ fn serve(mut state: State, client: UnixStream, woken: &UnixStream, orders: &Rece
     add(WlSeat::interface(), 7, 0);
     add(WpViewporter::interface(), 1, 0);
     add(WpFractionalScaleManagerV1::interface(), 1, 0);
+    add(WpAlphaModifierV1::interface(), 1, 0);
     add(ExtSessionLockManagerV1::interface(), 1, 0);
     add(ZwlrScreencopyManagerV1::interface(), 3, 0);
-    if state.locks == Locks::AsAsked {
+    if state.locks != Locks::Never {
         add(ZwlrLayerShellV1::interface(), 4, 0);
+        add(ExtOutputImageCaptureSourceManagerV1::interface(), 1, 0);
+        add(ExtImageCopyCaptureManagerV1::interface(), 1, 0);
     }
     if state.gpu.is_some() {
         add(ZwpLinuxDmabufV1::interface(), 4, 0);
@@ -209,16 +263,23 @@ fn serve(mut state: State, client: UnixStream, woken: &UnixStream, orders: &Rece
             let clients = backend.poll_fd();
             let mut polls =
                 [clients, woken.as_fd()].map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN));
-            let _ = rustix::event::poll(&mut polls, None);
+            let due = state.due.iter().map(|(at, _)| *at).min();
+            let wait = due.map(|at| at.saturating_duration_since(Instant::now()));
+            let wait = wait.and_then(|wait| Timespec::try_from(wait).ok());
+            let _ = rustix::event::poll(&mut polls, wait.as_ref());
             if polls[1].revents().contains(PollFlags::HUP) {
                 return;
             }
         }
         let _ = std::io::Read::read(&mut &*woken, &mut [0; 64]);
-        for Order::Key(key) in orders.try_iter() {
-            state.press(&backend.handle(), key);
+        for order in orders.try_iter() {
+            match order {
+                Order::Key(key) => state.press(&backend.handle(), key),
+                Order::Copies(copies) => state.copies = copies,
+            }
         }
         let _ = backend.dispatch_all_clients(&mut state);
+        state.draw(&backend.handle());
         let _ = backend.flush(None);
     }
 }
@@ -302,6 +363,9 @@ impl GlobalHandler<State> for Global {
     }
 }
 
+/// They belong to one, and what is made with them does too.
+const OF_OUTPUT: [&str; 2] = ["wl_output", "ext_image_capture_source_v1"];
+
 /// With the position of the output it belongs to, if any.
 struct Object(usize);
 
@@ -319,13 +383,13 @@ impl ObjectData<State> for Object {
         });
         // A picture is of the output that it was asked for with
         let output = message.args.iter().find_map(|argument| match argument {
-            Argument::Object(id) if id.interface().name == "wl_output" => {
+            Argument::Object(id) if OF_OUTPUT.contains(&id.interface().name) => {
                 let data = handle.get_object_data::<State>(id.clone()).ok()?;
                 Some(data.downcast_ref::<Self>()?.0)
             }
             _ => None,
         });
-        let output = output.unwrap_or(0);
+        let output = output.unwrap_or(self.0);
         let data = new.is_some().then(|| Arc::new(Self(output)) as _);
         state.request(handle, message, new, output);
         data
@@ -335,6 +399,9 @@ impl ObjectData<State> for Object {
         state.surfaces.remove(&id);
         state.pools.remove(&id);
         state.buffers.remove(&id);
+        state.attached.remove(&id);
+        state.multipliers.remove(&id);
+        state.due.retain(|(_, callback)| *callback != id);
         state.keyboard.take_if(|keyboard| *keyboard == id);
     }
 }
@@ -348,14 +415,30 @@ impl State {
         new: Option<ObjectId>,
         output: usize,
     ) {
-        let sender = message.sender_id;
+        let sender = message.sender_id.clone();
         let int = |argument: Option<&Argument<ObjectId, OwnedFd>>| match argument {
             Some(Argument::Int(value)) => u64::try_from(*value).unwrap_or(0),
             _ => 0,
         };
         match (sender.interface().name, message.opcode, new) {
-            ("ext_session_lock_manager_v1", 1, Some(lock)) if self.locks == Locks::AsAsked => {
-                send(handle, &lock, 0, vec![]);
+            ("ext_session_lock_manager_v1", 1, Some(lock)) if self.locks != Locks::Never => {
+                self.lock = Some(lock);
+                if self.locks == Locks::AsAsked {
+                    self.say_locked(handle);
+                }
+            }
+            ("wp_alpha_modifier_v1", 1, Some(modifier)) => {
+                if let Some(Argument::Object(surface)) = message.args.get(1) {
+                    self.multipliers
+                        .insert(modifier, (surface.clone(), u32::MAX));
+                }
+            }
+            ("wp_alpha_modifier_surface_v1", 1, _) => {
+                if let (Some((_, multiplier)), Some(Argument::Uint(new))) =
+                    (self.multipliers.get_mut(&sender), message.args.first())
+                {
+                    *multiplier = *new;
+                }
             }
             ("ext_session_lock_v1", 1, Some(role)) => {
                 let surface = message.args.iter().find_map(|argument| match argument {
@@ -376,6 +459,7 @@ impl State {
                 let surface = surface.and_then(|id| self.surfaces.get_mut(id));
                 if let Some(surface) = surface {
                     surface.layer = Some((role, output));
+                    surface.over = Some(output);
                 }
             }
             ("ext_session_lock_manager_v1", 1, _) => {
@@ -427,8 +511,108 @@ impl State {
                 send(handle, &sender, 1, vec![Argument::Uint(0)]);
                 send(handle, &sender, 2, vec![Argument::Uint(0); 3]);
             }
+            (_, _, new) => self.capture(handle, &message, new, output),
+        }
+    }
+
+    fn say_locked(&mut self, handle: &Handle) {
+        if let Some(lock) = self.lock.as_ref().filter(|_| !self.said_locked) {
+            send(handle, lock, 0, vec![]);
+            self.said_locked = true;
+        }
+    }
+
+    /// Pictures of the desktop, for the lock screen to fade from.
+    fn capture(
+        &mut self,
+        handle: &Handle,
+        message: &Message<ObjectId, OwnedFd>,
+        new: Option<ObjectId>,
+        output: usize,
+    ) {
+        let sender = message.sender_id.clone();
+        match (sender.interface().name, message.opcode, new) {
+            ("ext_image_copy_capture_manager_v1", 0, Some(session)) => {
+                self.constraints(handle, &session, output);
+            }
+            ("ext_image_copy_capture_frame_v1", 1, _) => {
+                if let Some(Argument::Object(buffer)) = message.args.first() {
+                    self.attached.insert(sender, buffer.clone());
+                }
+            }
+            ("ext_image_copy_capture_frame_v1", 3, _) => {
+                // On the GPU it stays empty: drawing it is up to the compositor, and takes the lock screen no time
+                let buffer = self.attached.get(&sender);
+                let on_gpu = buffer.is_some_and(|buffer| !self.buffers.contains_key(buffer));
+                match self.copies {
+                    Copies::Good => {}
+                    Copies::FailOnGpu if !on_gpu => {}
+                    Copies::Never => return,
+                    Copies::FailOnGpu | Copies::Fail => {
+                        send(handle, &sender, 4, vec![Argument::Uint(0)]);
+                        return;
+                    }
+                }
+                if let Some(buffer) = buffer {
+                    self.fill(buffer);
+                }
+                let at = self.next_frame(output);
+                self.due.push((at, sender));
+            }
+            ("zwp_linux_buffer_params_v1", 2, _) => {
+                let made = handle.get_client(sender.clone()).and_then(|client| {
+                    let (buffer, data) = (WlBuffer::interface(), Arc::new(Object(output)));
+                    handle.create_object::<Self>(client, buffer, 1, data)
+                });
+                if let Ok(buffer) = made {
+                    send(handle, &sender, 0, vec![Argument::NewId(buffer)]);
+                }
+            }
             _ => {}
         }
+    }
+
+    /// Which memory it can put a picture of the desktop into.
+    fn constraints(&self, handle: &Handle, session: &ObjectId, output: usize) {
+        let (width, height) = self.outputs[output].size;
+        let size = [width, height].map(Argument::Uint);
+        send(handle, session, 0, size.to_vec());
+        send(handle, session, 1, vec![Argument::Uint(1)]);
+        if let Some(gpu) = self.gpu {
+            send(handle, session, 2, vec![bytes(&gpu.to_ne_bytes())]);
+            let modifiers = MODIFIERS.map(u64::to_ne_bytes).concat();
+            for format in FORMATS {
+                let format = vec![Argument::Uint(format), bytes(&modifiers)];
+                send(handle, session, 3, format);
+            }
+        }
+        send(handle, session, 4, vec![]);
+    }
+
+    /// Says so to who wants to hear of a frame, if it is time for one.
+    fn draw(&mut self, handle: &Handle) {
+        let now = Instant::now();
+        let time = self.started.elapsed().as_millis() as u32;
+        for (_, waiting) in self.due.extract_if(.., |(at, _)| *at <= now) {
+            if waiting.interface().name == "wl_callback" {
+                send(handle, &waiting, 0, vec![Argument::Uint(time)]);
+            } else {
+                send(handle, &waiting, 0, vec![Argument::Uint(0)]);
+                send(handle, &waiting, 3, vec![]);
+            }
+        }
+    }
+
+    /// When the output draws next: at once if it had nothing to do, else once the display shows what it drew last.
+    fn next_frame(&mut self, output: usize) -> Instant {
+        let now = Instant::now();
+        let next = self.drawn[output].map_or(now, |drawn| {
+            let refreshes = (drawn - self.started).as_nanos() / FRAME.as_nanos() + 1;
+            let shown = self.started + FRAME * refreshes as u32;
+            if drawn > now { drawn } else { now.max(shown) }
+        });
+        self.drawn[output] = Some(next);
+        next
     }
 
     fn surface(
@@ -449,9 +633,13 @@ impl State {
             (3, Some(callback), _) => surface.callbacks.push(callback),
             (6, ..) => {
                 if let Some(next) = surface.next.take() {
+                    let mut multipliers = self.multipliers.values();
+                    surface.covers = multipliers.all(|(of, x)| of != id || *x == u32::MAX);
                     let _ = self.committed.send(Commit {
                         at: Instant::now(),
                         locks: surface.locks,
+                        covers: surface.covers,
+                        locked: self.said_locked,
                     });
                     // It is on the screen, and the one before isn't any more
                     let before = surface.shown.replace(next.clone());
@@ -459,11 +647,16 @@ impl State {
                         send(handle, &before, 0, vec![]);
                     }
                 }
-                let time = self.started.elapsed().as_millis() as u32;
-                for callback in surface.callbacks.drain(..) {
-                    send(handle, &callback, 0, vec![Argument::Uint(time)]);
+                let callbacks = std::mem::take(&mut surface.callbacks);
+                let (over, layer, locks) = (surface.over, surface.layer.take(), surface.locks);
+                let covering = self.surfaces.values().filter(|s| s.locks && s.covers);
+                if locks && covering.count() == self.outputs.len() {
+                    self.say_locked(handle);
                 }
-                if let Some((role, output)) = surface.layer.take() {
+                let at = over.map_or_else(Instant::now, |output| self.next_frame(output));
+                self.due
+                    .extend(callbacks.into_iter().map(|callback| (at, callback)));
+                if let Some((role, output)) = layer {
                     self.configure(handle, &role, output);
                 }
             }

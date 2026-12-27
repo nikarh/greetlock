@@ -10,7 +10,9 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use greetlock_bench::{CAPS_LOCK, FRAME, Locks, Output, Report, Sample, Stub, is_trial};
+use greetlock_bench::{
+    CAPS_LOCK, Copies, FRAME, Limit, Locks, Output, Report, Sample, Stub, is_trial,
+};
 use greetlock_keys::Layout;
 use greetlock_os::LocalTime;
 use greetlock_render::Error as DrawError;
@@ -114,8 +116,16 @@ impl Bench {
         for (output, display) in bench.ui.app.outputs.iter_mut().zip(DISPLAYS) {
             output.fractional = Some(display.scale);
         }
-        bench.app().warm_up(Instant::now()).unwrap();
+        bench.ui.stand_by().unwrap();
         bench.wait(PATIENCE, |app| !app.core.images.are_loading());
+        if locks != Locks::Never {
+            let ready = |o: &super::Output| {
+                o.prelock
+                    .as_ref()
+                    .is_some_and(super::surface::Prelock::is_ready)
+            };
+            bench.wait(PATIENCE, |app| app.outputs.iter().all(ready));
+        }
         bench
     }
 
@@ -406,15 +416,19 @@ impl Bench {
     }
 }
 
+/// From the request until the first picture is there. Memory for a picture of each display takes a few milliseconds, then the
+/// compositor makes it with its next frame, and nothing else is waited for. Two frames, and some for a slow start.
+const LOCKING: Limit = Limit::Always(Duration::from_millis(24));
+
 /// From the request to a lock screen in standby until its first picture is handed over for both displays. The stand-in for the
-/// compositor answers at once, so what a real one takes isn't in there: copying the desktop, drawing what the lock
-/// screen waits for before it asks for the lock, and locking.
-fn locking(report: &mut Report, name: &str, config: &str) {
+/// compositor draws at the pace of a display and copies the desktop along with a frame, but takes no time for either.
+fn locking(report: &mut Report, name: &str, config: &str, limit: Limit) {
+    let begins = format!("{name}: locking, the fade begins");
     let name = format!("{name}: locking");
     if !report.wants(&name) {
         return;
     }
-    let mut samples = Vec::new();
+    let (mut samples, mut second) = (Vec::new(), Vec::new());
     for _ in 0..rounds(5) {
         let mut bench = Bench::new(config, Locks::AsAsked);
         std::thread::sleep(pause());
@@ -428,17 +442,22 @@ fn locking(report: &mut Report, name: &str, config: &str) {
             bench.ui.wait(Some(Instant::now() + FRAME)).unwrap();
             let (now, qh) = (Instant::now(), bench.ui.queue.handle());
             bench.app().render(now, &qh).unwrap();
-            bench.ui.flush().unwrap();
+            // Before the next ones are drawn
+            let _ = bench.ui.connection.roundtrip();
             let commits = bench.stub.commits();
             shown.extend(commits.iter().filter(|c| c.locks).map(|c| c.at));
         }
-        let cpu = shown.iter().max().unwrap().duration_since(start);
-        bench.app().finish_drawing();
-        let all = start.elapsed();
-        samples.push(Sample { cpu, all });
+        // The GPU was done before the lock was asked for
+        let all = shown.iter().max().unwrap().duration_since(start);
+        samples.push(Sample { cpu: all, all });
+        // The first ones that are drawn
+        bench.app().prepare_fade(Instant::now()).unwrap();
+        bench.settle();
+        second.push(bench.draw().unwrap());
         // Nobody is told that it is over: there is nothing to unlock
     }
-    report.case(&name, None, || samples);
+    report.limited(&name, Some(limit), || samples);
+    report.frame(&begins, || second);
 }
 
 fn typed(report: &mut Report, name: &str, bench: &mut Bench) {
@@ -528,6 +547,78 @@ fn read_fonts(texts: &[&str]) {
     }
 }
 
+/// Memory of the GPU is never shown before the compositor drew into it, whatever was there before.
+#[test]
+#[ignore = "mise run bench"]
+fn bench_pictures_that_fail() {
+    greetlock_bench::check_environment();
+    let config = "[general]\ntheme = \"default\"\n";
+    for copies in [Copies::Good, Copies::FailOnGpu, Copies::Fail, Copies::Never] {
+        let mut bench = Bench::new(config, Locks::AsAsked);
+        let gpu = matches!(&bench.ui.app.painter, super::Painter::Gl(gl) if gl.can_share());
+        bench.stub.set_copies(copies);
+        bench.ui.begin().unwrap();
+        for output in &bench.ui.app.outputs {
+            let picture = output.desktop.is_some();
+            let good = matches!(copies, Copies::Good | Copies::FailOnGpu);
+            assert_eq!(picture, good, "{copies:?}: a picture");
+            let buffer = output.desktop_buffer.is_some();
+            let first = output.view.as_ref().unwrap().first.is_some();
+            let drawn = gpu && copies == Copies::Good;
+            assert_eq!((buffer, first), (drawn, drawn), "{copies:?}: on the GPU");
+        }
+        assert!(bench.ui.app.lock.is_some(), "{copies:?}: it locks anyway");
+        // Nothing of it stays
+        bench.app().forget_desktop();
+        let outputs = &bench.ui.app.outputs;
+        assert!(
+            outputs
+                .iter()
+                .all(|o| o.desktop.is_none() && o.desktop_buffer.is_none())
+        );
+    }
+}
+
+/// With a compositor that shows the desktop behind a translucent lock screen: once it said that the screen is locked, nothing
+/// of the desktop is ever visible again. No password counts before that, and others may let the machine sleep after it.
+#[test]
+#[ignore = "mise run bench"]
+fn bench_a_fade_is_over_before_it_is_locked() {
+    greetlock_bench::check_environment();
+    let config = "[general]\ntheme = \"default\"\n[lock]\nfade = \"compositor\"\n";
+    let mut bench = Bench::new(config, Locks::OnceCovered);
+    bench.ui.begin().unwrap();
+    let (start, mut pictures, mut still) = (Instant::now(), Vec::new(), 0);
+    // Until it is locked and nothing moves any more. How long that takes depends on the machine
+    while still < 40 || bench.ui.app.core.phase != Phase::Locked {
+        assert!(start.elapsed() < Duration::from_secs(60), "never locked");
+        let next = Instant::now() + Duration::from_millis(5);
+        bench.ui.wait(Some(next)).unwrap();
+        let (now, qh) = (Instant::now(), bench.ui.queue.handle());
+        bench.app().tick(now);
+        bench.app().render(now, &qh).unwrap();
+        bench.ui.flush().unwrap();
+        bench.app().prepare_fade(now).unwrap();
+        let new = bench.stub.commits().into_iter().filter(|c| c.locks);
+        let before = pictures.len();
+        pictures.extend(new);
+        still = if pictures.len() == before {
+            still + 1
+        } else {
+            0
+        };
+    }
+    let mut after = pictures.iter().filter(|c| c.locked);
+    assert!(
+        after.all(|c| c.covers),
+        "locked, and the desktop is visible"
+    );
+    assert!(
+        pictures.first().is_some_and(|c| !c.covers),
+        "it doesn't fade in"
+    );
+}
+
 #[test]
 #[ignore = "mise run bench"]
 fn bench() {
@@ -538,13 +629,17 @@ fn bench() {
         Report::new("The lock screen, both displays in one go: 2560x1600 and 2560x1440");
 
     let default = "[general]\ntheme = \"default\"\n";
-    locking(&mut report, "default", default);
+    locking(&mut report, "default", default, LOCKING);
+    let fades = format!("{default}[lock]\nfade = \"compositor\"\n");
+    // Well below a frame, so nothing was waited for. Now and then the machine alone takes longer than that
+    let at_once = Limit::Usually(Duration::from_millis(3));
+    locking(&mut report, "the compositor fades", &fades, at_once);
     all(&mut report, "default", default);
     {
         let config = format!(
             "[general]\ntheme = \"default\"\n[[background]]\npath = {wallpaper:?}\nblur = {{ passes = 3, size = 8 }}\n"
         );
-        locking(&mut report, "blurred wallpaper", &config);
+        locking(&mut report, "blurred wallpaper", &config, LOCKING);
         all(&mut report, "blurred wallpaper", &config);
         late(&mut report, "blurred wallpaper", &config);
         let config =
@@ -552,7 +647,7 @@ fn bench() {
         late(&mut report, "wallpaper", &config);
     }
     let dusk = format!("[general]\ntheme = \"dusk\"\navatars = [{portrait:?}]\n");
-    locking(&mut report, "dusk", &dusk);
+    locking(&mut report, "dusk", &dusk, LOCKING);
     all(&mut report, "dusk", &dusk);
     if report.wants("dusk: everybody appears") || report.wants("dusk: a message in another script")
     {

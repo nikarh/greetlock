@@ -796,6 +796,42 @@ def several_outputs(d):
 
 
 @test("robust", keeps_clean=False)
+def displays_change_in_standby(d):
+    """What was made ready for them is for another size then, or for one that is gone."""
+    d.environment = "WLR_BACKENDS=drm,libinput,headless WLR_HEADLESS_OUTPUTS=1"
+    try:
+        d.start()
+        d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
+        d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
+        time.sleep(1.5)
+        waiting = set(d.processes())
+        d.run("swaymsg create_output")
+        d.run("swaymsg 'output HEADLESS-1 mode --custom 1000x700 scale 1.25'")
+        d.run("swaymsg 'output Virtual-1 scale 1.5 transform 90'")
+        time.sleep(1)
+
+        def locks(*names):
+            d.lock()
+            for name in names:
+                screen = d.output(name)
+                expect(not screen.count(COLORS["alice"], 40), f"the desktop is visible on {name}")
+                covered = screen.count(BACKGROUND) / (screen.width * screen.height)
+                expect(covered > 0.5, f"{covered:.0%} of {name} is the lock screen")
+            d.unlock()
+            time.sleep(1.5)
+
+        locks("Virtual-1", "HEADLESS-1", "HEADLESS-2")
+        expect(waiting & set(d.processes()), "it wasn't the waiting one that locked")
+        d.run("swaymsg 'output HEADLESS-1 unplug'")
+        d.run("swaymsg 'output HEADLESS-2 disable'")
+        time.sleep(1)
+        locks("Virtual-1")
+        d.vm.root("pkill -x greetlock")
+    finally:
+        d.environment = ""
+
+
+@test("robust", keeps_clean=False)
 def a_monitor_that_goes_off(d):
     """In the middle of the fade, as when an idle daemon locks and turns it off at once. What it shows first when it
     wakes up is the last frame it got, which must not have the desktop in it."""
