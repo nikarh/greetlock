@@ -33,7 +33,7 @@ KEY = STATE / "id_ed25519"
 # swaybg shows the "desktop" whose color must never be seen while locked. python-dbus is for the fake fprintd.
 PACKAGES = """
 sway hyprland niri labwc cage swaybg swaylock foot grim wlr-randr greetd polkit pam mesa ttf-dejavu cantarell-fonts
-fontconfig python-dbus python-gobject strace gdb jq wayland-utils tpm2-tss
+fontconfig python-dbus python-gobject strace gdb jq wayland-utils tpm2-tss dracut
 """.split()
 
 USERS = {"alice": "Alice Liddell", "bob": "Bob Builder", "carol": "Carol Danvers"}

@@ -56,7 +56,7 @@ fn main() -> ExitCode {
     let files = arguments.opt_value_from_str::<_, PathBuf>("--files");
     if help || files.is_err() || version || !arguments.finish().is_empty() {
         let text = if version {
-            concat!("greetlock-splash ", env!("CARGO_PKG_VERSION"), "\n")
+            concat!("greetlock-splash ", env!("GREETLOCK_VERSION"), "\n")
         } else {
             HELP
         };

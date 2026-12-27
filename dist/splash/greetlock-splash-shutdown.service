@@ -14,6 +14,3 @@ Type=notify
 RuntimeDirectory=greetlock-splash
 ExecStartPre=/usr/bin/greetlock splash-image /run/greetlock-splash
 ExecStart=/usr/bin/greetlock-splash --files /run/greetlock-splash
-
-[Install]
-WantedBy=poweroff.target reboot.target halt.target kexec.target

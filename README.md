@@ -2,10 +2,12 @@
 
 [![CI](https://github.com/nikarh/greetlock/actions/workflows/ci.yml/badge.svg)](https://github.com/nikarh/greetlock/actions/workflows/ci.yml)
 
-A lock screen and a login screen for Wayland that look the same, from one config.
+A lock screen and a login screen for Wayland, and a boot splash in front of them, that look the same, from one config.
 
 - **Lock screen** for every compositor with `ext-session-lock-v1`: sway, Hyprland, niri, labwc and others.
 - **Login screen** for [greetd](https://sr.ht/~kennylevinsen/greetd/), inside of any of them or cage.
+- **Boot splash** instead of Plymouth: asks for the disk's password or TPM2 PIN, and says what the boot is doing, what
+  failed and how long it still takes.
 - **Several users**: switch to another one right from the lock screen. Your session stays locked.
 - Password, fingerprint (fprintd), and whatever else PAM asks for, such as one-time codes.
 - Drawn with OpenGL ES, or without a GPU when that doesn't work.
@@ -52,7 +54,7 @@ libdbus, PAM, Wayland and libxkbcommon. The binary goes to `/usr/bin`, and these
 | `greetlock-greeter@.service` | `/usr/lib/systemd/system/` | switching the user |
 | `greetlock.rules` | `/usr/share/polkit-1/rules.d/50-greetlock.rules` | switching the user |
 
-Never install the polkit rule without the unit.
+Never install the polkit rule without the unit. The boot splash is separate, see [below](#boot-splash).
 
 ## Log in
 
@@ -81,6 +83,28 @@ machine can use the key bindings of that compositor before they log in. labwc ev
 `rc.xml` is needed.
 
 greetd ends the compositor when somebody logged in. The sessions are the ones in `/usr/share/wayland-sessions`.
+
+## Boot splash
+
+`greetlock-splash` takes the place of Plymouth, which has to be uninstalled. It needs an initramfs with systemd. Put both
+programs into `/usr/bin`, run `dist/splash/install.sh`, and then:
+
+- **mkinitcpio**: add `greetlock-splash` to the end of `HOOKS` in `/etc/mkinitcpio.conf`. `systemd`, `kms`, `keyboard`,
+  `sd-vconsole` and, for an encrypted disk, `sd-encrypt` have to be there as well. Then `mkinitcpio -P`.
+- **dracut**: `dracut --force`.
+
+With `quiet` on the kernel's command line there is no text before it. Build the initramfs again after each change of
+the config. `greetlock.splash=0` on the kernel's command line boots without the splash.
+
+| Key | |
+|---|---|
+| Enter | answer |
+| Tab | show what was typed |
+| Escape, Ctrl+U | delete everything |
+| Escape on an empty field, or without one | the log, and back |
+
+The bar and the time that is left come from the last five boots, so the first one has none. If the splash ever fails,
+systemd's own prompt is there, on the text console. How it works is in [docs/boot-splash.md](docs/boot-splash.md).
 
 ## Switch the user
 
@@ -141,6 +165,14 @@ be a gradient: `{ colors = ["#bd93f9", "#ff79c6"], angle = 45 }`.
 | `state` | `"/var/lib/greetlock/state.toml"` | the last user and their sessions |
 | `sessions` | `["/usr/local/share/wayland-sessions", "/usr/share/wayland-sessions"]` | |
 
+### `[splash]`
+
+| Key | Default | |
+|---|---|---|
+| `scale` | by the size of the display | for each output, such as `{ "eDP-1" = 2.0 }` |
+| `layout`, `variant`, `options` | of the console | the keyboard, by xkb's names. Needed if `KEYMAP` in `/etc/vconsole.conf` is one that xkb doesn't have |
+| `handover` | `true` | leave the last picture until the login screen is there |
+
 ### `[animation]`
 
 `fade_in`, `fade_out`, `greeter_fade_in`, `dots` and `colors`, each `{ ms = 200, curve = [0.25, 0.1, 0.25, 1.0] }`. The
@@ -148,12 +180,12 @@ curve is a cubic Bézier as in CSS.
 
 ### Widgets
 
-`[[background]]`, `[[shape]]`, `[[image]]`, `[[label]]` and `[[input]]`, as many as you like. All of them have:
+`[[background]]`, `[[shape]]`, `[[image]]`, `[[label]]`, `[[bar]]` and `[[input]]`, as many as you like. All of them have:
 
 | Key | |
 |---|---|
 | `output` | only there: the name, or the start of the description |
-| `mode` | only on the `"lock"` or `"greeter"` screen |
+| `mode` | only on the `"lock"`, `"greeter"` or `"splash"` screen |
 | `z` | what is in front, higher is closer |
 
 All but the background have `at = { anchor = "bottom", x = 0, y = "12%" }`: the distance from an edge (`top`, `bottom`,
@@ -166,12 +198,13 @@ All but the background have `at = { anchor = "bottom", x = 0, y = "12%" }`: the 
 - **image**: `path` (`{user}` is the login name), `size` of the shorter side, `radius`, `border`, `border_color`, `shadow`.
 - **label**: `text`, or `command = ["program", "argument"]` every `interval` seconds, `font`, `size`, `weight`, `color`,
   `align`, `shadow`.
+- **bar**: `width`, `height`, `radius`, `color`, `done_color`. How far the boot or an update is, only on the splash.
 - **input**: `width`, `height`, `radius`, `border`, `color`, `border_color`, `check_color`, `fail_color`, `caps_color`,
   `text_color`, `font`, `font_size`, `weight`, `placeholder`, `check_text`, `fail_text`, `switch_text`, `dot_size`,
   `dot_spacing`, `hide_length`, `shadow`.
 
 Texts can have variables: `{time:%H:%M}`, `{user}`, `{name}`, `{session}`, `{layout}`, `{other_layout}` (empty for the
-first one), `{prompt}`, `{error}`, `{info}`, `{fingerprint}`, `{attempts}`, `{back}`. `{error:Sorry: %s}` shows the text
+first one), `{prompt}`, `{error}`, `{info}`, `{fingerprint}`, `{attempts}`, `{back}`, and on the splash `{step}`, `{left}` and `{failures}`. `{error:Sorry: %s}` shows the text
 around `%s` only if there is an error.
 
 ## License

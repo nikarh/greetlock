@@ -27,7 +27,7 @@ run = "cargo clippy --locked --workspace --all-targets"
 run = "cargo test --locked --workspace --all-targets"
 
 [tasks.build]
-run = "cargo build --release --locked"
+run = "cargo build --release --locked --workspace"
 
 [tasks.deny]
 run = "cargo deny --all-features check"
@@ -35,6 +35,11 @@ run = "cargo deny --all-features check"
 [tasks.e2e]
 description = "The end-to-end tests, in virtual machines"
 run = "python3 -B e2e/run.py"
+
+[tasks."e2e:boot"]
+description = "The boot splash, in virtual machines"
+depends = ["build"]
+run = "python3 -B e2e/boot.py"
 
 [tasks.package]
 description = "The release archive for this machine's architecture and its SBOM, in out/"

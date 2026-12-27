@@ -108,7 +108,7 @@ The binary is the package at the root: the processes, the lock and the users. Be
 
 | Crate | What it does | `unsafe` |
 | --- | --- | --- |
-| `os` | Forking, closed memory, shared memory, accounts, local time | yes |
+| `os` | Forking, closed memory, shared memory, accounts, local time, keyboards and the console for the splash | yes |
 | `secret` | The memory for typed passwords | yes |
 | `pam` | One conversation with PAM | yes |
 | `fontconfig` | Finding a font file | yes |
@@ -117,10 +117,11 @@ The binary is the package at the root: the processes, the lock and the users. Be
 | `scene` | The config, and what is on the screen according to it | forbidden |
 | `keys` | What the keys of a keyboard mean, over xkbcommon | forbidden |
 | `bus` | Calls and signals on the system bus, over libdbus | forbidden |
+| `splash` | The boot splash, a program of its own: [boot-splash.md](boot-splash.md) | forbidden |
 
 Each crate with `unsafe` can be read by itself: what it offers is safe to call, whatever the caller does. Everything that
-decides about locking and unlocking is in the binary, where `unsafe` is forbidden. The boot splash needs `scene`
-and `render`, and neither `pam` nor `gl`.
+decides about locking and unlocking is in the binary, where `unsafe` is forbidden. The boot splash needs neither
+`pam` nor `gl`.
 
 ## Dependencies
 

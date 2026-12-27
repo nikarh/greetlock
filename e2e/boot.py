@@ -33,16 +33,10 @@ def install(vm):
     """greetlock-splash as its package would install it."""
     vm.put(TARGET / "greetlock", "/usr/bin/greetlock")
     vm.put(TARGET / "greetlock-splash", "/usr/bin/greetlock-splash")
-    vm.put(ROOT / "dist/splash/mkinitcpio", "/usr/lib/initcpio/install/greetlock-splash", "644")
-    for unit in (ROOT / "dist/splash").glob("*.service"):
-        vm.put(unit, f"/usr/lib/systemd/system/{unit.name}", "644")
-    for dropin in ["greetd.service.d/greetlock-splash.conf", "session-.scope.d/greetlock-splash.conf"]:
-        vm.put(ROOT / "dist/splash" / dropin, f"/usr/lib/systemd/system/{dropin}", "644")
-    vm.root("cd /usr/lib/systemd/system; for name in quit quit-wait; do "
-            "ln -sf greetlock-splash-quit.service plymouth-$name.service; done; "
-            "ln -sf greetlock-splash.service plymouth-start.service; ln -sf greetlock-splash /usr/bin/plymouth; "
-            "ln -sf ../greetlock-splash-quit.service multi-user.target.wants/; "
-            "systemctl enable greetlock-splash-shutdown")
+    for file in (ROOT / "dist/splash").rglob("*"):
+        if file.is_file():
+            vm.put(file, f"/opt/e2e/splash/{file.relative_to(ROOT / 'dist/splash')}")
+    vm.root("/opt/e2e/splash/install.sh")
     vm.put(ROOT / "dist/config.toml", "/etc/greetlock/config.toml", "644")
     vm.root(f"sed -i 's/console=tty0 console=ttyS0,115200/{CMDLINE}/' /boot/grub/grub.cfg")
     vm.write("/usr/lib/initcpio/install/e2e", """build() {
@@ -220,7 +214,8 @@ class Film:
             file = directory / f"{at:08.2f}.ppm"
             file.write_bytes(b"P6\n%d %d\n255\n" % (screen.width, screen.height) + screen.pixels)
             arguments += ["-label", f"{at:.2f}", str(file)]
-        run("magick", "montage", *arguments, "-tile", f"{columns}x", "-geometry", "384x240+3+3", path)
+        montage = ["magick", "montage"] if shutil.which("magick") else ["montage"]
+        run(*montage, *arguments, "-tile", f"{columns}x", "-geometry", "384x240+3+3", path)
 
 
 TESTS = []
@@ -250,6 +245,17 @@ def wrong_and_right_password(vm, film):
     vm.wait_for("test -b /dev/mapper/secret0")
     vm.wait_for("! pgrep -x greetlock-splas")
     assert "wrong" not in vm.root("journalctl -b -o cat -u greetlock-splash")
+
+
+@test(disks=1)
+def an_image_of_dracut(vm, film):
+    encrypt(vm, [PASSWORD])
+    vm.root("dracut --force --quiet --add crypt /boot/initramfs-linux.img $(uname -r)", timeout=120)
+    film.restart()
+    film.until(asks, 30, "the question")
+    film.enter(PASSWORD)
+    film.until(is_login, 40, "the login screen")
+    vm.wait_for("test -b /dev/mapper/secret0")
 
 
 @test(disks=1)
