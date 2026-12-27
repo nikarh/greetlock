@@ -109,7 +109,7 @@ fn run() -> Result<(), Error> {
     let second = rest.next();
     let command = command.as_deref();
     let takes = match command {
-        Some("check" | "splash-image") => 1,
+        Some("check" | "splash-image" | "greetd-started") => 1,
         Some("greetd-config") => 2,
         _ => 0,
     };
@@ -137,6 +137,11 @@ fn run() -> Result<(), Error> {
                 "the instance and a file are missing".into(),
             )),
         },
+        Some("greetd-started") => {
+            let config = first.ok_or_else(|| Error::Arguments("the file is missing".into()))?;
+            greetd_config::started(&config);
+            Ok(())
+        }
         Some(other) => Err(Error::Arguments(format!("there is no command {other:?}"))),
     }
 }

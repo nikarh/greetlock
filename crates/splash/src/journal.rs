@@ -43,7 +43,8 @@ impl Journal {
 
     fn start(arguments: &[&str]) -> Option<Self> {
         let started = Command::new("journalctl")
-            .args(["--no-pager", "-q"])
+            // Not what the programs of users say: anybody in front of the machine can read this
+            .args(["--no-pager", "-q", "--system"])
             .args(arguments)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

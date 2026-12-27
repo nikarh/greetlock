@@ -5,13 +5,14 @@
 use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::MetadataExt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use greetlock_bus::Path;
 use greetlock_bus::arg::{OwnedFd, PropMap, Variant, prop_cast};
-use greetlock_bus::{Bus, Result};
+use greetlock_bus::{Bus, Error, Result};
+use rustix::event::{PollFd, PollFlags, Timespec};
 
 const SERVICE: &str = "org.freedesktop.login1";
 const MANAGER_PATH: &str = "/org/freedesktop/login1";
@@ -137,9 +138,42 @@ pub fn show_locked_session(id: &str) -> Result<()> {
     let mut bus = Bus::connect()?;
     if !sessions(&mut bus)?.iter().any(|s| s.id == id && s.locked) {
         let message = format!("session {id} isn't locked");
-        return Err(greetlock_bus::Error::new_failed(&message));
+        return Err(Error::new_failed(&message));
     }
     activate(&mut bus, id)
+}
+
+/// Until there is a login screen, or the process that should start it is gone. Not longer than any of them takes.
+pub fn wait_for_greeter(starter: &impl AsFd) -> Result<()> {
+    const LONGEST: Duration = Duration::from_secs(30);
+    let failed = |error: &dyn std::fmt::Display| Error::new_failed(&error.to_string());
+    let deadline = Instant::now() + LONGEST;
+    let mut bus = Bus::connect()?;
+    bus.subscribe(SERVICE, MANAGER, "SessionNew")?;
+    let new = bus.file().map_err(|e| failed(&e))?;
+    let seat = seat();
+    loop {
+        if sessions(&mut bus)?.iter().any(|s| s.is_greeter(&seat)) {
+            return Ok(());
+        }
+        // Some may have come in the meantime
+        if bus.try_signal()?.is_some() {
+            continue;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        let left = Timespec::try_from(left).unwrap_or_default();
+        let mut polls = [
+            PollFd::new(&new, PollFlags::IN),
+            PollFd::new(starter, PollFlags::IN),
+        ];
+        match rustix::event::poll(&mut polls, Some(&left)) {
+            Err(rustix::io::Errno::INTR) => {}
+            Err(error) => return Err(failed(&error)),
+            Ok(0) => return Err(failed(&"there is no login screen yet")),
+            Ok(_) if !polls[1].revents().is_empty() => return Ok(()),
+            Ok(_) => {}
+        }
+    }
 }
 
 /// Whether another login screen may be started from this session: it is the one on the screen of its seat, and there is

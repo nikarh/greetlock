@@ -7,6 +7,8 @@ use std::rc::Rc;
 use greetlock_render::style::Color;
 use greetlock_render::{Bitmap, Pixels, icon::Icon};
 
+use crate::manifest;
+
 /// Pictures of users are kept as squares with no more pixels than this at a side.
 const PORTRAIT: u32 = 512;
 
@@ -96,10 +98,12 @@ impl Images {
         }
     }
 
-    /// Reads them when they are first needed, for where the files are in memory anyway.
+    /// Reads them when they are first needed, for where the files are in memory anyway: in this directory, which is laid out
+    /// like `/`.
     #[must_use]
-    pub fn waiting() -> Self {
-        Self::with(|wanted: Wanted| {
+    pub fn waiting(root: PathBuf) -> Self {
+        Self::with(move |mut wanted: Wanted| {
+            wanted.file = manifest::within(&root, &wanted.file);
             let (path, portrait) = (wanted.path.clone(), wanted.portrait);
             // A decoder that panics only ends its thread
             let thread = std::thread::spawn(move || wanted.read());

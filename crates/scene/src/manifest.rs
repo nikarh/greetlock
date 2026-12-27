@@ -49,9 +49,18 @@ impl Manifest {
         })
     }
 
-    pub fn use_fonts(self) {
+    /// From this directory, which is laid out like `/`.
+    pub fn use_fonts(mut self, root: &Path) {
+        for font in &mut self.font {
+            font.file = within(root, &font.file);
+        }
         FONTS.set(self.font);
     }
+}
+
+/// Where the copy of a file is.
+pub(crate) fn within(root: &Path, path: &Path) -> PathBuf {
+    root.join(path.strip_prefix("/").unwrap_or(path))
 }
 
 /// For `Fonts`.
@@ -96,14 +105,15 @@ mod tests {
         };
         let text = toml::to_string(&manifest).unwrap();
         assert_eq!(toml::from_str::<Manifest>(&text).unwrap(), manifest);
-        manifest.use_fonts();
+        manifest.use_fonts(Path::new("/copy"));
         for (family, weight, file) in [
             ("Sans", 700, "/b"),
             ("Sans", 500, "/a"),
             ("Mono", 700, "/c"),
             ("Serif", 400, "/a"),
         ] {
-            assert_eq!(find(family, weight, &[]), Some((file.into(), 0)));
+            let file = PathBuf::from(format!("/copy{file}"));
+            assert_eq!(find(family, weight, &[]), Some((file, 0)));
         }
     }
 }

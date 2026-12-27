@@ -3,9 +3,13 @@
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
+use rustix::net::sockopt::{self, Timeout};
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use rustix::process::{DumpableBehavior, Resource, Rlimit};
 
 /// Closes the memory of this process to others of the same user: no ptrace, no `/proc/<pid>/mem`, no core dump.
@@ -136,6 +140,27 @@ pub fn peer_pid(socket: BorrowedFd) -> io::Result<rustix::process::Pid> {
         .ok_or_else(|| io::Error::other("no process at the other end"))
 }
 
+/// To a program of root's that listens at an abstract address, which anybody can take while it is free. Waits for so long
+/// at most until there is room, and later to write.
+pub fn connect_to_root(name: &[u8], patience: Duration) -> io::Result<UnixStream> {
+    let address = SocketAddrUnix::new_abstract_name(name)?;
+    let socket = rustix::net::socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::CLOEXEC,
+        None,
+    )?;
+    sockopt::set_socket_timeout(&socket, Timeout::Send, Some(patience))?;
+    rustix::net::connect(&socket, &address)?;
+    if !sockopt::socket_peercred(&socket)?.uid.is_root() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "who listens there isn't root",
+        ));
+    }
+    Ok(socket.into())
+}
+
 /// Ends this process when the one that started it is gone.
 pub fn die_with_parent() {
     let _ = rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL));
@@ -143,6 +168,14 @@ pub fn die_with_parent() {
 
 pub fn outlive_parent() {
     let _ = rustix::process::set_parent_process_death_signal(None);
+}
+
+/// What the kernel tells the first process when somebody presses Ctrl+Alt+Del.
+pub fn signal_ctrl_alt_del() -> io::Result<()> {
+    Ok(rustix::process::kill_process(
+        rustix::process::Pid::INIT,
+        rustix::process::Signal::INT,
+    )?)
 }
 
 /// Asks systemd for one of its units, by a signal of its own: `SIGRTMIN+n`, see systemd(1).

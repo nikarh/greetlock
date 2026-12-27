@@ -8,6 +8,7 @@ use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use greetlock_os::files;
 use greetlock_secret::Secret;
 use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 use rustix::net::{SendAncillaryBuffer, SendFlags};
@@ -157,10 +158,13 @@ impl Prompts {
         let mut changes = inotify::Reader::new(&self.watch, &mut buffer);
         while changes.next().is_ok() {}
 
+        if !self.directory.metadata().is_ok_and(|d| files::is_own(&d)) {
+            tracing::warn!("{} belongs to somebody else", self.directory.display());
+            return Vec::new();
+        }
         let Ok(directory) = std::fs::read_dir(&self.directory) else {
             return Vec::new();
         };
-        let owner = rustix::process::geteuid().as_raw();
         let mut prompts: Vec<_> = directory
             .filter_map(|entry| {
                 let entry = entry.ok()?;
@@ -169,7 +173,7 @@ impl Prompts {
                     return None;
                 }
                 let metadata = entry.metadata().ok()?;
-                if !metadata.is_file() || metadata.uid() != owner {
+                if !metadata.is_file() || !files::is_own(&metadata) {
                     return None;
                 }
                 let text = std::fs::read(entry.path()).ok()?;

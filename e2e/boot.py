@@ -13,6 +13,7 @@ import contextlib
 import hashlib
 import inspect
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -542,8 +543,7 @@ def shutting_down_from_hyprland(vm, film):
 @test()
 def the_plymouth_command(vm, film):
     """What others do with it: PackageKit's updates, scripts that ask for something."""
-    vm.root("systemctl stop greetd; loginctl terminate-user greeter; systemctl start greetlock-splash-shutdown", check=False)
-    film.until(is_splash, 10, "the splash")
+    shutdown_splash(vm, film)
     vm.root("plymouth --ping; plymouth change-mode --updates; plymouth system-update --progress=50")
     film.until(lambda screen: 246 <= (bar(screen) or 0) <= 250, 5, "the bar")
     vm.root("plymouth system-update --progress=80")
@@ -563,7 +563,7 @@ def the_plymouth_command(vm, film):
     assert vm.root("cat /run/answer") == PASSWORD
     film.until(lambda screen: 396 <= (bar(screen) or 0) <= 400, 5, "the bar again")
     vm.root("plymouth quit")
-    vm.wait_for("! pgrep -x greetlock-splas")
+    vm.wait_for("! systemctl is-active greetlock-splash-shutdown")
 
 
 @test()
@@ -571,8 +571,7 @@ def a_shown_passphrase_is_forgotten(vm, film):
     """Shown with Tab it is a text and a picture, which only that needs."""
     # Memory that was given back loses its beginning
     beginning = "qzjxkvbpwmdycnfg"
-    vm.root("systemctl stop greetd; loginctl terminate-user greeter; systemctl start greetlock-splash-shutdown", check=False)
-    film.until(is_splash, 10, "the splash")
+    shutdown_splash(vm, film)
     pid = vm.root("systemctl show greetlock-splash-shutdown -P MainPID")
 
     def ask():
@@ -700,6 +699,188 @@ def a_panel_on_its_side(vm, film):
     assert sum(c != BACKGROUND for c in clock) > 1000
     film.enter(PASSWORD)
     vm.wait_for("test -b /dev/mapper/secret0", 40)
+
+
+def shutdown_splash(vm, film, start=True):
+    """Without a shutdown. Nothing else is on the screen, and it stays until somebody ends it. agetty does that too: when it
+    starts, at about this time, it tells Plymouth to quit."""
+    vm.root("systemctl stop greetd 'getty@*' 'serial-getty@*'; loginctl terminate-user greeter", check=False)
+    if start:
+        vm.root("systemctl start greetlock-splash-shutdown", check=False)
+        film.until(is_splash, 10, "the splash")
+
+
+def is_there(vm):
+    """The program has another name there, as it runs from a copy of itself."""
+    return vm.root("systemctl is-active greetlock-splash-shutdown", check=False) == "active"
+
+
+def as_alice(vm, command, **options):
+    return vm.root(f"runuser -u alice -- sh -c {shlex.quote(command)}", **options)
+
+
+@test()
+def only_pictures_are_copied_and_only_for_root(vm, film):
+    """Whoever owns the directory of a picture can put a link to anything in its place."""
+    vm.write("/root/secret", "only for root", "600")
+    vm.write("/etc/greetlock/config.toml", config() + '\n[[background]]\npath = "/home/alice/wall.png"\ncolor = "#1e1f29"\n')
+    vm.root("ln -s /root/secret /home/alice/wall.png")
+    shutdown_splash(vm, film)
+    found = as_alice(vm, "grep -rls 'only for root' /run/greetlock-splash | wc -l")
+    assert found == "0", "alice can read what only root may"
+    assert vm.root("grep -rl 'only for root' /run/greetlock-splash | wc -l") == "0", "it isn't a picture"
+    vm.root("greetlock splash-image /root/image")
+    assert vm.root("grep -rl 'only for root' /root/image | wc -l") == "0", "it would be in the initramfs"
+    # What never ends doesn't keep the splash away
+    vm.root("systemctl stop greetlock-splash-shutdown; rm /home/alice/wall.png; mkfifo /home/alice/wall.png")
+    vm.root("systemctl start greetlock-splash-shutdown", check=False)
+    assert is_there(vm), "it waits for what isn't a file"
+    # And a picture is still one
+    vm.root("systemctl stop greetlock-splash-shutdown; rm /home/alice/wall.png")
+    vm.write("/opt/e2e/picture.py", PICTURE)
+    as_alice(vm, "python3 -I /opt/e2e/picture.py > /home/alice/wall.png")
+    vm.root("systemctl start greetlock-splash-shutdown")
+    film.until(is_desktop, 10, "the picture")
+
+
+# One in magenta
+PICTURE = """import struct, sys, zlib
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+rows = (b"\\0" + b"\\xff\\0\\xff" * 128) * 80
+sys.stdout.buffer.write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 128, 80, 8, 2, 0, 0, 0))
+                        + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+"""
+
+# Takes the address of the splash and has its own answer to every question, and none to anything else
+SOMEBODY_ELSE = """import socket, threading
+def talk(client):
+    while asked := client.recv(4096):
+        if asked[:1] == b"*":
+            client.sendall(b"\\2" + len(b"theirs").to_bytes(4, "little") + b"theirs")
+listener = socket.socket(socket.AF_UNIX)
+listener.bind("\\0/org/freedesktop/plymouthd")
+listener.listen()
+while True:
+    threading.Thread(target=talk, args=(listener.accept()[0],)).start()
+"""
+
+
+@test()
+def somebody_else_has_the_address(vm, film):
+    """Between two splashes anybody can take it. That must not keep anything from starting, nor answer for the user."""
+    vm.write("/opt/e2e/else.py", SOMEBODY_ELSE)
+    as_alice(vm, "setsid -f python3 -I /opt/e2e/else.py > /dev/null 2>&1 < /dev/null")
+    vm.wait_for("grep -q @/org/freedesktop/plymouthd /proc/net/unix")
+    answer = vm.root("timeout 20 plymouth ask-for-password --prompt=Secret < /dev/null 2> /dev/null", check=False)
+    assert "theirs" not in answer, "alice answered instead of who sits there"
+    code = vm.root("timeout 20 plymouth deactivate > /dev/null 2>&1; echo $?")
+    assert code != "124", "`plymouth deactivate` never ends"
+    vm.root("systemctl restart greetd", timeout=100)
+    film.until(is_login, 10, "the login screen")
+    film.during(1)
+    vm.root("systemctl start greetlock-splash-shutdown", check=False)
+    assert is_there(vm), "the shutdown splash can't start"
+    shutdown_splash(vm, film, start=False)
+    film.until(lambda screen: is_splash(screen) and not is_login(screen), 10, "the shutdown splash")
+
+
+@test()
+def nobody_waits_for_a_splash_that_hangs(vm, film):
+    shutdown_splash(vm, film)
+    vm.root("systemctl kill -s STOP greetlock-splash-shutdown")
+    code = vm.root("timeout 30 plymouth --ping > /dev/null 2>&1; echo $?")
+    assert code != "124", "`plymouth --ping` waits for ever"
+    vm.root("systemctl kill -s CONT greetlock-splash-shutdown")
+    # Who has to type something may think about it
+    vm.root("setsid -f sh -c 'exec plymouth ask-for-password --prompt=Secret > /run/answer 2>/dev/null < /dev/null'")
+    film.until(asks, 5, "the question")
+    film.during(15)
+    film.enter(PASSWORD)
+    vm.wait_for("test -s /run/answer")
+    assert vm.root("cat /run/answer") == PASSWORD
+
+
+@test()
+def a_crowd_does_not_hold_up_the_login_screen(vm, film):
+    """Only the login screen's word ends the splash early. Without it that takes 20 s."""
+    shutdown_splash(vm, film)
+    vm.root("plymouth deactivate")
+    vm.write("/opt/e2e/crowd.py", """import socket, time
+crowd = [socket.socket(socket.AF_UNIX) for _ in range(64)]
+for one in crowd:
+    one.connect("\\0/org/freedesktop/plymouthd")
+print("there", flush=True)
+time.sleep(60)
+""")
+    as_alice(vm, "setsid -f python3 -I /opt/e2e/crowd.py > /tmp/crowd 2>&1 < /dev/null")
+    vm.wait_for("grep -q there /tmp/crowd", 5)
+    assert is_there(vm), "it is gone already"
+    vm.root("runuser -u greeter -- timeout 5 plymouth quit --retain-splash", check=False)
+    vm.wait_for("! systemctl is-active greetlock-splash-shutdown", 3)
+
+
+@test()
+def the_log_is_only_the_systems(vm, film):
+    """Anybody in front of the machine can read it."""
+    shutdown_splash(vm, film)
+    vm.root("for i in $(seq 200); do echo .; done | systemd-cat -t system")
+    as_alice(vm, "for i in $(seq 200); do echo MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM; done | systemd-cat -t alice")
+    vm.root("journalctl --sync")
+    vm.press("esc")
+    film.until(lambda screen: not is_splash(screen), 5, "the log")
+    film.during(1)
+    screen = film.still()
+    vm.png(vm.dir / "log.png")
+    # Each line begins with the time and who says it
+    left, right = (sum(max(screen.at(x, y)) > 0x60 for x in range(*part) for y in range(100, 700))
+                   for part in [(0, 240), (300, 500)])
+    assert left > 1000, "there is no log"
+    assert right < left, "what alice's programs say is in it"
+
+
+@test()
+def only_roots_questions_are_shown(vm, film):
+    """And only in a directory of root's: in one of their own, others could put back an old one."""
+    directory, question = "/run/systemd/ask-password", "[Ask]\\nPID=1\\nSocket=/run/sck\\nMessage=Password\\nNotAfter=0\\n"
+    vm.root(f"mkdir -p {directory}; chown alice {directory}; printf '{question}' > {directory}/ask.root")
+    as_alice(vm, f"printf '{question}' > {directory}/ask.alice")
+    shutdown_splash(vm, film)
+    film.during(3)
+    assert not film.after(asks), "the splash asks in the directory of alice"
+    # The times of a boot as well
+    vm.root("mkdir -p /var/lib/greetlock-splash; echo 'boots = []' > /var/lib/greetlock-splash/boots.toml; "
+            "chown alice /var/lib/greetlock-splash/boots.toml; greetlock splash-image /root/image")
+    copied = vm.root("test -e /root/image/var/lib/greetlock-splash/boots.toml; echo $?", check=False)
+    assert copied == "1", "it took alice's record of the boots"
+
+
+@test()
+def ctrl_alt_del_does_what_systemd_is_told(vm, film):
+    """Who turns it off with `systemctl mask ctrl-alt-del.target` has it off here too."""
+    shutdown_splash(vm, film)
+    # The image of the VM has a link there, and that is in the way of `mask`
+    vm.root("rm -f /etc/systemd/system/ctrl-alt-del.target; systemctl mask ctrl-alt-del.target")
+    vm.events.clear()
+    vm.press("ctrl", "alt", "delete")
+    film.during(8)
+    assert "RESET" not in vm.events, "it restarted"
+    assert vm.root("systemctl is-system-running", check=False) != "stopping", "it restarts"
+    vm.root("systemctl unmask ctrl-alt-del.target")
+    vm.press("ctrl", "alt", "delete")
+    film.until(lambda _: "RESET" in vm.events, 40, "the restart")
+
+
+@test(disks=1)
+def ctrl_alt_del_restarts_at_the_question(vm, film):
+    encrypt(vm, [PASSWORD])
+    build_image(vm)
+    film.restart()
+    film.question()
+    film.during(1)
+    vm.events.clear()
+    vm.press("ctrl", "alt", "delete")
+    film.until(lambda _: "RESET" in vm.events, 30, "the restart")
 
 
 @test()

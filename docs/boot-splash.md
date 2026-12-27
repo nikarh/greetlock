@@ -66,7 +66,8 @@ keyboards are found through the kernel's events.
 - Caps lock and num lock start as the keyboard's lights say.
 - While the splash has the keyboards, SysRq doesn't work: the kernel gives a grabbed keyboard's keys to nobody else.
 - With a grabbed keyboard, Ctrl+Alt+Del and the power key don't reach anybody else. The splash passes both on to
-  systemd.
+  systemd. Ctrl+Alt+Del as the kernel does it, so it starts `ctrl-alt-del.target`, or nothing if that is masked. The
+  power key always turns the machine off here: `HandlePowerKey=` is an option of logind's, which isn't there yet.
 
 Typed text lives only in `Secret`, and goes from there straight into the socket of who asked.
 
@@ -95,7 +96,9 @@ it. The socket is there in the initramfs as well, before any D-Bus daemon.
   longest: "Mounting /home".
 - After 5 seconds it has the time, and the limit if there is one: "Waiting for /dev/sdb1, 12 s of 90 s". The limit is
   systemd's.
-- Escape shows the log instead (the journal, drawn by the splash), and Escape again the splash.
+- Escape shows the log instead (the journal, drawn by the splash), and Escape again the splash. Only the system's
+  journal, not what the programs of users say, as anybody in front of the machine can read it. Without a journal on the
+  disk (`Storage=volatile`) there is only one for everybody.
 
 ## Time left
 
@@ -130,11 +133,18 @@ its own.
 Other programs talk to Plymouth: systemd itself (messages, the battery check), `emergency.service`, dracut, fwupd,
 PackageKit, and login managers for the handoff. The splash therefore
 
-- listens on Plymouth's socket and speaks its protocol, only with root,
+- listens on Plymouth's socket and speaks its protocol, only with root. Once it has let go of the screen, others can
+  say that the login screen is there, and nothing else. Nobody gets more than a small part of its time, or takes the
+  place of another user,
 - comes with a `plymouth` command, which is a symlink to it: `--ping`, `--wait`, `ask-for-password`, `ask-question`,
   `display-message`, `hide-message`, `change-mode`, `system-update`, `deactivate`, `reactivate`, `quit --retain-splash`,
-  `update-root-fs`. A client only gets its answer once the command was carried out (Plymouth 28),
+  `update-root-fs`. A client only gets its answer once the command was carried out (Plymouth 28). It waits 10 seconds for
+  that, and as long as it takes for what somebody has to type,
 - gives its units Plymouth's names as aliases, since `greetd.service` and others are ordered after them.
+
+The address of the socket has no owner while no splash runs, so any program can take it. The command and the login
+screen therefore only talk to a process of root's, and otherwise go on as if there was no splash. The splash itself then
+starts without the socket.
 
 It doesn't write `/run/plymouth/pid`, which would turn off systemd's prompt on the console: the way out if the splash dies.
 
@@ -162,7 +172,8 @@ stopped and its time limit. It is on the screen before the desktop is gone, and 
 1. Sessions, login screens and users' services are ordered before `greetlock-splash-guard.service`, so when the machine
    shuts down, systemd stops that one first. Stopping it waits for the splash. (When only one of the others ends, nothing
    happens.)
-2. The splash copies itself, its libraries, the fonts and the keymap to `/run`, so that it keeps no file system busy.
+2. The splash copies itself, its libraries, the pictures, the fonts and the keymap to `/run`, so that it keeps no file
+   system busy. Only root can read that directory.
 3. It goes to a virtual terminal that nobody uses (63), in graphics mode. logind then takes the card from the compositor,
    which is still running, so its last picture stays on the screen.
 4. The splash draws its first picture over that, and only then says that it is ready. Now the sessions end.
@@ -176,6 +187,8 @@ For updates, PackageKit and others say how far they are through Plymouth's proto
 - A signed initramfs (a unified kernel image under Secure Boot) covers the splash, the config, the pictures and the copy
   of the record. Nothing is read from the EFI partition.
 - The protocol, the prompts' directory and the record only count if they belong to root.
+- The config can name a picture in a directory that belongs to somebody else. Only what is a picture is copied into the
+  image or to `/run`, and only root can read the copy.
 - The splash never starts a shell, and Escape doesn't lead to one.
 - The record has names of units and times, nothing else.
 
