@@ -146,8 +146,10 @@ pub fn write(config_file: &Path, directory: &Path) -> Result<(), Error> {
     }
 
     // How long the boots took until now
-    if Path::new(manifest::BOOTS).exists() {
-        image.copy(Path::new(manifest::BOOTS))?;
+    match files::read_own(Path::new(manifest::BOOTS)) {
+        Ok(boots) => image.write(manifest::BOOTS, boots.as_bytes())?,
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!("{}: {error}", manifest::BOOTS),
     }
     // For the clock
     if Path::new("/etc/localtime").exists() {

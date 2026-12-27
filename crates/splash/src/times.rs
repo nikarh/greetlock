@@ -6,6 +6,7 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+use greetlock_os::files;
 use serde::{Deserialize, Serialize};
 
 pub use greetlock_scene::manifest::BOOTS as FILE;
@@ -49,7 +50,12 @@ fn middle(mut times: Vec<u64>) -> Option<u64> {
 
 impl Record {
     fn read(path: &Path) -> Self {
-        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let text = files::read_own(path).unwrap_or_else(|error| {
+            if error.kind() != io::ErrorKind::NotFound {
+                tracing::warn!("{}: {error}", path.display());
+            }
+            String::new()
+        });
         toml::from_str(&text).unwrap_or_else(|error| {
             tracing::warn!("{}: {error}", path.display());
             Self::default()

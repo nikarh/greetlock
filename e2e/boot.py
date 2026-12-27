@@ -754,6 +754,22 @@ sys.stdout.buffer.write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.pack("
 """
 
 @test()
+def only_roots_questions_are_shown(vm, film):
+    """And only in a directory of root's: in one of their own, others could put back an old one."""
+    directory, question = "/run/systemd/ask-password", "[Ask]\\nPID=1\\nSocket=/run/sck\\nMessage=Password\\nNotAfter=0\\n"
+    vm.root(f"mkdir -p {directory}; chown alice {directory}; printf '{question}' > {directory}/ask.root")
+    as_alice(vm, f"printf '{question}' > {directory}/ask.alice")
+    shutdown_splash(vm, film)
+    film.during(3)
+    assert not film.after(asks), "the splash asks in the directory of alice"
+    # The times of a boot as well
+    vm.root("mkdir -p /var/lib/greetlock-splash; echo 'boots = []' > /var/lib/greetlock-splash/boots.toml; "
+            "chown alice /var/lib/greetlock-splash/boots.toml; greetlock splash-image /root/image")
+    copied = vm.root("test -e /root/image/var/lib/greetlock-splash/boots.toml; echo $?", check=False)
+    assert copied == "1", "it took alice's record of the boots"
+
+
+@test()
 def a_login_screen_that_cannot_start(vm, film):
     unit(vm, "broken.service", "[Unit]\nDescription=Something important\nBefore=greetd.service\n[Service]\n"
          "Type=oneshot\nExecStart=sh -c 'echo the reason why; sleep 2; exit 3'\n[Install]\nRequiredBy=greetd.service\n")
