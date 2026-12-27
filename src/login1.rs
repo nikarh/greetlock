@@ -251,8 +251,10 @@ pub fn watch_sleep(say: impl Fn(Sleep)) -> Result<()> {
     bus.subscribe(SERVICE, MANAGER, "PrepareForSleep")?;
     loop {
         let reasons = ("sleep", "greetlock", "Forget what was typed", "delay");
-        let reply = bus.call(SERVICE, MANAGER_PATH, MANAGER, "Inhibit", reasons)?;
-        let delay: OwnedFd = reply.read1()?;
+        // The answer has the file too, and the machine sleeps once nobody has it any more
+        let delay: OwnedFd = bus
+            .call(SERVICE, MANAGER_PATH, MANAGER, "Inhibit", reasons)?
+            .read1()?;
         let reply = bus.call(SERVICE, MANAGER_PATH, MANAGER, "CanHibernate", ())?;
         say(Sleep::CanHibernate(reply.read1::<&str>()? != "na"));
         wait_for_sleep(&mut bus, true)?;

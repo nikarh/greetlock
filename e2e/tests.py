@@ -6,8 +6,8 @@ import struct
 import time
 import zlib
 
-from desktop import BACKGROUND, COLORS, COMPOSITORS, GREETERS, SCALE, Failed, Reader, config, install_module
-from vm import field, millimeters
+from desktop import BACKGROUND, COLORS, COMPOSITORS, FAILED, GREETERS, SCALE, Failed, Reader, config, install_module
+from vm import READ_MEMORY, field, millimeters
 
 ALL = []
 
@@ -163,29 +163,9 @@ def a_compositor_can_look_who_connects(d):
         expect("SUID_DUMP_USER" in calls[i - 1] and "SUID_DUMP_DISABLE" in calls[i + 1], f"{calls}")
 
 
-READ_MEMORY = r"""
-import re, sys
-found = 0
-for pid in sys.argv[2:]:
-    with open(f"/proc/{pid}/maps") as maps, open(f"/proc/{pid}/mem", "rb", 0) as memory:
-        for line in maps:
-            start, end, mode = re.match(r"(\w+)-(\w+) (\S+)", line).groups()
-            if "r" not in mode or "[v" in line:
-                continue
-            try:
-                memory.seek(int(start, 16))
-                found += memory.read(int(end, 16) - int(start, 16)).count(sys.argv[1].encode())
-            except OSError:
-                pass
-print(found)
-"""
-
-
 def copies(d, text):
     """How often root finds it in the memory of greetlock."""
-    d.vm.write("/opt/e2e/read_memory.py", READ_MEMORY)
-    pids = " ".join(map(str, d.processes()))
-    return int(d.vm.root(f"python3 -I /opt/e2e/read_memory.py {text} {pids}"))
+    return d.vm.copies(text, d.processes())
 
 
 def can_hibernate(d):
@@ -210,31 +190,59 @@ def typed_passwords_do_not_stay_in_memory(d):
     d.unlock()
 
 
-@test("security")
-def hibernating_works_and_stores_no_password(d):
-    """At the moment the picture of the memory would be made, a script looks for what was typed instead."""
+@contextlib.contextmanager
+def hibernation(d):
+    """Swap for all of the memory, and a kernel that would resume from it. At the moment the picture of the memory would
+    be made, a script looks for what was typed instead, and whether a password is still checked, see `slow`."""
     d.vm.write("/opt/e2e/read_memory.py", READ_MEMORY)
     d.vm.write("/run/systemd/system/systemd-hibernate.service.d/test.conf", """[Service]
 ExecStart=
-ExecStart=/bin/sh -c 'python3 -I /opt/e2e/read_memory.py kfhwqpzmtb $(pgrep -x greetlock) > /tmp/hibernated'
+ExecStart=/bin/sh -c '(echo kfhwqpzmtb | python3 -I /opt/e2e/read_memory.py $(pgrep -x greetlock); pgrep -xc sleep) > /tmp/new; mv /tmp/new /tmp/hibernated'
 """)
-    # Swap for all of the memory, and a kernel that would resume from it
     d.vm.root("truncate -s 4G /var/swap.img && losetup /dev/loop7 /var/swap.img && mkswap -q /dev/loop7 && "
               "swapon /dev/loop7 && echo 7:7 > /sys/power/resume && systemctl daemon-reload && rm -f /tmp/hibernated")
     try:
         expect(can_hibernate(d), "this VM can't hibernate")
-        d.lock()
-        d.vm.type("kfhwqpzmtb")
-        expect(copies(d, "kfhwqpzmtb") == 1, "it should be in memory once, or this finds nothing")
-        d.vm.root("systemctl hibernate")
-        d.vm.wait_for("test -s /tmp/hibernated && ! systemctl is-active -q hibernate.target", 15)
-        found = d.vm.root("cat /tmp/hibernated")
-        expect(found == "0", f"{found} copies would have been written to the disk")
-        d.assert_locked()
-        d.unlock()
+        yield
     finally:
         d.vm.root("swapoff /dev/loop7; losetup -d /dev/loop7; echo 0:0 > /sys/power/resume; rm -rf /var/swap.img "
                   "/run/systemd/system/systemd-hibernate.service.d; systemctl daemon-reload", check=False)
+
+
+def hibernate(d):
+    """The password that was typed before must not get into the picture."""
+    since = d.vm.root("date '+%F %T'")
+    d.vm.root("systemctl hibernate")
+    d.vm.wait_for("test -s /tmp/hibernated && ! systemctl is-active -q hibernate.target", 15)
+    found, checks = d.vm.root("cat /tmp/hibernated").split()
+    expect(found == "0", f"{found} copies would have been written to the disk")
+    expect(checks == "0", "the password would have been written to the disk with who checks it")
+    logind = d.vm.root(f"journalctl -b -u systemd-logind -o cat --since '{since}'")
+    expect("timeout is reached" not in logind, "the machine waited longer than it had to")
+
+
+@contextlib.contextmanager
+def slow(d, service):
+    """A module after pam_unix needs a moment, as one that asks a server does, and has what was typed for as long."""
+    path = f"/etc/pam.d/{service}"
+    good = d.vm.root(f"cat {path}")
+    rest = "".join(f"{kind} include system-local-login\n" for kind in ["account", "password", "session"])
+    d.vm.write(path, "auth required pam_unix.so nodelay\nauth required pam_exec.so quiet /usr/bin/sleep 3\n" + rest)
+    try:
+        yield
+    finally:
+        d.vm.write(path, good + "\n")
+
+
+@test("security")
+def hibernating_works_and_stores_no_password(d):
+    with hibernation(d):
+        d.lock()
+        d.vm.type("kfhwqpzmtb")
+        expect(copies(d, "kfhwqpzmtb") == 1, "it should be in memory once, or this finds nothing")
+        hibernate(d)
+        d.assert_locked()
+        d.unlock()
 
 
 @test("security")
