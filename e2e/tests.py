@@ -386,6 +386,16 @@ def logind_learns_it_later(d):
 
 
 @test("security")
+def says_when_a_password_may_be_swapped(d):
+    """Which is no reason not to take it."""
+    d.lock("ulimit -l 0; greetlock")
+    d.vm.type("x")
+    d.vm.press("esc")
+    d.unlock()
+    expect("swap" in d.vm.root("journalctl -b -t greetlock -o cat"), "it says nothing about it")
+
+
+@test("security")
 def crashes_leave_no_core(d):
     d.vm.root("ulimit -c unlimited; echo '/tmp/core.%p' > /proc/sys/kernel/core_pattern")
     d.lock()

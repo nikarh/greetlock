@@ -413,6 +413,7 @@ dependencies = [
  "libc",
  "memmap2",
  "greetlock-os",
+ "greetlock-os",
  "rustix",
  "zeroize",
 ]

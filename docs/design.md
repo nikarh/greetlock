@@ -68,7 +68,11 @@ finger at a `su` that ran while the screen got locked, nor a program that says i
 The processes are not dumpable: no ptrace, no `/proc/<pid>/mem`, no core dumps. This is lifted from the
 connection to the compositor until its first answer, before anything was typed, since compositors may look into
 `/proc/<pid>` for who is connecting. Typed text lives in `Secret`, a page of its own (locked, not dumped, not inherited
-by children), and is wiped once it was handed over.
+by children), and is wiped once it was handed over: to the process with PAM, or to greetd, which both have copies of
+their own from then on. If the limit on locked memory (`ulimit -l`) is lower than that page it could be swapped out,
+which the log says. That is no reason not to be able to unlock.
+
+A process with such a page can't be forked, since the child would have something else in its place.
 
 If the machine can't hibernate, the page of the field comes from `memfd_secret` (Linux 6.5): the kernel takes it out of its
 own page tables, so not even root can read it from outside. But the kernel doesn't hibernate while there is such a page,

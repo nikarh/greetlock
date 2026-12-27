@@ -5,9 +5,10 @@
 
 use std::fmt;
 use std::os::fd::{FromRawFd, OwnedFd};
+use std::sync::Once;
 
-use memmap2::{Advice, MmapMut, MmapOptions};
 use greetlock_os::process::NotInherited;
+use memmap2::{Advice, MmapMut, MmapOptions};
 use zeroize::Zeroize;
 
 const CAPACITY: usize = 4096;
@@ -44,9 +45,16 @@ fn secret_page() -> std::io::Result<MmapMut> {
 
 /// Closed by the process not being dumpable, but root can read it, and hibernating writes it to the disk.
 fn locked_page() -> std::io::Result<MmapMut> {
+    static SAID: Once = Once::new();
     let page = MmapMut::map_anon(CAPACITY)?;
-    // Best effort: a low limit on locked memory is no reason not to be able to unlock
-    let _ = page.lock();
+    // A low limit on locked memory is no reason not to be able to unlock
+    if let Err(error) = page.lock() {
+        SAID.call_once(|| {
+            tracing::warn!(
+                "what is typed may be swapped out, it can't be locked in memory: {error}"
+            );
+        });
+    }
     let _ = page.advise(Advice::DontDump);
     Ok(page)
 }
@@ -83,6 +91,7 @@ impl Secret {
                 Some(Ok(page)) => page,
                 _ => locked_page().ok()?,
             };
+            let alone = NotInherited::new();
             // Children only start other programs
             let _ = page.advise(Advice::DontFork);
             self.page = Some((page, alone));
@@ -91,7 +100,6 @@ impl Secret {
     }
 
     #[must_use]
-            let alone = NotInherited::new();
     pub fn bytes(&self) -> &[u8] {
         self.page
             .as_ref()

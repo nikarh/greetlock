@@ -141,9 +141,11 @@ It works by starting a second greetd on another virtual terminal, with the confi
 - Nothing but a success of PAM or a match of fprintd unlocks. There is no signal, socket or D-Bus call for it, since
   every program you run could use it.
 - PAM and its modules run in a process of their own.
-- Typed passwords stay in one page of memory that is not swapped, not dumped, not readable for other programs of yours,
-  and wiped once checked. Where the machine can't hibernate, not even root can read it (`memfd_secret`, Linux 6.5).
-  Otherwise that would keep it from hibernating, so there the field is emptied before the machine sleeps.
+- Typed passwords stay in one page of memory that is not dumped, not readable for other programs of yours, and wiped once
+  they are handed to PAM or greetd. It is not swapped either, unless the limit on locked memory (`ulimit -l`) is lower
+  than that page, and then the log says so. PAM and greetd have copies of their own while they check it. Where the
+  machine can't hibernate, not even root can read the page (`memfd_secret`, Linux 6.5). Otherwise that would keep it from
+  hibernating, so there the field is emptied before the machine sleeps, which waits for a check that still runs.
 - The config belongs to root: it says what is shown and run while the screen is locked.
 
 What it can't do: programs that run as you can still replace the `greetlock` in your `PATH` or your key bindings, talk to
