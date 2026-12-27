@@ -175,6 +175,7 @@ fn standby(config: PathBuf) -> Result<(), Error> {
 
 fn greeter(config: &std::path::Path) -> Result<(), Error> {
     process::close_memory()?;
+    process::keep_shaders_in(std::path::Path::new("/var/cache/greetlock"));
     Ok(supervisor::greet(config)?)
 }
 

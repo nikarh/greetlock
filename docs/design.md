@@ -47,7 +47,8 @@ A shader has a pace of its own (`Scene::pace`): the next frame is due a fixed ti
 compositor asked for it, which it doesn't for an output that is off. Its time (`Motion`) stands still on the battery, and
 then nothing wakes the lock screen up. The kernel tells when the machine is plugged in, over netlink, and
 `/sys/class/power_supply` says what is true. Only the battery of the machine counts, not the one of a mouse. The thread
-that listens only exists if a background needs it.
+that listens only exists if a background needs it. Nothing waits for its first answer, which can take a battery 10 ms: the
+first picture is the same either way. In standby it was there long ago.
 
 What is behind a shader that works isn't drawn. The source is checked by the driver's compiler only; one that doesn't
 compile is left out.

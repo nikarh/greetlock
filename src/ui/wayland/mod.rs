@@ -273,6 +273,9 @@ impl Ui {
     }
 
     fn show(&mut self) -> Result<Exit, Error> {
+        if matches!(self.app.painter, Painter::Gl(_)) {
+            self.app.core.watch_power();
+        }
         if self.app.core.phase == Phase::Standby {
             self.app.warm_up(Instant::now())?;
         } else {
@@ -318,9 +321,7 @@ impl Ui {
             process::outlive_parent();
         }
         self.app.core.phase = Phase::Locking;
-        if matches!(self.app.painter, Painter::Gl(_)) {
-            self.app.core.watch_power();
-        }
+        self.app.core.start_backgrounds();
         self.app.core.accept(self.listener.as_ref());
         let qh = self.queue.handle();
         let ids: Vec<u32> = self.app.outputs.iter().map(|o| o.id).collect();

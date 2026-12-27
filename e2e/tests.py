@@ -1200,3 +1200,29 @@ def a_broken_shader_locks_as_well(d):
     d.lock("__EGL_VENDOR_LIBRARY_FILENAMES=/dev/null greetlock")
     d.wait_for_color(BACKGROUND)
     d.unlock()
+
+
+@test("shader", compositors=("cage",), keeps_clean=False, prepare=lambda d: None)
+def the_login_screen_keeps_its_shaders(d):
+    """The user of greetd has no home, where the driver would keep what it compiled."""
+    d.vm.root("rm -rf /var/cache/greetlock/*")
+    d.config = config("mac") + '\n[[background]]\nshader = "glow"\n'
+    d.wait_for_color = lambda *_: None
+    with greeter_of(d):
+        d.wait(lists, 20, "the login screen doesn't show who there is")
+        d.vm.wait_for("find /var/cache/greetlock -type f | grep -q .", 5)
+
+
+@test("shader", keeps_clean=False, prepare=shader('shader = "/etc/greetlock/test.frag"'))
+def standby_knows_the_battery(d):
+    d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
+    d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
+    time.sleep(1.5)
+    plug(d, "off")
+    d.lock()
+    time.sleep(2)
+    expect(red(d) == 0, "it moves on the battery, or began while it was waiting")
+    plug(d, "on")
+    d.wait(lambda screen: 10 < screen.at(0.05, 0.5)[0] < 60, 10, "it doesn't move when the machine is plugged in")
+    d.unlock()
+    d.vm.root("pkill -x greetlock")
