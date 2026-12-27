@@ -1069,3 +1069,134 @@ def more_users_than_fit(d):
     finally:
         d.vm.root("systemctl stop greetd", check=False)
         d.vm.root("; ".join(f"loginctl kill-user -s KILL {name}; userdel -rf {name}" for name in names), check=False)
+
+
+# Backgrounds that move
+
+# Red goes from 0 to 200 in 20 seconds, green says where up is, blue that it is this one
+CLOCK = """
+void mainImage(out vec4 color, in vec2 pixel) {
+    color = vec4(mod(iTime * 10.0, 200.0) / 255.0, pixel.y / iResolution.y, 200.0 / 255.0, 0.3);
+}
+"""
+
+
+def shader(background, theme="mac", source=CLOCK):
+    def prepare(d):
+        d.vm.write("/etc/greetlock/test.frag", source)
+        d.vm.root("modprobe -r test_power; modprobe test_power ac_online=on battery_status=charging")
+        d.config = config(theme) + f"\n[[background]]\n{background}\n"
+        d.start()
+
+    return prepare
+
+
+def plug(d, where):
+    battery = "charging" if where == "on" else "discharging"
+    d.vm.root(f"cd /sys/module/test_power/parameters; echo {battery} > battery_status; echo {where} > ac_online")
+
+
+def red(d):
+    """Where nothing else is."""
+    color = d.vm.screen().at(0.05, 0.5)
+    expect(color[2] in range(198, 203), f"{color} isn't of the shader")
+    return color[0]
+
+
+def cpu_time(d):
+    """Of the lock screen, in hundredths of a second."""
+    stats = [d.vm.root(f"cat /proc/{pid}/stat").split() for pid in d.processes()]
+    return sum(int(stat[13]) + int(stat[14]) for stat in stats)
+
+
+@test("shader", keeps_clean=False, prepare=shader('shader = "/etc/greetlock/test.frag"\nresolution = 0.5'))
+def a_background_moves_without_the_battery(d):
+    d.lock()
+    d.wait(lambda screen: 15 < screen.at(0.05, 0.5)[0] < 60, 10, "it doesn't move")
+    screen = d.vm.screen()
+    expect(screen.at(0.05, 0.1)[1] > 200 and screen.at(0.05, 0.9)[1] < 50, "it is upside down")
+    d.assert_locked()
+    used = cpu_time(d)
+    time.sleep(2)
+    expect(cpu_time(d) - used > 15, "moving takes no time, so this can't tell whether it does")
+
+    plug(d, "off")
+    time.sleep(1)
+    before, used = red(d), cpu_time(d)
+    time.sleep(5)
+    expect(red(d) == before, "it moves on the battery")
+    # The clock may change once
+    used = cpu_time(d) - used
+    print(f"on the battery: {used / 100} s of the CPU in 5 s")
+    expect(used <= 15, f"it has nothing to do on the battery, and took {used / 100} s of the CPU")
+
+    plug(d, "on")
+    time.sleep(1)
+    after = red(d)
+    expect(before < after < before + 40, f"it doesn't go on where it was: {before}, {after}")
+
+    # The first picture knows it as well
+    d.unlock()
+    plug(d, "off")
+    d.lock()
+    time.sleep(2)
+    expect(red(d) == 0, "it moves on the battery")
+    d.unlock()
+
+
+@test("shader", keeps_clean=False, prepare=shader('shader = "/etc/greetlock/test.frag"\nanimate = "always"\nfps = 10'))
+def a_background_can_always_move(d):
+    plug(d, "off")
+    d.lock()
+    d.wait(lambda screen: 15 < screen.at(0.05, 0.5)[0], 10, "it doesn't move")
+    d.enter("wrong")
+    d.wait(says_why, 10, "it doesn't say that it was wrong")
+    d.assert_locked()
+    # An output that is off asks for nothing
+    d.run("swaymsg 'output Virtual-1 power off'")
+    time.sleep(1)
+    used = cpu_time(d)
+    time.sleep(5)
+    used = cpu_time(d) - used
+    expect(used <= 15, f"nobody sees it, and it took {used / 100} s of the CPU")
+    d.run("swaymsg 'output Virtual-1 power on'")
+    time.sleep(1)
+    before = red(d)
+    time.sleep(1)
+    expect(red(d) != before, "it doesn't move any more")
+    d.unlock()
+
+
+@test("shader", keeps_clean=False, prepare=shader('shader = "glow"\nanimate = "never"'))
+def the_lights_of_mac_start_as_the_picture(d):
+    places = [(x / 20, y / 10) for x in range(20) for y in range(1, 10)]
+    d.lock()
+    time.sleep(1)
+    moving = d.vm.screen()
+    d.vm.png(d.vm.dir / "glow.png")
+    d.unlock()
+    d.vm.write("/etc/greetlock/config.toml", config("mac"))
+    d.lock()
+    time.sleep(1)
+    still = d.vm.screen()
+    # Not where the clock and the texts are
+    free = [place for place in places if place[0] < 0.25 or place[0] > 0.75]
+    for place in free:
+        a, b = moving.at(*place), still.at(*place)
+        expect(all(abs(x - y) <= 3 for x, y in zip(a, b)), f"{a} instead of {b} at {place}")
+    d.unlock()
+
+
+@test("shader", keeps_clean=False, prepare=shader('shader = "/etc/greetlock/test.frag"\ncolor = "#1e1f29"', source="nonsense"))
+def a_broken_shader_locks_as_well(d):
+    d.lock()
+    d.wait_for_color(BACKGROUND)
+    expect("/etc/greetlock/test.frag" in d.vm.root("journalctl -b -t greetlock -o cat"), "it doesn't say what is wrong")
+    d.unlock()
+    d.vm.root("rm /etc/greetlock/test.frag")
+    d.lock()
+    d.wait_for_color(BACKGROUND)
+    d.unlock()
+    d.lock("__EGL_VENDOR_LIBRARY_FILENAMES=/dev/null greetlock")
+    d.wait_for_color(BACKGROUND)
+    d.unlock()

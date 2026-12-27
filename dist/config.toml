@@ -19,3 +19,8 @@ fade = "capture"
 # [[background]]
 # path = "/usr/share/backgrounds/wallpaper.png"
 # blur = { passes = 2, size = 6 }
+
+# One that moves, but not on the battery
+
+# [[background]]
+# shader = "glow"

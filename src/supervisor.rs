@@ -295,7 +295,9 @@ impl Supervisor {
             .filter(|p| *p != SCREENSHOT)
             .map(PathBuf::from);
         let theme = config.theme_file().map(PathBuf::from);
-        let others = theme.into_iter().chain(images);
+        let shaders = config.background.iter().filter_map(|b| b.shader_file());
+        let shaders: Vec<_> = shaders.map(PathBuf::from).collect();
+        let others = theme.into_iter().chain(images).chain(shaders);
         let options = ui::Options {
             files: std::iter::once(self.config.clone()).chain(others).collect(),
             config,

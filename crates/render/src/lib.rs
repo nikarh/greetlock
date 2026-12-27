@@ -359,6 +359,14 @@ impl Bitmap {
     }
 }
 
+/// The fragment shader of a background, in the form of Shadertoy.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Shader {
+    /// For errors
+    pub name: String,
+    pub source: String,
+}
+
 #[derive(Clone, PartialEq)]
 pub enum Op {
     /// An image, scaled to a place
@@ -371,6 +379,13 @@ pub enum Op {
     },
     /// An image over the whole surface, blurred
     Blurred { bitmap: Rc<Bitmap>, blur: Blur },
+    /// All of the surface, drawn by a program on the GPU. The CPU leaves what is behind it
+    Shader {
+        shader: Rc<Shader>,
+        seconds: f32,
+        /// Of the surface, from 0 to 1. Less is less work
+        resolution: f32,
+    },
     /// A box with rounded corners and a border inside of its edge
     Box {
         rect: Rect,
@@ -398,10 +413,12 @@ impl Op {
             Self::Box { rect, .. } => Some(rect.grow(1.0)),
             Self::Shadow { rect, size, .. } => Some(rect.grow(*size + 1.0)),
             Self::Blurred { .. } => None,
+            // Not on the CPU, and only that asks
+            Self::Shader { .. } => Some(Rect::default()),
         }
     }
 
-    /// Lets what is behind it through. Not for `Blurred`, which is what is behind.
+    /// Lets what is behind it through. Not for `Blurred` and `Shader`, which are what is behind.
     #[must_use]
     pub fn faded(self, by: f32) -> Self {
         match self {
@@ -442,7 +459,7 @@ impl Op {
                 color: color.fade(by),
                 size,
             },
-            Self::Blurred { .. } => self,
+            Self::Blurred { .. } | Self::Shader { .. } => self,
         }
     }
 

@@ -1,6 +1,7 @@
 //! What both have in common: who logs in, what they typed, and what is on the screen because of that. How it gets there
 //! is up to `wayland` and `direct`.
 
+use std::cell::Cell;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
@@ -8,11 +9,11 @@ use std::time::{Duration, Instant};
 
 use greetlock_bus as bus;
 use greetlock_keys::{Key, Keys};
-use greetlock_os::LocalTime;
+use greetlock_os::{LocalTime, power};
 use greetlock_render::text::Fonts;
-use greetlock_scene::config::{Action, Config, Fade, Mode, SCREENSHOT, Stage};
+use greetlock_scene::config::{Action, Animate, Config, Fade, Mode, SCREENSHOT, Stage};
 use greetlock_scene::images::{Decoded, Images};
-use greetlock_scene::scene::{self, Field, Person, Scene, State, Status};
+use greetlock_scene::scene::{self, Field, Motion, Person, Scene, State, Status};
 use greetlock_scene::template::Variables;
 use greetlock_secret::Secret;
 
@@ -37,6 +38,8 @@ pub enum Message {
     /// The other session or login screen is shown, or why not
     Switched(Result<(), String>),
     Sleep(Sleep),
+    /// Whether the machine runs on its battery
+    Battery(bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +157,8 @@ pub struct Core {
     /// What the fingerprint reader says
     reader: String,
     next_clock: Option<Instant>,
+    /// When the backgrounds were moved last
+    moved: Option<Instant>,
     clients: Vec<UnixStream>,
     pub progress: Box<dyn Fn(Progress)>,
     pub mailbox: Mailbox<Message>,
@@ -201,6 +206,7 @@ impl Core {
                 selected: people.selected,
                 progress: None,
                 time: LocalTime::now(),
+                motion: Motion::default(),
             },
             secret: Secret::new(),
             asleep: false,
@@ -215,6 +221,7 @@ impl Core {
             fail_until: None,
             reader: String::new(),
             next_clock: None,
+            moved: None,
             clients: Vec::new(),
             progress,
             mailbox,
@@ -580,8 +587,46 @@ impl Core {
             Message::Presence(user, presence) => self.presence(&user, presence),
             Message::Switched(result) => self.switched(result),
             Message::Sleep(sleep) => self.sleep(sleep),
+            Message::Battery(on_battery) => {
+                // The time until now was still without it, or on it
+                self.move_backgrounds(Instant::now());
+                self.state.motion.on_battery = on_battery;
+                self.redraw();
+            }
         }
         self.redraw();
+    }
+
+    pub fn move_backgrounds(&mut self, now: Instant) {
+        if let Some(before) = self.moved.replace(now) {
+            let passed = now.saturating_duration_since(before);
+            self.state.motion.advance(passed);
+        }
+    }
+
+    /// For backgrounds that only move without the battery.
+    pub fn watch_power(&mut self) {
+        let mut backgrounds = self.config.background.iter();
+        if !backgrounds
+            .any(|b| b.shader.is_some() && b.animate == Animate::Ac && b.mode.includes(&self.mode))
+        {
+            return;
+        }
+        // The first picture doesn't wait for the thread
+        self.state.motion.on_battery = power::on_battery();
+        let mailbox = self.mailbox.clone();
+        std::thread::spawn(move || {
+            let last = Cell::new(None);
+            let changed = || {
+                let now = power::on_battery();
+                if last.replace(Some(now)) != Some(now) {
+                    mailbox.send(Message::Battery(now));
+                }
+            };
+            if let Err(error) = power::watch(changed) {
+                tracing::warn!("can't tell when the machine is plugged in: {error}");
+            }
+        });
     }
 
     pub fn watch_sleep(&self) {

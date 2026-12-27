@@ -68,6 +68,8 @@ pub struct View {
     /// What was drawn but not shown yet, and how large
     drawn: Option<Size>,
     pub dirty: bool,
+    /// When a moving background is drawn again, if nothing else is before
+    background: Option<Instant>,
     /// The compositor will say when it wants the next frame
     waiting: bool,
     /// How opaque the frame of `drawn` is over the picture of the desktop
@@ -88,6 +90,12 @@ enum Complete {
 impl View {
     pub fn is_complete(&self) -> bool {
         self.complete == Complete::Drawn
+    }
+
+    /// Not while the compositor has to do something first: show the last frame, or say how large the next one is.
+    pub fn next_background(&self) -> Option<Instant> {
+        self.background
+            .filter(|_| !self.waiting && self.drawn.is_none())
     }
 }
 
@@ -231,6 +239,7 @@ impl App {
             configured: None,
             drawn: None,
             dirty: true,
+            background: None,
             waiting: false,
             opacity: 0.0,
             shows_desktop: false,
@@ -349,6 +358,10 @@ impl App {
                 view.dirty = true;
             }
         }
+        self.core.move_backgrounds(now);
+        for view in self.outputs.iter_mut().filter_map(|o| o.view.as_mut()) {
+            view.dirty |= view.next_background().is_some_and(|at| now >= at);
+        }
         let faded_in = self.core.opacity(now) >= 1.0;
         for index in 0..self.outputs.len() {
             let Some(output) = self.outputs.get(index) else {
@@ -392,6 +405,7 @@ impl App {
             fonts: &mut self.core.fonts,
             images: &mut self.core.images,
             desktop: output.desktop.as_ref(),
+            shaders: matches!(self.painter, Painter::Gl(_)),
             now,
         };
         let mut ops = view.scene.draw(&self.core.state, size, &mut tools);
@@ -453,6 +467,12 @@ impl App {
             }
         }
         view.dirty = view.scene.is_animating() || fading;
+        // At an even pace, whatever else was drawn meanwhile and however late this is
+        view.background = view.scene.pace().map(|pace| match view.background {
+            Some(at) if at > now => at,
+            Some(at) if at + pace > now => at + pace,
+            _ => now + pace,
+        });
         view.drawn = Some(size);
         view.opacity = opacity;
         Ok(())
@@ -517,6 +537,7 @@ impl App {
                 fonts: &mut self.core.fonts,
                 images: &mut self.core.images,
                 desktop: None,
+                shaders: matches!(self.painter, Painter::Gl(_)),
                 now,
             };
             let ops = scene.draw(&self.core.state, size, &mut tools);

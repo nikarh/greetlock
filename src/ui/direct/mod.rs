@@ -370,6 +370,7 @@ impl Direct {
                     fonts: &mut self.core.fonts,
                     images: &mut self.core.images,
                     desktop: None,
+                    shaders: false,
                     now,
                 };
                 let size = screen.size;

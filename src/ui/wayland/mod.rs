@@ -318,6 +318,9 @@ impl Ui {
             process::outlive_parent();
         }
         self.app.core.phase = Phase::Locking;
+        if matches!(self.app.painter, Painter::Gl(_)) {
+            self.app.core.watch_power();
+        }
         self.app.core.accept(self.listener.as_ref());
         let qh = self.queue.handle();
         let ids: Vec<u32> = self.app.outputs.iter().map(|o| o.id).collect();
@@ -585,7 +588,9 @@ impl App {
         let fading = !self.core.said_shown || views.any(|v| v.shows_desktop);
         let shown = fading.then(|| now + Duration::from_millis(20));
         let repeat = self.repeat.as_ref().map(|r| r.next);
-        let times = [self.core.deadline(), shown, repeat];
+        let views = self.outputs.iter().filter_map(|o| o.view.as_ref());
+        let background = views.filter_map(View::next_background).min();
+        let times = [self.core.deadline(), shown, repeat, background];
         times.into_iter().flatten().min()
     }
 

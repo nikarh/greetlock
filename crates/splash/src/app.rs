@@ -18,7 +18,7 @@ use greetlock_render::text::Fonts;
 use greetlock_scene::config::{self, Config, Mode, Stage};
 use greetlock_scene::images::Images;
 use greetlock_scene::manifest::{self, Manifest};
-use greetlock_scene::scene::{Field, OutputName, Scene, State, Status, Tools};
+use greetlock_scene::scene::{Field, Motion, OutputName, Scene, State, Status, Tools};
 use greetlock_scene::template::Variables;
 use greetlock_secret::Secret;
 use rustix::event::{PollFd, PollFlags, Timespec};
@@ -150,6 +150,7 @@ impl App {
                 selected: 0,
                 progress: None,
                 time: LocalTime::now(),
+                motion: Motion::default(),
             },
             failed_until: None,
             fonts: Fonts::new(manifest::find),
@@ -347,6 +348,7 @@ impl App {
                     fonts: &mut self.fonts,
                     images: &mut self.images,
                     desktop: None,
+                    shaders: false,
                     now,
                 };
                 let ops = match &self.log {
