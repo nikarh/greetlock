@@ -103,6 +103,11 @@ password was checked by greetd. Escape goes back without a password, so only to 
 `crates/scene` turns widgets and state into a list of operations, `crates/gl` or `crates/render/src/cpu.rs` draws them. The second one
 needs nothing but memory: for broken graphics drivers, the login screen and the boot splash.
 
+Sizes are the same in reality on every display (`crates/scene/src/physical.rs`). Displays say how many centimeters they
+have, and both the kernel and Wayland's `wl_output` pass that on, so the boot splash, the login screen and the lock screen
+get the same result. The scale of the desktop only decides how large the buffer is. It counts for a display that doesn't
+know its size, such as a virtual one.
+
 ## Limits
 
 Programs that run as the user are not kept out by a lock screen: they can read the desktop, replace what the lock key

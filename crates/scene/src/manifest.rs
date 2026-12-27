@@ -9,10 +9,20 @@ use serde::{Deserialize, Serialize};
 pub const BOOTS: &str = "/var/lib/greetlock-splash/boots.toml";
 pub const DIRECTORY: &str = "/usr/lib/greetlock-splash";
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Manifest {
     pub font: Vec<Font>,
+    /// What was plugged in
+    pub display: Vec<Display>,
+}
+
+/// The firmware's picture says nothing about the display it is on. So that nothing on it changes its size once the driver
+/// is there, this is what the driver said.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Display {
+    pub pixels: (u32, u32),
+    pub scale: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +89,10 @@ mod tests {
                 font("Sans", 700, "/b"),
                 font("Mono", 400, "/c"),
             ],
+            display: vec![Display {
+                pixels: (2560, 1600),
+                scale: 1.64,
+            }],
         };
         let text = toml::to_string(&manifest).unwrap();
         assert_eq!(toml::from_str::<Manifest>(&text).unwrap(), manifest);

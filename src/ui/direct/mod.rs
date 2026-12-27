@@ -11,7 +11,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use greetlock_display::{Action, Cards, Devices, Event, Open, Uevents};
+use greetlock_display::{Action, Cards, Devices, Event, Open, Scales, Uevents};
 use greetlock_os::LocalTime;
 use greetlock_render::cpu::Painter;
 use greetlock_render::{Op, Rect};
@@ -96,10 +96,14 @@ impl Direct {
             mailbox,
         );
         core.start_commands();
+        let scales = Scales {
+            config: core.config.general.scale.clone(),
+            known: Vec::new(),
+        };
         let mut direct = Self {
             news: seat.seat.file()?,
             uevents: Uevents::new()?,
-            cards: Cards::new(seat.clone()),
+            cards: Cards::new(seat.clone(), scales),
             painter: Painter::default(),
             input,
             cursor: Cursor::new(),
@@ -255,12 +259,6 @@ impl Direct {
         match card {
             Some(name) => self.cards.look(name, &mut view),
             None => self.cards.find(&mut view),
-        }
-        // As the splash has them
-        for screen in self.cards.screens() {
-            if let Some(scale) = config.splash.scale.get(&screen.name.name) {
-                screen.size.scale = scale.clamp(0.5, 8.0);
-            }
         }
         let sizes = self.cards.screens().map(|screen| screen.size).collect();
         self.cursor.set_screens(sizes);

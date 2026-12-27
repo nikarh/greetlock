@@ -324,7 +324,7 @@ impl App {
             .outputs
             .iter()
             .find(|o| o.id == id)
-            .and_then(|o| o.size(None))
+            .and_then(|o| o.size(None, &self.core.config))
         else {
             return Ok(());
         };
@@ -358,14 +358,14 @@ impl App {
                 continue;
             }
             let Some(logical) = view.size else { continue };
-            let Some(size) = output.size(Some(logical)) else {
+            let Some(size) = output.size(Some(logical), &self.core.config) else {
                 continue;
             };
             // What was drawn ahead is the start of the fade, which may be over
             if view.drawn != Some(size) || (faded_in && view.opacity < 1.0) {
                 self.draw(id, size, now)?;
             }
-            self.show(id, logical, size, qh)?;
+            self.show(id, logical, qh)?;
             self.core.shown.get_or_insert(now);
         }
         Ok(())
@@ -452,16 +452,11 @@ impl App {
         Ok(())
     }
 
-    fn show(
-        &mut self,
-        id: u32,
-        logical: (u32, u32),
-        size: Size,
-        qh: &QueueHandle<Self>,
-    ) -> Result<(), Error> {
+    fn show(&mut self, id: u32, logical: (u32, u32), qh: &QueueHandle<Self>) -> Result<(), Error> {
         let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) else {
             return Ok(());
         };
+        let scale = output.scale() as i32;
         let Some(view) = &mut output.view else {
             return Ok(());
         };
@@ -476,7 +471,7 @@ impl App {
         if let Some(viewport) = &view.viewport {
             viewport.set_destination(logical.0.cast_signed(), logical.1.cast_signed());
         } else {
-            view.surface.set_buffer_scale(size.scale as i32);
+            view.surface.set_buffer_scale(scale);
         }
         view.shows_desktop = view.opacity < 1.0;
         if !view.waiting {
@@ -507,7 +502,7 @@ impl App {
     /// Images, fonts and blurs for a lock screen that isn't shown yet.
     pub fn warm_up(&mut self, now: Instant) -> Result<(), Error> {
         for output in &mut self.outputs {
-            let Some(size) = output.size(None) else {
+            let Some(size) = output.size(None, &self.core.config) else {
                 continue;
             };
             let new = || Scene::new(&self.core.config, self.core.mode, &output.name);

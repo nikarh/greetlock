@@ -54,6 +54,8 @@ pub struct General {
     /// How long a failure is shown, in milliseconds
     pub fail_timeout: u64,
     pub renderer: Renderer,
+    /// Pixels for each unit of a size, instead of what fits the display, by the name of its output
+    pub scale: BTreeMap<String, f32>,
 }
 
 impl Default for General {
@@ -65,6 +67,7 @@ impl Default for General {
             hidden_users: Vec::new(),
             fail_timeout: 3000,
             renderer: Renderer::Auto,
+            scale: BTreeMap::new(),
         }
     }
 }
@@ -132,8 +135,6 @@ impl Default for Greeter {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Splash {
-    /// Instead of what fits the size of a display, by the name of its output
-    pub scale: BTreeMap<String, f32>,
     /// Instead of the keyboard layout in `/etc/vconsole.conf`
     pub layout: Option<String>,
     pub variant: Option<String>,
@@ -145,7 +146,6 @@ pub struct Splash {
 impl Default for Splash {
     fn default() -> Self {
         Self {
-            scale: BTreeMap::new(),
             layout: None,
             variant: None,
             options: None,
@@ -239,16 +239,16 @@ pub struct Place {
     pub y: Length,
 }
 
-/// Logical pixels, or a part of the output: `12` or `"12%"`.
+/// The same on every display, see `physical`, or a part of the output: `12` or `"12%"`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Length {
-    Pixels(f32),
+    Units(f32),
     Percent(f32),
 }
 
 impl Default for Length {
     fn default() -> Self {
-        Self::Pixels(0.0)
+        Self::Units(0.0)
     }
 }
 
@@ -257,7 +257,7 @@ impl Length {
     #[must_use]
     pub fn resolve(self, whole: f32, scale: f32) -> f32 {
         match self {
-            Self::Pixels(pixels) => pixels * scale,
+            Self::Units(units) => units * scale,
             Self::Percent(percent) => whole * percent / 100.0,
         }
     }
@@ -270,17 +270,17 @@ impl<'de> Deserialize<'de> for Length {
             type Value = Length;
 
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("a number of pixels or a percentage like \"12%\"")
+                f.write_str("a number or a percentage like \"12%\"")
             }
 
             #[allow(clippy::cast_precision_loss)]
             fn visit_i64<E: de::Error>(self, value: i64) -> Result<Length, E> {
-                Ok(Length::Pixels(value as f32))
+                Ok(Length::Units(value as f32))
             }
 
             #[allow(clippy::cast_possible_truncation)]
             fn visit_f64<E: de::Error>(self, value: f64) -> Result<Length, E> {
-                Ok(Length::Pixels(value as f32))
+                Ok(Length::Units(value as f32))
             }
 
             fn visit_str<E: de::Error>(self, value: &str) -> Result<Length, E> {
@@ -367,8 +367,8 @@ impl Default for Shape {
             output: None,
             mode: None,
             at: Place::default(),
-            width: Length::Pixels(100.0),
-            height: Length::Pixels(100.0),
+            width: Length::Units(100.0),
+            height: Length::Units(100.0),
             color: Color::new(17, 17, 17, 255),
             radius: Radius::default(),
             border: 0.0,
@@ -401,8 +401,8 @@ impl Default for Bar {
         Self {
             output: None,
             at: Place::default(),
-            width: Length::Pixels(400.0),
-            height: Length::Pixels(6.0),
+            width: Length::Units(400.0),
+            height: Length::Units(6.0),
             radius: Radius::Round,
             color: Color::new(255, 255, 255, 51),
             done_color: Color::new(255, 255, 255, 217),
@@ -411,16 +411,16 @@ impl Default for Bar {
     }
 }
 
-/// Logical pixels, or `"round"`.
+/// A size like that, or `"round"`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Radius {
-    Pixels(f32),
+    Units(f32),
     Round,
 }
 
 impl Default for Radius {
     fn default() -> Self {
-        Self::Pixels(0.0)
+        Self::Units(0.0)
     }
 }
 
@@ -429,7 +429,7 @@ impl Radius {
     pub fn resolve(self, width: f32, height: f32, scale: f32) -> f32 {
         let most = width.min(height) / 2.0;
         match self {
-            Self::Pixels(pixels) => (pixels * scale).clamp(0.0, most.max(0.0)),
+            Self::Units(units) => (units * scale).clamp(0.0, most.max(0.0)),
             Self::Round => most,
         }
     }
@@ -438,17 +438,17 @@ impl Radius {
 impl<'de> Deserialize<'de> for Radius {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(untagged, expecting = "a number of pixels or \"round\"")]
+        #[serde(untagged, expecting = "a number or \"round\"")]
         enum Repr {
-            Pixels(f32),
+            Units(f32),
             Word(String),
         }
         match Repr::deserialize(deserializer)? {
-            Repr::Pixels(pixels) => Ok(Self::Pixels(pixels)),
+            Repr::Units(units) => Ok(Self::Units(units)),
             Repr::Word(word) if word == "round" => Ok(Self::Round),
             Repr::Word(word) => Err(de::Error::invalid_value(
                 de::Unexpected::Str(&word),
-                &"a number of pixels or \"round\"",
+                &"a number or \"round\"",
             )),
         }
     }
@@ -573,8 +573,8 @@ impl Default for Input {
             output: None,
             mode: None,
             at: Place::default(),
-            width: Length::Pixels(400.0),
-            height: Length::Pixels(60.0),
+            width: Length::Units(400.0),
+            height: Length::Units(60.0),
             radius: Radius::Round,
             border: 3.0,
             color: Color::new(40, 42, 54, 204),

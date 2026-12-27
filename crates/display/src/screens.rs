@@ -1,6 +1,7 @@
 //! The displays, straight on the kernel's drivers: a card has connectors, and what is plugged in there gets a picture of
 //! its own.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
@@ -13,9 +14,14 @@ use drm::control::{
 };
 use greetlock_render::Op;
 use greetlock_render::cpu::{Painter, Target};
+use greetlock_scene::manifest::Display;
+use greetlock_scene::physical;
 use greetlock_scene::scene::{OutputName, Size};
 
 use crate::devices::Open;
+
+/// The drivers that only draw on what the firmware has set up. They make up a size for the display.
+const FIRMWARE: [&str; 4] = ["simpledrm", "efidrm", "vesadrm", "ofdrm"];
 
 struct Device(File);
 
@@ -87,18 +93,103 @@ pub struct Card<T> {
     /// Below `/dev`
     name: String,
     device: Device,
+    firmware: bool,
     pub screens: Vec<Screen<T>>,
 }
 
 pub struct Cards<T> {
     devices: Rc<dyn Open>,
+    scales: Scales,
     pub cards: Vec<Card<T>>,
 }
 
+/// How large things are on each display.
+#[derive(Debug, Default)]
+pub struct Scales {
+    /// By the name of the output
+    pub config: BTreeMap<String, f32>,
+    /// For the firmware's picture
+    pub known: Vec<Display>,
+}
+
+impl Scales {
+    fn of(
+        &self,
+        output: &str,
+        pixels: (u32, u32),
+        size: Option<(u32, u32)>,
+        firmware: bool,
+    ) -> f32 {
+        // Only a letter that would otherwise be tiny is a reason to guess
+        let guess = if pixels.0.min(pixels.1) > 1440 {
+            2.0
+        } else {
+            1.0
+        };
+        if firmware {
+            let mut known = self.known.iter().filter(|display| display.pixels == pixels);
+            let first = known.next().map(|display| display.scale);
+            // It could be any of them
+            let sure = first.filter(|scale| known.all(|other| (other.scale - scale).abs() < 0.01));
+            return physical::choose(&self.config, output, pixels, None, sure.unwrap_or(guess));
+        }
+        physical::choose(&self.config, output, pixels, size, guess)
+    }
+}
+
+/// The displays that are plugged in and know their size, for `Scales` when there is only the firmware's picture.
+pub fn plugged(devices: &dyn Open, config: &BTreeMap<String, f32>) -> Vec<Display> {
+    let mut found = Vec::new();
+    for name in devices.list("dri") {
+        if !name.starts_with("dri/card") {
+            continue;
+        }
+        let Ok(device) = devices.open(&name).map(Device) else {
+            continue;
+        };
+        let Ok(resources) = device.resource_handles() else {
+            continue;
+        };
+        if is_firmware(&device) {
+            continue;
+        }
+        for connector in resources.connectors() {
+            // What the driver knows already, without asking the display again
+            let Ok(info) = device.get_connector(*connector, false) else {
+                continue;
+            };
+            let Some(mode) = info
+                .modes()
+                .iter()
+                .find(|mode| preferred(mode))
+                .or(info.modes().first())
+            else {
+                continue;
+            };
+            let pixels = (mode.size().0.into(), mode.size().1.into());
+            let scale = physical::choose(config, &info.to_string(), pixels, info.size(), 0.0);
+            if info.state() == connector::State::Connected && scale > 0.0 {
+                found.push(Display { pixels, scale });
+            }
+        }
+    }
+    found
+}
+
+fn preferred(mode: &Mode) -> bool {
+    mode.mode_type().contains(ModeTypeFlags::PREFERRED)
+}
+
+fn is_firmware(device: &Device) -> bool {
+    let driver = drm::Device::get_driver(device);
+    driver.is_ok_and(|driver| FIRMWARE.iter().any(|name| driver.name() == *name))
+}
+
 impl<T> Cards<T> {
-    pub fn new(devices: Rc<dyn Open>) -> Self {
+    pub fn new(devices: Rc<dyn Open>, scales: Scales) -> Self {
         Self {
             devices,
+            scales,
             cards: Vec::new(),
         }
     }
@@ -122,7 +213,7 @@ impl<T> Cards<T> {
             }
         }
         for card in self.cards.iter_mut().filter(|card| card.name == name) {
-            if let Err(error) = card.look(content) {
+            if let Err(error) = card.look(&self.scales, content) {
                 tracing::warn!("can't see what is plugged into {name}: {error}");
             }
         }
@@ -189,12 +280,17 @@ impl<T> Card<T> {
         }
         Ok(Self {
             name: name.into(),
+            firmware: is_firmware(&device),
             device,
             screens: Vec::new(),
         })
     }
 
-    fn look(&mut self, content: &mut impl FnMut(&OutputName) -> T) -> io::Result<()> {
+    fn look(
+        &mut self,
+        scales: &Scales,
+        content: &mut impl FnMut(&OutputName) -> T,
+    ) -> io::Result<()> {
         let resources = self.device.resource_handles()?;
         let mut plugged = Vec::new();
         for handle in resources.connectors() {
@@ -228,7 +324,7 @@ impl<T> Card<T> {
             if self.screens.iter().any(|s| s.connector == info.handle()) {
                 continue;
             }
-            match self.screen(&resources, &info, content) {
+            match self.screen(&resources, &info, scales, content) {
                 Ok(screen) => {
                     let Size {
                         width,
@@ -248,6 +344,7 @@ impl<T> Card<T> {
         &self,
         resources: &drm::control::ResourceHandles,
         info: &connector::Info,
+        scales: &Scales,
         content: &mut impl FnMut(&OutputName) -> T,
     ) -> io::Result<Screen<T>> {
         let free = |crtc: &crtc::Handle| self.screens.iter().all(|s| s.crtc != *crtc);
@@ -269,9 +366,8 @@ impl<T> Card<T> {
         let crtc = current
             .or_else(possible)
             .ok_or_else(|| io::Error::other("the card can't light any more displays"))?;
-        let preferred = |mode: &&Mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED);
         let mode = mode
-            .or_else(|| info.modes().iter().find(preferred).copied())
+            .or_else(|| info.modes().iter().find(|mode| preferred(mode)).copied())
             .or_else(|| info.modes().first().copied())
             .ok_or_else(|| io::Error::other("it has no modes"))?;
 
@@ -290,6 +386,8 @@ impl<T> Card<T> {
         } else {
             (width, height)
         };
+        let pixels = (width.into(), height.into());
+        let scale = scales.of(&name.name, pixels, info.size(), self.firmware);
         Ok(Screen {
             content: content(&name),
             name,
@@ -301,7 +399,7 @@ impl<T> Card<T> {
             size: Size {
                 width: across.into(),
                 height: down.into(),
-                scale: scale((width.into(), height.into()), info.size()),
+                scale,
             },
             stale: true,
             connector: info.handle(),
@@ -456,23 +554,6 @@ fn turn(up: Up, picture: &[u8], width: usize, panel: &mut [u8], pitch: usize) {
     }
 }
 
-/// 2 where a letter would otherwise be tiny. The size is in millimeters, and some displays have their shape there instead
-/// or nothing at all, as has the picture of the firmware.
-fn scale((width, height): (u32, u32), size: Option<(u32, u32)>) -> f32 {
-    let short = width.min(height);
-    if short < 1200 {
-        return 1.0;
-    }
-    let real = size
-        .filter(|(w, h)| w.min(h) >= &50 && ![(160, 90), (160, 100), (16, 9)].contains(&(*w, *h)));
-    let fine = match real {
-        // More than 168 pixels per inch
-        Some((_, tall)) => u64::from(height) * 254 > 1680 * u64::from(tall),
-        None => short > 1440,
-    };
-    if fine { 2.0 } else { 1.0 }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -501,24 +582,30 @@ mod tests {
 
     #[test]
     fn scales() {
-        for (pixels, size, expected) in [
-            // A laptop with 14 inches, one with less pixels, a large 4K display, a small one
-            ((2880, 1800), Some((302, 189)), 2.0),
-            ((1920, 1200), Some((302, 189)), 1.0),
-            ((3840, 2160), Some((697, 392)), 1.0),
-            ((3840, 2160), Some((344, 194)), 2.0),
-            // A television that says its shape, and the firmware's picture
-            ((3840, 2160), Some((160, 90)), 2.0),
-            ((2560, 1600), None, 2.0),
-            ((2560, 1440), None, 1.0),
-            ((1280, 800), None, 1.0),
-            // On its side
-            ((1600, 2560), Some((120, 192)), 2.0),
+        let display = |pixels, scale| Display { pixels, scale };
+        let scales = Scales {
+            config: BTreeMap::from([("DP-1".to_owned(), 3.0)]),
+            known: vec![
+                display((2560, 1600), 1.64),
+                display((1920, 1080), 0.7),
+                display((1920, 1080), 1.2),
+            ],
+        };
+        // What simpledrm makes up for 2560x1600
+        let fake = Some((677, 423));
+        for (output, pixels, size, firmware, expected) in [
+            ("eDP-1", (2560, 1600), Some((312, 195)), false, 1.64),
+            ("Unknown-1", (2560, 1600), fake, true, 1.64),
+            ("DP-1", (2560, 1600), fake, false, 3.0),
+            // Two that differ, one that was never there, and one that says nothing
+            ("Unknown-1", (1920, 1080), fake, true, 1.0),
+            ("Unknown-1", (3840, 2160), fake, true, 2.0),
+            ("DP-2", (2560, 1440), None, false, 1.0),
         ] {
-            let found = scale(pixels, size);
+            let found = scales.of(output, pixels, size, firmware);
             assert!(
-                (found - expected).abs() < f32::EPSILON,
-                "{pixels:?} {size:?} {found}"
+                (found - expected).abs() < 0.01,
+                "{output} {pixels:?} {found}"
             );
         }
     }

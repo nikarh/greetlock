@@ -6,5 +6,6 @@
 pub mod config;
 pub mod images;
 pub mod manifest;
+pub mod physical;
 pub mod scene;
 pub mod template;

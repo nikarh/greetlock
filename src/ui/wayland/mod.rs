@@ -48,7 +48,8 @@ use super::{Error, Exit, Options, Progress};
 use crate::auth::fingerprint;
 use crate::login1;
 use crate::mailbox::{Inbox, Mailbox};
-use greetlock_scene::config::{Action, Fade, Mode, Renderer};
+use greetlock_scene::config::{Action, Config, Fade, Mode, Renderer};
+use greetlock_scene::physical;
 use greetlock_scene::scene::{OutputName, Scene, Size};
 
 const CAPTURE_TIMEOUT: Duration = Duration::from_millis(300);
@@ -83,6 +84,7 @@ struct Output {
     output: WlOutput,
     name: OutputName,
     mode: (u32, u32),
+    millimeters: (u32, u32),
     scale: i32,
     transform: wl_output::Transform,
     /// The exact scale, where the compositor has one
@@ -105,6 +107,7 @@ struct Output {
     clippy::cast_sign_loss
 )]
 impl Output {
+    /// The compositor's: physical pixels for each logical one.
     fn scale(&self) -> f32 {
         self.fractional.unwrap_or(self.scale.max(1) as f32)
     }
@@ -126,15 +129,29 @@ impl Output {
         })
     }
 
+    /// Pixels that are drawn for each unit of the config's sizes.
+    fn size_of_things(&self, config: &Config) -> f32 {
+        // Without the exact scale more is drawn than the display has, and the compositor makes it smaller
+        let drawn = match self.logical_size() {
+            Some((width, height)) if self.fractional.is_none() => {
+                let drawn = |x: u32| (x as f32 * self.scale()).round() as u32;
+                (drawn(width), drawn(height))
+            }
+            _ => self.mode,
+        };
+        let (scales, name) = (&config.general.scale, &self.name.name);
+        physical::choose(scales, name, drawn, Some(self.millimeters), self.scale())
+    }
+
     /// In physical pixels, for a logical size or what it will probably be.
-    fn size(&self, logical: Option<(u32, u32)>) -> Option<Size> {
+    fn size(&self, logical: Option<(u32, u32)>, config: &Config) -> Option<Size> {
         let (width, height) = logical.or_else(|| self.logical_size())?;
         let scale = self.scale();
         let physical = |x: u32| ((x as f32 * scale).round() as u32).max(1);
         Some(Size {
             width: physical(width),
             height: physical(height),
-            scale,
+            scale: self.size_of_things(config),
         })
     }
 }
@@ -689,6 +706,7 @@ impl App {
                 output,
                 name: OutputName::default(),
                 mode: (0, 0),
+                millimeters: (0, 0),
                 scale: 1,
                 transform: wl_output::Transform::Normal,
                 fractional: None,
@@ -727,8 +745,14 @@ impl Dispatch<WlOutput, u32> for App {
             wl_output::Event::Scale { factor } => output.scale = factor,
             wl_output::Event::Geometry {
                 transform: WEnum::Value(transform),
+                physical_width,
+                physical_height,
                 ..
-            } => output.transform = transform,
+            } => {
+                output.transform = transform;
+                let size = |x: i32| u32::try_from(x).unwrap_or(0);
+                output.millimeters = (size(physical_width), size(physical_height));
+            }
             wl_output::Event::Mode {
                 flags: WEnum::Value(flags),
                 width,
