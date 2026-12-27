@@ -1448,9 +1448,12 @@ def a_background_moves_without_the_battery(d):
     time.sleep(2)
     expect(cpu_time(d) - used > 15, "moving takes no time, so this can't tell whether it does")
 
+    plugged = red(d)
     plug(d, "off")
-    time.sleep(1)
+    # It slows down for 1.5 seconds
+    time.sleep(3)
     before, used = red(d), cpu_time(d)
+    expect(plugged <= before < plugged + 40, f"it jumps when it comes to rest: {plugged}, {before}")
     time.sleep(5)
     expect(red(d) == before, "it moves on the battery")
     # The clock may change once

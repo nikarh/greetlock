@@ -211,8 +211,8 @@ void mainImage(out vec4 color, in vec2 pixel) {
 One from there works if it is a single "Image" without channels (textures, sound, other passes). `iMouse` is always 0, and
 the other inputs don't exist. Shaders there have licenses of their own.
 
-- On the battery it stays as it is, and goes on from there once the machine is plugged in. A display that is off costs
-  nothing either.
+- On the battery it slowly comes to rest and stays as it is, and gets going again from there once the machine is plugged
+  in. A display that is off costs nothing either.
 - It needs the GPU. The boot splash and the login screen without a compositor draw without one. There, and if the shader
   doesn't work, `path` or `color` and `glow` of the same background are shown, or else what is behind it: the
   background of the theme.

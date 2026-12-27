@@ -57,20 +57,34 @@ pub struct Motion {
     /// Without the time on the battery
     pub on_ac: Duration,
     pub on_battery: bool,
+    /// From nothing, at rest, to `EASE`, at full speed
+    speed: Duration,
 }
+
+/// How long they take to come to rest on the battery, and to get going again.
+const EASE: Duration = Duration::from_millis(1500);
 
 impl Motion {
     pub fn advance(&mut self, by: Duration) {
         self.all += by;
+        let before = self.speed;
+        self.speed = if self.on_battery {
+            before.saturating_sub(by)
+        } else {
+            (before + by).min(EASE)
+        };
+        // The speed changes evenly, so on the way there it is the middle of both that counts
+        let changing = before.abs_diff(self.speed);
+        self.on_ac += changing.mul_f64((before + self.speed).div_duration_f64(EASE * 2));
         if !self.on_battery {
-            self.on_ac += by;
+            self.on_ac += by.saturating_sub(changing);
         }
     }
 
     /// Where a background is, and whether it goes on.
     fn of(&self, animate: Animate) -> (Duration, bool) {
         match animate {
-            Animate::Ac => (self.on_ac, !self.on_battery),
+            Animate::Ac => (self.on_ac, !self.on_battery || !self.speed.is_zero()),
             Animate::Always => (self.all, true),
             Animate::Never => (Duration::ZERO, false),
         }
@@ -1127,22 +1141,55 @@ mod tests {
         let pace = screen.scene.pace().unwrap();
         assert!(pace.abs_diff(Duration::from_millis(50)) < Duration::from_micros(1));
         assert!(!screen.scene.is_animating(), "it has its own pace");
+        let ease = EASE.as_secs_f32();
+        screen.state.motion.advance(EASE);
         screen.state.motion.advance(Duration::from_secs(2));
-        assert!((seconds(&screen.draw(0)) - 2.0).abs() < 0.001);
+        let before = 2.0 + ease / 2.0;
+        assert!((seconds(&screen.draw(0)) - before).abs() < 0.001);
 
         screen.state.motion.on_battery = true;
+        screen.state.motion.advance(EASE / 2);
+        let slower = before + ease * 0.375;
+        assert!((seconds(&screen.draw(0)) - slower).abs() < 0.001);
+        assert!(screen.scene.pace().is_some(), "it isn't at rest yet");
         screen.state.motion.advance(Duration::from_secs(60));
-        assert!(
-            (seconds(&screen.draw(0)) - 2.0).abs() < 0.001,
-            "stays as it is"
-        );
-        assert_eq!(screen.scene.pace(), None);
+        let rest = before + ease / 2.0;
+        assert!((seconds(&screen.draw(0)) - rest).abs() < 0.001);
+        assert_eq!(screen.scene.pace(), None, "stays as it is");
+        screen.state.motion.advance(Duration::from_secs(60));
         screen.state.motion.on_battery = false;
-        screen.state.motion.advance(Duration::from_secs(1));
         assert!(
-            (seconds(&screen.draw(0)) - 3.0).abs() < 0.001,
+            (seconds(&screen.draw(0)) - rest).abs() < 0.001,
             "goes on from there"
         );
+        screen.state.motion.advance(EASE + Duration::from_secs(1));
+        assert!((seconds(&screen.draw(0)) - rest - ease / 2.0 - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_background_never_jumps() {
+        let frame = Duration::from_millis(16);
+        let mut motion = Motion::default();
+        let mut last = Duration::ZERO;
+        // Plugged in and out, also before it has come to rest
+        for i in 0..2000 {
+            motion.on_battery = [40, 70, 300, 301, 900]
+                .iter()
+                .filter(|at| i >= **at)
+                .count()
+                % 2
+                == 1;
+            let before = motion.on_ac;
+            motion.advance(frame);
+            let step = motion.on_ac.saturating_sub(before);
+            let change = step.abs_diff(last);
+            assert!(
+                step <= frame && change < frame / 50,
+                "{i}: {last:?}, {step:?}"
+            );
+            last = step;
+        }
+        assert_eq!(motion.of(Animate::Ac).1, !motion.on_battery);
     }
 
     #[test]
