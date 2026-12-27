@@ -259,9 +259,10 @@ fn turn(pixels: Pixels, transform: wl_output::Transform) -> Pixels {
         Transform::_180 => (2, false),
         Transform::_270 => (3, false),
         Transform::Flipped => (0, true),
-        Transform::Flipped90 => (1, true),
+        // Mirrored after it was turned, which is turned the other way after it was mirrored
+        Transform::Flipped90 => (3, true),
         Transform::Flipped180 => (2, true),
-        Transform::Flipped270 => (3, true),
+        Transform::Flipped270 => (1, true),
         _ => return pixels,
     };
     let (width, height) = (pixels.width as usize, pixels.height as usize);
@@ -429,5 +430,8 @@ mod tests {
         assert_eq!(turned(Transform::_180), (3, vec![5, 4, 3, 2, 1, 0]));
         assert_eq!(turned(Transform::_270), (2, vec![2, 5, 1, 4, 0, 3]));
         assert_eq!(turned(Transform::Flipped), (3, vec![2, 1, 0, 5, 4, 3]));
+        assert_eq!(turned(Transform::Flipped90), (2, vec![0, 3, 1, 4, 2, 5]));
+        assert_eq!(turned(Transform::Flipped180), (3, vec![3, 4, 5, 0, 1, 2]));
+        assert_eq!(turned(Transform::Flipped270), (2, vec![5, 2, 4, 1, 3, 0]));
     }
 }
