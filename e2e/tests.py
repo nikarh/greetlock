@@ -114,6 +114,43 @@ def standby_locks_fast_and_again(d):
     d.vm.wait_for("! pgrep -x greetlock", 5)
 
 
+# Whatever happens to the processes, a locked screen can be unlocked again
+
+
+# Ends the lock screen as if all was well, before it locked. Only it asks who it is for, not who started it
+ENDS_EARLY = r"""
+#include <fcntl.h>
+#include <stdlib.h>
+#include <pwd.h>
+#include <unistd.h>
+int getpwuid_r(uid_t uid, struct passwd *entry, char *buffer, size_t length, struct passwd **found) {
+    int (*list)(struct passwd *, char *, size_t, struct passwd **) = getpwent_r;
+    const char *once = getenv("E2E_ONCE");
+    if (!once || open(once, O_CREAT | O_EXCL, 0600) >= 0) exit(0);
+    setpwent();
+    int error;
+    while ((error = list(entry, buffer, length, found)) == 0 && entry->pw_uid != uid) {}
+    endpwent();
+    return error;
+}
+"""
+
+
+@test("process", keeps_clean=False)
+def says_that_it_locked_only_if_it_did(d):
+    """A library, such as a graphics driver, can end the process with the code that means success."""
+    d.vm.put_library("ends_early", ENDS_EARLY)
+    preload = "LD_PRELOAD=/opt/e2e/ends_early.so"
+    for foreground in ["", " --foreground"]:
+        code = d.run(f"{preload} greetlock{foreground} > /dev/null 2>&1; echo $?")
+        seen = d.vm.screen().count(COLORS["alice"])
+        expect(seen, "it did lock, so this shows nothing")
+        expect(code != "0", f"`greetlock{foreground}` says that the screen was locked")
+    # One time is no reason not to lock
+    d.lock(f"E2E_ONCE=/tmp/once {preload} greetlock")
+    d.unlock()
+
+
 # Security
 
 

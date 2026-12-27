@@ -58,6 +58,8 @@ pub enum Error {
 struct Lock {
     asked: bool,
     locked: bool,
+    /// The lock screen said so, and has nothing left to do but to end
+    unlocked: bool,
     crashes: u32,
     refusals: u32,
 }
@@ -79,33 +81,40 @@ impl Lock {
                 self.locked = true;
                 self.refusals = 0;
             }
-            UNLOCKED => *self = Self::default(),
+            UNLOCKED => {
+                *self = Self {
+                    unlocked: true,
+                    ..Self::default()
+                };
+            }
             _ => {}
         }
     }
 
     /// None as code: killed by a signal.
+    ///
+    /// The code alone never says that the screen was locked or unlocked: some library can have ended the process.
     fn ended(&mut self, code: Option<i32>) -> Next {
-        match code {
-            // Without saying that it unlocked, it is some library that ended the process
-            Some(DONE) if !self.locked => {
-                *self = Self::default();
-                Next::Over
-            }
-            Some(LOCK_AGAIN) => {
-                *self = Self {
-                    asked: true,
-                    ..Self::default()
-                };
+        if self.unlocked {
+            let again = code == Some(LOCK_AGAIN);
+            *self = Self {
+                asked: again,
+                ..Self::default()
+            };
+            return if again {
                 Next::Again(Duration::ZERO)
-            }
-            Some(NO_COMPOSITOR) => Next::Failed(Error::NoCompositor),
-            Some(UNSUPPORTED) => Next::Failed(Error::Unsupported),
+            } else {
+                Next::Over
+            };
+        }
+        match code {
             // The compositor may need a moment to notice that the last one is gone
             Some(REFUSED) if self.locked => {
                 self.refusals += 1;
                 Next::Again(Duration::from_millis(200) * self.refusals.min(5))
             }
+            Some(NO_COMPOSITOR) => Next::Failed(Error::NoCompositor),
+            Some(UNSUPPORTED) => Next::Failed(Error::Unsupported),
             Some(REFUSED) => {
                 *self = Self::default();
                 Next::Failed(Error::Refused)
@@ -547,7 +556,8 @@ mod tests {
         lock.progress(ASKED);
         lock.progress(LOCKED);
         assert_eq!(lock.ended(None), NOW);
-        for code in [Some(101), Some(DONE), Some(REFUSED), None].repeat(50) {
+        let codes = [101, DONE, LOCK_AGAIN, REFUSED].map(Some);
+        for code in [&codes[..], &[None]].concat().repeat(50) {
             assert!(matches!(lock.ended(code), Next::Again(_)));
             assert!(lock.asked && lock.locked);
             // The next one took over, and crashes as well
@@ -579,8 +589,31 @@ mod tests {
         for byte in [ASKED, LOCKED, SHOWN, UNLOCKED] {
             lock.progress(byte);
         }
-        assert_eq!(lock.ended(None), NOW);
-        assert!(!lock.asked);
+        assert_eq!(lock.ended(None), Next::Over);
+        assert_eq!(lock, Lock::default());
+    }
+
+    #[test]
+    fn a_code_alone_is_no_success() {
+        for before in [&[][..], &[ASKED]] {
+            for code in [DONE, LOCK_AGAIN] {
+                let mut lock = Lock::default();
+                for byte in before {
+                    lock.progress(*byte);
+                }
+                let ends = std::iter::from_fn(|| Some(lock.ended(Some(code))));
+                let last = ends.take(CRASHES_UNLOCKED as usize).last();
+                assert_eq!(last, Some(Next::Failed(Error::Crashed)), "{code}");
+            }
+        }
+    }
+
+    #[test]
+    fn locks_again_when_it_is_asked_to() {
+        let mut lock = Lock::default();
+        lock.progress(UNLOCKED);
+        assert_eq!(lock.ended(Some(LOCK_AGAIN)), NOW);
+        assert!(lock.asked && !lock.locked && !lock.unlocked);
     }
 
     #[test]

@@ -307,6 +307,12 @@ class VM:
         subprocess.run([*self.ssh_command(), "arch@127.0.0.1", f"sudo bash -c {shlex.quote(command)}"], check=True,
                        input=data)
 
+    def put_library(self, name, source):
+        """Compiles C to /opt/e2e/NAME.so."""
+        library = self.dir / f"{name}.so"
+        run("cc", "-shared", "-fPIC", "-x", "c", "-o", library, "-", input=source.encode())
+        self.put(library, f"/opt/e2e/{name}.so")
+
     def get(self, remote, local):
         result = subprocess.run([*self.ssh_command(), "arch@127.0.0.1", f"sudo cat {shlex.quote(remote)}"], check=True,
                                 capture_output=True)
