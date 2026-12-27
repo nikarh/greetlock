@@ -568,6 +568,41 @@ def logind_refuses(d, call):
 
 
 @test("bus", keeps_clean=False)
+def without_an_inhibitor_nothing_typed_is_stored(d):
+    """logind only gives out so many. Then nobody would empty the field before the machine sleeps."""
+    with hibernation(d):
+        with logind_refuses(d, "Inhibit"):
+            d.lock()
+            time.sleep(1)
+            d.vm.type("kfhwq")
+            expect(copies(d, "kfhwq") == 0, "it is where hibernating writes it to the disk")
+            expect(not can_hibernate(d), "it isn't where the kernel can't write it to the disk")
+        d.vm.wait_for("systemd-inhibit --list | grep -q 'greetlock.*sleep'", 15)
+        time.sleep(0.5)
+        expect(can_hibernate(d), "what was typed keeps the machine from hibernating")
+        d.vm.type("pzmtb")
+        expect(copies(d, "kfhwqpzmtb") == 1, "what was typed before is lost")
+        hibernate(d)
+        d.assert_locked()
+        d.unlock()
+
+
+@test("bus", keeps_clean=False)
+def hears_that_the_machine_sleeps_without_an_inhibitor(d):
+    """Too late for some, but nothing that was typed stays for the next time."""
+    with hibernation(d), logind_refuses(d, "Inhibit"):
+        # So little that it has to be in memory that is written to the disk
+        d.lock("ulimit -l 0; greetlock")
+        time.sleep(1)
+        d.vm.type("kfhwqpzmtb")
+        expect(copies(d, "kfhwqpzmtb") == 1, "it should be in memory once, or this finds nothing")
+        d.vm.root("systemctl hibernate")
+        d.vm.wait_for("test -s /tmp/hibernated && ! systemctl is-active -q hibernate.target", 15)
+        expect(copies(d, "kfhwqpzmtb") == 0, "it is still there after the machine slept")
+        d.unlock()
+
+
+@test("bus", keeps_clean=False)
 def logind_learns_it_later(d):
     """The login screen shows a session that logind calls locked without asking for a password."""
     session = d.run("echo $XDG_SESSION_ID")
@@ -638,41 +673,6 @@ def there_is_only_one(d):
     first = d.processes()
     failed = d.run("greetlock; echo $?")
     expect(failed.startswith("1"), f"a second one claims to have locked: {failed}")
-@test("bus", keeps_clean=False)
-def without_an_inhibitor_nothing_typed_is_stored(d):
-    """logind only gives out so many. Then nobody would empty the field before the machine sleeps."""
-    with hibernation(d):
-        with logind_refuses(d, "Inhibit"):
-            d.lock()
-            time.sleep(1)
-            d.vm.type("kfhwq")
-            expect(copies(d, "kfhwq") == 0, "it is where hibernating writes it to the disk")
-            expect(not can_hibernate(d), "it isn't where the kernel can't write it to the disk")
-        d.vm.wait_for("systemd-inhibit --list | grep -q 'greetlock.*sleep'", 15)
-        time.sleep(0.5)
-        expect(can_hibernate(d), "what was typed keeps the machine from hibernating")
-        d.vm.type("pzmtb")
-        expect(copies(d, "kfhwqpzmtb") == 1, "what was typed before is lost")
-        hibernate(d)
-        d.assert_locked()
-        d.unlock()
-
-
-@test("bus", keeps_clean=False)
-def hears_that_the_machine_sleeps_without_an_inhibitor(d):
-    """Too late for some, but nothing that was typed stays for the next time."""
-    with hibernation(d), logind_refuses(d, "Inhibit"):
-        # So little that it has to be in memory that is written to the disk
-        d.lock("ulimit -l 0; greetlock")
-        time.sleep(1)
-        d.vm.type("kfhwqpzmtb")
-        expect(copies(d, "kfhwqpzmtb") == 1, "it should be in memory once, or this finds nothing")
-        d.vm.root("systemctl hibernate")
-        d.vm.wait_for("test -s /tmp/hibernated && ! systemctl is-active -q hibernate.target", 15)
-        expect(copies(d, "kfhwqpzmtb") == 0, "it is still there after the machine slept")
-        d.unlock()
-
-
     expect(d.processes() == first, "the first one is gone")
     d.assert_locked()
     d.unlock()
@@ -1143,33 +1143,66 @@ def comes_back_after_a_crash(d):
         d.unlock()
 
 
-@test("greeter", ["direct", "sway"], keeps_clean=False, prepare=lambda d: None)
-def a_picture_of_a_user_that_is_too_large(d):
-    """Users may choose their own. It must not take the login screen from everybody."""
-    def chunk(kind, data):
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-
-    width = 40000
-    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, 1, 8, 0, 0, 0, 0))
-           + chunk(b"IDAT", zlib.compress(bytes(width + 1))) + chunk(b"IEND", b""))
-    path = d.vm.dir / "wide.png"
-    path.write_bytes(png)
-    d.vm.put(path, "/opt/e2e/icons/alice", "644")
+@contextlib.contextmanager
+def greeter_showing(d, more):
+    """The login screen with something else in its config."""
     original = d.greeter
 
     def greeter(compositor):
         command = original(compositor)
         config = d.vm.root("cat /etc/greetlock/config.toml")
-        d.vm.write("/etc/greetlock/config.toml", config + '\n\n[[image]]\npath = "/opt/e2e/icons/{user}"\n')
+        d.vm.write("/etc/greetlock/config.toml", f"{config}\n\n{more}\n")
         return command
 
     d.greeter = greeter
     try:
         with greeter_of(d):
-            time.sleep(1)
-            d.unlock()
+            yield
     finally:
         d.greeter = original
+
+
+def black_png(width, height):
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes((width + 1) * height))) + chunk(b"IEND", b""))
+
+
+@test("greeter", ["direct"], keeps_clean=False, prepare=lambda d: None)
+def portraits_need_little_memory(d):
+    """Everybody can choose one that is small as a file, and it is decoded by the login screen and all lock screens."""
+    path = d.vm.dir / "huge.png"
+    path.write_bytes(black_png(11000, 11000))
+    icons = "/var/lib/AccountsService/icons"
+    d.vm.root(f"mkdir -p {icons}")
+    for user in COLORS:
+        d.vm.put(path, f"{icons}/{user}", "644")
+    try:
+        with greeter_showing(d, "[[avatar]]"):
+            time.sleep(4)
+            most = d.vm.root("cat $(pgrep -u greeter -x greetlock | sed 's|.*|/proc/&/status|') | awk '/VmHWM/ {print $2}'")
+            most = max(map(int, most.split())) // 1024
+            print(f"the login screen needed {most} MiB at most")
+            expect(most < 400, f"it needed {most} MiB")
+            said = d.vm.root("grep avatar_memory /tmp/greeter.log", check=False).splitlines()
+            expect(len(said) == len(COLORS), f"nobody is told why, or more than once: {said}")
+            d.unlock()
+    finally:
+        d.vm.root(f"rm {icons}/*")
+
+
+@test("greeter", ["direct", "sway"], keeps_clean=False, prepare=lambda d: None)
+def a_picture_of_a_user_that_is_too_large(d):
+    """Users may choose their own. It must not take the login screen from everybody."""
+    png = black_png(40000, 1)
+    path = d.vm.dir / "wide.png"
+    path.write_bytes(png)
+    d.vm.put(path, "/opt/e2e/icons/alice", "644")
+    with greeter_showing(d, '[[image]]\npath = "/opt/e2e/icons/{user}"'):
+        time.sleep(1)
+        d.unlock()
 
 
 @test("greeter", ["direct", "sway"], keeps_clean=False, prepare=lambda d: None)

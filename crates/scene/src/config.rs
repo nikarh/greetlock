@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use greetlock_render::Shader;
@@ -70,12 +71,34 @@ pub struct General {
     pub hidden_users: Vec<String>,
     /// Where the pictures of the users are, the first one that is there counts. `~/` is only for who locked the screen
     pub avatars: Vec<String>,
+    /// For the pixels of a picture at most, in MiB. One that needs more isn't shown
+    pub picture_memory: NonZeroU32,
+    /// The same for the pictures of the users, who choose them by themselves
+    pub avatar_memory: NonZeroU32,
     /// How long a failure is shown, in milliseconds
     pub fail_timeout: u64,
     pub renderer: Renderer,
     /// Pixels for each unit of a size, instead of what fits the display, by the name of its output
     pub scale: BTreeMap<String, f32>,
 }
+
+impl General {
+    /// For the pixels of any picture, in bytes.
+    #[must_use]
+    pub fn picture_limit(&self) -> usize {
+        self.picture_memory.get() as usize * (1 << 20)
+    }
+
+    #[must_use]
+    pub fn avatar_limit(&self) -> usize {
+        let own = self.avatar_memory.get() as usize * (1 << 20);
+        own.min(self.picture_limit())
+    }
+}
+
+const PICTURE_MEMORY: NonZeroU32 = NonZeroU32::new(512).unwrap();
+/// 4096x4096 pixels
+const AVATAR_MEMORY: NonZeroU32 = NonZeroU32::new(64).unwrap();
 
 impl Default for General {
     fn default() -> Self {
@@ -89,6 +112,8 @@ impl Default for General {
                 "/var/lib/AccountsService/icons/{user}".into(),
                 "~/.face".into(),
             ],
+            picture_memory: PICTURE_MEMORY,
+            avatar_memory: AVATAR_MEMORY,
             fail_timeout: 3000,
             renderer: Renderer::Auto,
             scale: BTreeMap::new(),
@@ -1115,6 +1140,23 @@ mod tests {
         assert!(error.contains("/nonexistent.toml"), "{error}");
         let error = parse("[general]\ntheme = \"mac\"\n[[label]]\ncolour = 1").unwrap_err();
         assert!(error.contains("line 4"), "{error}");
+    }
+
+    #[test]
+    fn pictures_have_a_limit() {
+        let limits = |text: &str| {
+            let general = parse(text).unwrap().general;
+            (general.picture_limit() >> 20, general.avatar_limit() >> 20)
+        };
+        assert_eq!(limits(""), (512, 64));
+        let own = "[general]\npicture_memory = 2000\navatar_memory = 100";
+        assert_eq!(limits(own), (2000, 100));
+        // The first one is for all of them
+        assert_eq!(limits("[general]\npicture_memory = 10"), (10, 10));
+        for value in ["0", "-1", "\"1G\"", "5000000000"] {
+            let error = parse(&format!("[general]\npicture_memory = {value}")).unwrap_err();
+            assert!(error.contains("line 2"), "{error}");
+        }
     }
 
     #[test]

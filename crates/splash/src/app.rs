@@ -154,7 +154,7 @@ impl App {
             },
             failed_until: None,
             fonts: Fonts::new(manifest::find),
-            images: Images::waiting(root.into()),
+            images: Images::waiting(&config.general, root.into()),
             painter: Painter::default(),
             phase: Phase::Shown,
             config,

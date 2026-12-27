@@ -252,6 +252,8 @@ Colors are `"#rrggbb"` or `"#rrggbbaa"`. A border color can be a gradient: `{ co
 | `ignore_empty` | `true` | Enter does nothing on an empty field |
 | `hidden_users` | `[]` | not offered on the login screen or for switching |
 | `avatars` | `["/var/lib/AccountsService/icons/{user}", "~/.face"]` | where the pictures of the users are: the first one that is there. `~/` only counts for who locked the screen |
+| `picture_memory` | `512` | how much memory the pixels of a picture may need, in MiB: 4 bytes for each. One that needs more isn't shown, and the log says so |
+| `avatar_memory` | `64` | the same for the pictures of the users, who can change them by themselves: 4096×4096 pixels |
 | `fail_timeout` | `3000` | how long an error shows, in milliseconds |
 | `renderer` | `"auto"` | `"gl"`, `"cpu"`, or the GPU if it works |
 | `scale` | by the size of the display | pixels for each fifth of a millimeter, for some outputs, such as `{ "HDMI-A-1" = 2.0 }`. For a television far away, or a display that says a wrong size |

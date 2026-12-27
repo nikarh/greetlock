@@ -402,6 +402,8 @@ dependencies = [
  "greetlock-fontconfig",
  "greetlock-os",
  "greetlock-render",
+ "image-webp",
+ "png",
  "serde",
  "thiserror",
  "toml",

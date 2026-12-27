@@ -182,7 +182,9 @@ impl Core {
         mailbox: Mailbox<Message>,
     ) -> Self {
         let sender = mailbox.clone();
-        let images = Images::new(move |decoded| sender.send(Message::Image(decoded)));
+        let images = Images::new(&config.general, move |decoded| {
+            sender.send(Message::Image(decoded));
+        });
         let stages = Stages::new(&config, mode);
         // Who came from somebody's session has said who they are
         let choosing = mode == Mode::Greeter && people.from.is_none() && people.users.len() > 1;

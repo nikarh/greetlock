@@ -14,14 +14,33 @@ use greetlock_os::files;
 
 use super::Pixels;
 
-/// Of the pixels in bytes. Some of the pictures are of the user's choice
-const MOST: usize = 512 << 20;
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    #[error("{width}x{height} pixels need more than {} MiB", most >> 20)]
+    TooLarge {
+        width: usize,
+        height: usize,
+        most: usize,
+    },
+    #[error("{0}")]
+    Broken(String),
+}
+
+impl From<&str> for Error {
+    fn from(text: &str) -> Self {
+        Self::Broken(text.into())
+    }
+}
+
+fn broken(error: &dyn Display) -> Error {
+    Error::Broken(error.to_string())
+}
 
 impl Pixels {
-    pub fn open(path: &Path) -> Result<Self, String> {
-        let error = |e: &dyn Display| format!("{}: {e}", path.display());
-        let file = files::open_file(path).map_err(|e| error(&e))?;
-        decode(BufReader::with_capacity(1 << 16, file)).map_err(|e| error(&e))
+    /// `most`: of the pixels in bytes. An error if there are more, before there is any memory for them.
+    pub fn open(path: &Path, most: usize) -> Result<Self, Error> {
+        let file = files::open_file(path).map_err(|e| broken(&e))?;
+        decode(BufReader::with_capacity(1 << 16, file), most)
     }
 }
 
@@ -53,32 +72,37 @@ pub fn is_picture(head: &[u8]) -> bool {
     )
 }
 
-fn decode(mut file: impl BufRead + Seek) -> Result<Pixels, String> {
-    match file.fill_buf().map_err(|e| e.to_string())? {
+fn decode(mut file: impl BufRead + Seek, most: usize) -> Result<Pixels, Error> {
+    match file.fill_buf().map_err(|e| broken(&e))? {
         head if !is_picture(head) => Err("not a PNG, JPEG or WebP picture".into()),
-        [0x89, b'P', b'N', b'G', ..] => decode_png(file),
-        [0xFF, 0xD8, 0xFF, ..] => decode_jpeg(file),
-        _ => decode_webp(file),
+        [0x89, b'P', b'N', b'G', ..] => decode_png(file, most),
+        [0xFF, 0xD8, 0xFF, ..] => decode_jpeg(file, most),
+        _ => decode_webp(file, most),
     }
 }
 
 /// Room for all pixels.
-fn memory(width: usize, height: usize) -> Result<Vec<u8>, String> {
+fn memory(width: usize, height: usize, most: usize) -> Result<Vec<u8>, Error> {
     let length = width.checked_mul(height).and_then(|p| p.checked_mul(4));
-    length
-        .filter(|length| (1..=MOST).contains(length))
-        .map(|length| vec![0; length])
-        .ok_or_else(|| format!("{width}x{height} pixels are too many"))
+    match length {
+        Some(0) => Err("no pixels".into()),
+        Some(length) if length <= most => Ok(vec![0; length]),
+        _ => Err(Error::TooLarge {
+            width,
+            height,
+            most,
+        }),
+    }
 }
 
-fn decode_png(file: impl BufRead + Seek) -> Result<Pixels, String> {
-    let error = |e: png::DecodingError| e.to_string();
+fn decode_png(file: impl BufRead + Seek, most: usize) -> Result<Pixels, Error> {
+    let error = |e: png::DecodingError| broken(&e);
     let mut decoder = png::Decoder::new(file);
     decoder.set_transformations(Transformations::normalize_to_color8() | Transformations::ALPHA);
     decoder.set_ignore_text_chunk(true);
     let mut reader = decoder.read_info().map_err(error)?;
     let (width, height) = reader.info().size();
-    let mut data = memory(width as usize, height as usize)?;
+    let mut data = memory(width as usize, height as usize, most)?;
     if reader.output_buffer_size().is_none_or(|s| s > data.len()) {
         return Err("more bytes than pixels".into());
     }
@@ -88,7 +112,7 @@ fn decode_png(file: impl BufRead + Seek) -> Result<Pixels, String> {
         ColorType::GrayscaleAlpha => {
             widen::<2>(&mut data, |[gray, alpha]| [gray, gray, gray, alpha]);
         }
-        other => return Err(format!("unexpected colors: {other:?}")),
+        other => return Err(Error::Broken(format!("unexpected colors: {other:?}"))),
     }
     premultiply(&mut data);
     Ok(Pixels {
@@ -98,13 +122,13 @@ fn decode_png(file: impl BufRead + Seek) -> Result<Pixels, String> {
     })
 }
 
-fn decode_jpeg(file: impl BufRead + Seek) -> Result<Pixels, String> {
-    let error = |e: zune_jpeg::errors::DecodeErrors| e.to_string();
+fn decode_jpeg(file: impl BufRead + Seek, most: usize) -> Result<Pixels, Error> {
+    let error = |e: zune_jpeg::errors::DecodeErrors| broken(&e);
     let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
     let mut decoder = JpegDecoder::new_with_options(file, options);
     decoder.decode_headers().map_err(error)?;
     let (width, height) = decoder.dimensions().ok_or("no size")?;
-    let mut data = memory(width, height)?;
+    let mut data = memory(width, height, most)?;
     if decoder.output_buffer_size() != Some(data.len()) {
         return Err("unexpected colors".into());
     }
@@ -116,12 +140,12 @@ fn decode_jpeg(file: impl BufRead + Seek) -> Result<Pixels, String> {
     })
 }
 
-fn decode_webp(file: impl BufRead + Seek) -> Result<Pixels, String> {
-    let error = |e: image_webp::DecodingError| e.to_string();
+fn decode_webp(file: impl BufRead + Seek, most: usize) -> Result<Pixels, Error> {
+    let error = |e: image_webp::DecodingError| broken(&e);
     let mut decoder = WebPDecoder::new(file).map_err(error)?;
-    decoder.set_memory_limit(MOST);
+    decoder.set_memory_limit(most);
     let (width, height) = decoder.dimensions();
-    let mut data = memory(width as usize, height as usize)?;
+    let mut data = memory(width as usize, height as usize, most)?;
     let used = decoder.output_buffer_size().ok_or("no size")?;
     let buffer = data.get_mut(..used).ok_or("more bytes than pixels")?;
     decoder.read_image(buffer).map_err(error)?;
@@ -188,7 +212,7 @@ mod tests {
     }
 
     fn pixels(file: &[u8]) -> Vec<u8> {
-        let pixels = decode(Cursor::new(file)).unwrap();
+        let pixels = decode(Cursor::new(file), 1 << 20).unwrap();
         assert_eq!(
             pixels.data.len(),
             pixels.width as usize * pixels.height as usize * 4
@@ -261,9 +285,26 @@ mod tests {
         huge[16..24].copy_from_slice(&[0, 1, 0, 0, 0, 1, 0, 0]);
         let whole = png(ColorType::Rgba, &[9; 8]);
         for file in [&b""[..], b"GIF89a", b"RIFF1234WEBP", &huge, &whole[..60]] {
-            assert!(decode(Cursor::new(file)).is_err());
+            assert!(decode(Cursor::new(file), 1 << 20).is_err());
         }
-        assert!(memory(1 << 16, 1 << 16).is_err());
-        assert!(memory(0, 5).is_err());
+        assert!(memory(1 << 16, 1 << 16, 512 << 20).is_err());
+        assert!(memory(0, 5, 512 << 20).is_err());
+        assert!(memory(1 << 32, 1 << 32, usize::MAX).is_err());
+    }
+
+    #[test]
+    fn needs_no_more_memory_than_it_may() {
+        let two = [
+            png(ColorType::Rgb, &[0; 6]),
+            webp(image_webp::ColorType::Rgb8, &[0; 6]),
+        ];
+        for file in &two {
+            let error = decode(Cursor::new(file), 2 * 4 - 1).err().unwrap();
+            assert!(matches!(error, Error::TooLarge { width: 2, .. }), "{error}");
+            assert!(decode(Cursor::new(file), 2 * 4).is_ok());
+        }
+        let jpeg = include_bytes!("test/rgb.jpg");
+        assert!(decode(Cursor::new(jpeg), 8 * 8 * 4 - 1).is_err());
+        assert!(decode(Cursor::new(jpeg), 8 * 8 * 4).is_ok());
     }
 }
