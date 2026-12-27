@@ -138,19 +138,25 @@ impl Bus {
         self.call(BUS, "/org/freedesktop/DBus", BUS, method, (about,))
     }
 
-    /// Waits for one.
-    pub fn next_signal(&mut self) -> Result<Message> {
+    /// Waits for one, no longer than until then.
+    pub fn next_signal(&mut self, until: Option<Instant>) -> Result<Option<Message>> {
         if let Some(signal) = self.signals.pop_front() {
-            return Ok(signal);
+            return Ok(Some(signal));
         }
         loop {
             while let Some(message) = self.channel.pop_message() {
                 if message.msg_type() == MessageType::Signal && self.owners.admit(&message) {
-                    return Ok(message);
+                    return Ok(Some(message));
                 }
             }
+            let left = until.map(|until| until.saturating_duration_since(Instant::now()));
+            if left.is_some_and(|left| left.is_zero()) {
+                return Ok(None);
+            }
+            // Never too early, that would only go around once more
+            let left = left.map(|left| left + Duration::from_millis(1));
             self.channel
-                .read_write(None)
+                .read_write(left)
                 .map_err(|()| Error::new_failed("the connection to D-Bus is gone"))?;
         }
     }

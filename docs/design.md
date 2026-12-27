@@ -86,8 +86,15 @@ If the machine can't hibernate, the page of the field comes from `memfd_secret` 
 own page tables, so not even root can read it from outside. But the kernel doesn't hibernate while there is such a page,
 and logind then refuses without telling anybody, so there is no moment to empty the field. Where logind says that the
 machine can hibernate, the page is an ordinary one. There, as before any sleep, logind waits until the field is empty
-(an inhibitor with `delay`), so nothing that was typed is written to the disk. If the connection to the system bus is lost,
-nobody would say when that is: the field is emptied at once, and greetlock connects again.
+(an inhibitor with `delay`), so that this page is empty when the memory is written to the disk. If the connection to the
+system bus is lost, nobody would say when that is: the field is emptied at once, and greetlock connects again.
+
+Until logind has given out that inhibitor, at the start as after a loss, the page comes from `memfd_secret` everywhere, and
+the machine can't hibernate while something is typed. Then what is there moves to an ordinary page, and only after that
+logind is asked whether the machine can hibernate, since the kernel denies it while there is such a page. If logind gives
+out no inhibitor, greetlock goes on asking, and still empties the field when it hears that the machine sleeps. One gap is
+left: without `memfd_secret` (an older kernel, or a limit on locked memory that is too low) and without an
+inhibitor, the machine may be faster than that.
 
 PAM's modules, and greetd, have copies in ordinary memory while they check it. The machine doesn't sleep before they are
 done, for as long as logind waits for that: 5 seconds, unless `InhibitDelayMaxSec=` says something else. What greetd leaves

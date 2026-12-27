@@ -475,21 +475,20 @@ def forged_signals_cost_nothing(d):
     d.unlock()
 
 
-DENY_HINT = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+DENY = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig>
   <policy context="mandatory">
-    <deny send_destination="org.freedesktop.login1" send_member="SetLockedHint"/>
+    <deny send_destination="org.freedesktop.login1" send_member="%s"/>
   </policy>
 </busconfig>
 """
 
 
 @contextlib.contextmanager
-def logind_unreachable(d):
-    """For the word whether the session is locked."""
+def logind_refuses(d, call):
     path, reload = "/etc/dbus-1/system.d/e2e.conf", "busctl call org.freedesktop.DBus / org.freedesktop.DBus ReloadConfig"
-    d.vm.write(path, DENY_HINT)
+    d.vm.write(path, DENY % call)
     d.vm.root(reload)
     try:
         yield
@@ -505,12 +504,12 @@ def logind_learns_it_later(d):
     def says(locked):
         return f"loginctl show-session {session} -p LockedHint | grep -q {'yes' if locked else 'no'}"
 
-    with logind_unreachable(d):
+    with logind_refuses(d, "SetLockedHint"):
         d.lock()
         time.sleep(1)
         d.vm.root(says(False))
     d.vm.wait_for(says(True), 10)
-    with logind_unreachable(d):
+    with logind_refuses(d, "SetLockedHint"):
         d.unlock()
         time.sleep(1)
         d.vm.root(says(True))
@@ -568,6 +567,41 @@ def there_is_only_one(d):
     first = d.processes()
     failed = d.run("greetlock; echo $?")
     expect(failed.startswith("1"), f"a second one claims to have locked: {failed}")
+@test("bus", keeps_clean=False)
+def without_an_inhibitor_nothing_typed_is_stored(d):
+    """logind only gives out so many. Then nobody would empty the field before the machine sleeps."""
+    with hibernation(d):
+        with logind_refuses(d, "Inhibit"):
+            d.lock()
+            time.sleep(1)
+            d.vm.type("kfhwq")
+            expect(copies(d, "kfhwq") == 0, "it is where hibernating writes it to the disk")
+            expect(not can_hibernate(d), "it isn't where the kernel can't write it to the disk")
+        d.vm.wait_for("systemd-inhibit --list | grep -q 'greetlock.*sleep'", 15)
+        time.sleep(0.5)
+        expect(can_hibernate(d), "what was typed keeps the machine from hibernating")
+        d.vm.type("pzmtb")
+        expect(copies(d, "kfhwqpzmtb") == 1, "what was typed before is lost")
+        hibernate(d)
+        d.assert_locked()
+        d.unlock()
+
+
+@test("bus", keeps_clean=False)
+def hears_that_the_machine_sleeps_without_an_inhibitor(d):
+    """Too late for some, but nothing that was typed stays for the next time."""
+    with hibernation(d), logind_refuses(d, "Inhibit"):
+        # So little that it has to be in memory that is written to the disk
+        d.lock("ulimit -l 0; greetlock")
+        time.sleep(1)
+        d.vm.type("kfhwqpzmtb")
+        expect(copies(d, "kfhwqpzmtb") == 1, "it should be in memory once, or this finds nothing")
+        d.vm.root("systemctl hibernate")
+        d.vm.wait_for("test -s /tmp/hibernated && ! systemctl is-active -q hibernate.target", 15)
+        expect(copies(d, "kfhwqpzmtb") == 0, "it is still there after the machine slept")
+        d.unlock()
+
+
     expect(d.processes() == first, "the first one is gone")
     d.assert_locked()
     d.unlock()
