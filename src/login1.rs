@@ -2,6 +2,12 @@
 //! always leaves this session locked, and their password is only ever typed into a program that runs as them or into
 //! the login screen, never into one of this user.
 
+use std::cell::RefCell;
+use std::fs::File;
+use std::io;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
+
 use greetlock_bus::Path;
 use greetlock_bus::arg::{OwnedFd, PropMap, Variant, prop_cast};
 use greetlock_bus::{Bus, Result};
@@ -10,6 +16,7 @@ const SERVICE: &str = "org.freedesktop.login1";
 const MANAGER_PATH: &str = "/org/freedesktop/login1";
 const MANAGER: &str = "org.freedesktop.login1.Manager";
 const SESSION: &str = "org.freedesktop.login1.Session";
+const SEAT: &str = "org.freedesktop.login1.Seat";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 /// The session of the caller, or for a service of the user the one on the screen
 const OWN_SESSION: &str = "/org/freedesktop/login1/session/auto";
@@ -262,6 +269,129 @@ fn wait_for_sleep(bus: &mut Bus, starts: bool) -> Result<()> {
             return Ok(());
         }
     }
+}
+
+/// The kernel's number for graphics cards.
+const CARDS: u32 = 226;
+
+/// The displays, keyboards and mice of the seat, for a session that draws on it by itself. logind opens them and takes
+/// them away while another session is on the screen.
+pub struct Seat {
+    bus: RefCell<Bus>,
+    session: String,
+}
+
+/// What logind does with a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turn {
+    /// Another session is on the screen from now on
+    Away,
+    Back,
+}
+
+impl Seat {
+    /// Only one program can have it.
+    pub fn take() -> Result<Self> {
+        let mut bus = Bus::connect()?;
+        let session = match std::env::var("XDG_SESSION_ID") {
+            Ok(id) if !id.is_empty() => id,
+            _ => "auto".into(),
+        };
+        let reply = bus.call(SERVICE, MANAGER_PATH, MANAGER, "GetSession", (session,))?;
+        let session: Path = reply.read1()?;
+        for signal in ["PauseDevice", "ResumeDevice"] {
+            bus.subscribe(SERVICE, SESSION, signal)?;
+        }
+        bus.call(SERVICE, &session, SESSION, "TakeControl", (false,))?;
+        Ok(Self {
+            bus: RefCell::new(bus),
+            session: session.to_string(),
+        })
+    }
+
+    pub fn name() -> String {
+        seat()
+    }
+
+    /// To wait for `next`.
+    pub fn file(&self) -> io::Result<std::os::fd::OwnedFd> {
+        self.bus.borrow_mut().file()
+    }
+
+    pub fn open(&self, path: &std::path::Path) -> io::Result<File> {
+        let (major, minor) = number(std::fs::metadata(path)?.rdev());
+        let mut bus = self.bus.borrow_mut();
+        let reply = bus.call(
+            SERVICE,
+            &self.session,
+            SESSION,
+            "TakeDevice",
+            (major, minor),
+        );
+        let file: OwnedFd = reply
+            .and_then(|reply| Ok(reply.read1()?))
+            .map_err(io::Error::other)?;
+        Ok(greetlock_os::files::duplicate(file.as_raw_fd())?.into())
+    }
+
+    /// It can be opened again after that.
+    pub fn close(&self, file: &File) -> io::Result<()> {
+        let device = number(file.metadata()?.rdev());
+        let mut bus = self.bus.borrow_mut();
+        let released = bus.call(SERVICE, &self.session, SESSION, "ReleaseDevice", device);
+        released.map(|_| ()).map_err(io::Error::other)
+    }
+
+    /// Everything until now. The displays stand for the other devices: they go and come together.
+    pub fn next(&self) -> Result<Option<Turn>> {
+        let mut bus = self.bus.borrow_mut();
+        let mut last = None;
+        while let Some(signal) = bus.try_signal()? {
+            if signal.path().is_none_or(|path| *path != *self.session)
+                || !bus.is_from(&signal, SERVICE)
+            {
+                continue;
+            }
+            match signal.member().as_deref() {
+                Some("PauseDevice") => {
+                    let (major, minor, how): (u32, u32, String) = signal.read3()?;
+                    if how == "pause" {
+                        let device = (major, minor);
+                        bus.call(
+                            SERVICE,
+                            &self.session,
+                            SESSION,
+                            "PauseDeviceComplete",
+                            device,
+                        )?;
+                    }
+                    if major == CARDS && how != "gone" {
+                        last = Some(Turn::Away);
+                    }
+                }
+                Some("ResumeDevice") => {
+                    let (major, _, _): (u32, u32, OwnedFd) = signal.read3()?;
+                    if major == CARDS {
+                        last = Some(Turn::Back);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(last)
+    }
+
+    /// Shows what is on another virtual terminal.
+    pub fn show_terminal(&self, number: u32) -> Result<()> {
+        let path = format!("{MANAGER_PATH}/seat/auto");
+        let mut bus = self.bus.borrow_mut();
+        bus.call(SERVICE, &path, SEAT, "SwitchTo", (number,))?;
+        Ok(())
+    }
+}
+
+fn number(device: u64) -> (u32, u32) {
+    (rustix::fs::major(device), rustix::fs::minor(device))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

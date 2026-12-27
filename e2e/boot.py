@@ -1,0 +1,695 @@
+"""The boot splash: every test boots a virtual machine of its own and looks at its screen from outside.
+
+    python3 -B e2e/boot.py            all of them, several at once
+    python3 -B e2e/boot.py wrong tpm  those with this in their name
+
+The films, small pictures of everything that was on the screen, are in ~/.cache/greetlock-e2e/films. Environment:
+GREETLOCK_TARGET (default: target/release), GREETLOCK_JOBS (default 3),
+GREETLOCK_PART (1/2 for the first half of them).
+"""
+
+import concurrent.futures
+import contextlib
+import hashlib
+import inspect
+import os
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+from pathlib import Path
+
+from vm import STATE, VM, Failed, log
+
+ROOT = Path(__file__).parent.parent
+TARGET = Path(os.environ.get("GREETLOCK_TARGET", ROOT / "target/release"))
+FILMS = STATE / "films"
+PASSWORD = "kfhwqpzmtb"
+PIN = "4711"
+CMDLINE = "quiet console=ttyS0,115200 console=tty0"
+
+
+def install(vm):
+    """greetlock-splash as its package would install it."""
+    vm.put(TARGET / "greetlock", "/usr/bin/greetlock")
+    vm.put(TARGET / "greetlock-splash", "/usr/bin/greetlock-splash")
+    for file in (ROOT / "dist/splash").rglob("*"):
+        if file.is_file():
+            vm.put(file, f"/opt/e2e/splash/{file.relative_to(ROOT / 'dist/splash')}")
+    vm.root("/opt/e2e/splash/install.sh")
+    vm.put(ROOT / "dist/config.toml", "/etc/greetlock/config.toml", "644")
+    vm.root(f"sed -i 's/console=tty0 console=ttyS0,115200/{CMDLINE}/' /boot/grub/grub.cfg")
+    vm.write("/usr/lib/initcpio/install/e2e", """build() {
+  local file
+  for file in /opt/e2e/initrd/*; do
+    [[ -e $file ]] || continue
+    add_file "$file" "/usr/lib/systemd/system/${file##*/}"
+    add_symlink "/usr/lib/systemd/system/initrd.target.wants/${file##*/}" "../${file##*/}"
+  done
+}
+""")
+    vm.root("sed -i 's/^HOOKS=.*/HOOKS=(base systemd autodetect modconf kms keyboard sd-vconsole block sd-encrypt "
+            "filesystems fsck greetlock-splash e2e)/' /etc/mkinitcpio.conf; echo KEYMAP=us > /etc/vconsole.conf")
+
+
+def unit(vm, name, text, initrd=False):
+    """A unit of a test, in the real system or in the initramfs. Both start all that are there."""
+    vm.write(f"/{'opt/e2e/initrd' if initrd else 'etc/systemd/system'}/{name}", text)
+
+
+def encrypt(vm, passwords):
+    """One disk for each password, that the machine opens when it starts."""
+    lines = []
+    for index, password in enumerate(passwords):
+        disk = f"/dev/disk/by-id/virtio-disk{index}"
+        vm.root(f"cryptsetup luksFormat -q --pbkdf pbkdf2 --pbkdf-force-iterations 1000 {disk} -", input=password)
+        lines.append(f"secret{index} {disk} none x-initrd.attach\n")
+    vm.write("/etc/crypttab", "".join(lines), "600")
+
+
+def build_image(vm):
+    output = vm.root("mkinitcpio -p linux 2>&1", timeout=120)
+    if "ERROR" in output:
+        raise Failed(output)
+
+
+def greeter(vm, compositor="direct"):
+    """The login screen of greetlock, started by greetd."""
+    import desktop
+
+    for name in ["sway.conf", "hyprland.lua", "labwc/rc.xml", "labwc/autostart"]:
+        vm.put(ROOT / "dist/greeter" / name, f"/usr/share/greetlock/greeter/{name}", "644")
+    vm.write("/etc/greetd/config.toml", f"""
+[terminal]
+vt = 1
+[default_session]
+command = "{desktop.ENVIRONMENT} {desktop.GREETERS[compositor]} > /tmp/greeter.log 2>&1"
+user = "greeter"
+""")
+    vm.put(ROOT / "dist/greetlock.pam", "/etc/pam.d/greetlock", "644")
+    vm.put(ROOT / "dist/greetlock.tmpfiles", "/usr/lib/tmpfiles.d/greetlock.conf", "644")
+    vm.root("systemctl enable greetd; systemctl set-default graphical.target")
+
+
+BACKGROUND, FIELD_FAILED = (0x1E, 0x1F, 0x29), (0xFF, 0x55, 0x55)
+DONE, CLOCK = (0xBD, 0x93, 0xF9), (0xF8, 0xF8, 0xF2)
+
+
+def is_splash(screen):
+    """The background of dist/config.toml."""
+    return (screen.width, screen.height) == (1280, 800) and screen.at(0.02, 0.5) == BACKGROUND
+
+
+def asks(screen):
+    """The field is there, and not the bar, which is thinner and in its middle."""
+    return is_splash(screen) and screen.at(420, 640) != BACKGROUND
+
+
+def says_wrong(screen):
+    return asks(screen) and screen.count(FIELD_FAILED) > 500
+
+
+def asks_for_passphrase(screen):
+    """The only text that is this long: there is some of it in the left part of the field."""
+    return asks(screen) and any(min(screen.at(x, y)) > 0x90 for x in range(425, 500) for y in range(650, 680))
+
+
+def is_checking(screen):
+    """The border of the field has the color of the bar, which isn't there then."""
+    return asks(screen) and screen.count(DONE, 8) > 300
+
+
+def bar(screen):
+    """How many pixels of the bar are done, or None."""
+    row = [screen.at(x, 661) for x in range(390, 890)]
+    if not is_splash(screen) or asks(screen) or row[250] == BACKGROUND:
+        return None
+    return sum(color == DONE for color in row)
+
+
+def writes(screen, y):
+    """There is a line of text at this height, in the middle."""
+    return any(screen.at(x, int(y * screen.height) + line) != BACKGROUND for x in range(560, 720) for line in range(12))
+
+
+def dots(screen):
+    """How many typed characters are in the field: what is bright and at least as wide as no letter is. Also in the field
+    of a panel on its side, where nothing else is that bright on the other line."""
+    lines = [[screen.at(x, 663) for x in range(400, 880)], [screen.at(1084, y) for y in range(160, 640)]]
+    runs = "".join("#" if min(color) > 0xC0 else " " for line in lines for color in [*line, BACKGROUND]).split()
+    return sum(len(run) >= 12 for run in runs)
+
+
+def is_login(screen):
+    """The login screen has a session in the corner below on the left, which the splash doesn't have."""
+    corner = {screen.at(x, y) for x in range(20, 120) for y in range(745, 785)}
+    return asks(screen) and len(corner) > 3
+
+
+def is_console(screen):
+    """Something is written on black."""
+    text = screen.count((0xAA, 0xAA, 0xAA)) + screen.count((0xFF, 0xFF, 0xFF))
+    return screen.at(0.98, 0.98) == (0, 0, 0) and text > 200 and screen.count((0, 0, 0)) > 0.8 * len(screen.pixels) / 3
+
+
+def is_black(screen):
+    """Also QEMU's "Display output is not active", which it shows when the graphics card is off."""
+    return screen.count((0, 0, 0)) > 0.97 * screen.width * screen.height
+
+
+def is_desktop(screen):
+    return screen.count((0xFF, 0, 0xFF)) > 0.5 * screen.width * screen.height
+
+
+class Film:
+    """Every picture of the screen that differs from the one before, with its time."""
+
+    def __init__(self, vm):
+        self.vm, self.pictures, self.started = vm, [], time.monotonic()
+        self.asked_before = 0
+
+    def shoot(self):
+        # While the graphics card starts over there is none
+        with contextlib.suppress(Failed, FileNotFoundError, AssertionError, ValueError):
+            screen = self.vm.screen("film")
+            if not self.pictures or screen.pixels != self.pictures[-1][1].pixels:
+                self.pictures.append((time.monotonic() - self.started, screen))
+        return self.pictures[-1][1]
+
+    def until(self, condition, seconds, what):
+        """`seconds` is ample here. GitHub's runners need three times as long, GRUB alone 13 s."""
+        seconds *= 3
+        deadline = time.monotonic() + seconds
+        while not condition(self.shoot()):
+            if time.monotonic() > deadline:
+                raise Failed(f"{what} didn't come within {seconds} s")
+        return self.pictures[-1][1]
+
+    def during(self, seconds):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self.shoot()
+
+    def restart(self):
+        """Films from the moment on that the old system is gone."""
+        self.asked_before = self.asked()
+        self.vm.events.clear()
+        self.vm.root("systemctl reboot", check=False)
+        self.until(lambda _: "RESET" in self.vm.events, 40, "the restart")
+        self.pictures.clear()
+        self.started = time.monotonic()
+
+    def asked(self):
+        """How often systemd asked on the serial console, which it does at the same time as in the splash."""
+        return (self.vm.dir / "console.log").read_bytes().count(b"Please enter")
+
+    def question(self, shows=asks):
+        """After a restart. The boot loader and the kernel may take their time, GitHub's runners need more than a minute
+        for them on a bad day. Once the question is there, the splash has to show it."""
+        self.until(lambda _: self.asked() > self.asked_before, 100, "the question on the serial console")
+        asked = time.monotonic() - self.started
+        self.until(shows, 10, "the question in the splash")
+        shown = time.monotonic() - self.started - asked
+        log(f"{self.vm.name}: asked {asked:.1f} s after the restart, on the screen {shown:.1f} s later")
+
+    def still(self):
+        """Waits until nothing moves."""
+        before = self.shoot()
+        while (now := self.shoot()) is not before:
+            before = now
+            time.sleep(0.1)
+        return now
+
+    def enter(self, text):
+        self.begin(text)
+        self.vm.press("ret")
+
+    def begin(self, text):
+        """Into an empty field. Every key has to be there as a dot."""
+        # The question can be there before the driver of the keyboard, and then the first keys go nowhere
+        for _ in range(5):
+            self.vm.type(text[0])
+            with contextlib.suppress(Failed):
+                self.until(dots, 2, "the first key")
+                break
+            log(f"{self.vm.name}: the first key didn't show, typed it again")
+        self.vm.type(text[1:])
+        self.until(lambda screen: dots(screen) == len(text), 5, f"a dot for each of {len(text)} keys")
+
+    def after(self, condition):
+        """The pictures from the first one on for which this is true."""
+        for index, (_, screen) in enumerate(self.pictures):
+            if condition(screen):
+                return [screen for _, screen in self.pictures[index:]]
+        return []
+
+    def acts(self):
+        """What was on the screen, one after the other: ["desktop", "splash", "black"]."""
+        kinds = {"login": is_login, "splash": is_splash, "desktop": is_desktop, "black": is_black}
+        found = []
+        for _, screen in self.pictures:
+            kind = next((name for name, matches in kinds.items() if matches(screen)), "other")
+            if found[-1:] != [kind]:
+                found.append(kind)
+        return found
+
+    def sheet(self, path, columns=6):
+        """All of them, small, in one picture to look at. Needs ImageMagick."""
+        directory = self.vm.dir / "film"
+        shutil.rmtree(directory, ignore_errors=True)
+        directory.mkdir()
+        arguments = []
+        # Not every step of an animation
+        chosen = [p for i, p in enumerate(self.pictures) if i in (0, len(self.pictures) - 1)
+                  or p[0] - self.pictures[i - 1][0] > 0.15 or i % 4 == 0]
+        for at, screen in chosen:
+            file = directory / f"{at:08.2f}.ppm"
+            file.write_bytes(b"P6\n%d %d\n255\n" % (screen.width, screen.height) + screen.pixels)
+            arguments += ["-label", f"{at:.2f}", str(file)]
+        montage = ["magick", "montage"] if shutil.which("magick") else ["montage"]
+        # Only to look at: without it a test is as good
+        subprocess.run([*montage, *arguments, "-tile", f"{columns}x", "-geometry", "384x240+3+3", path], check=False)
+
+
+TESTS = []
+
+
+def test(**options):
+    def add(function):
+        TESTS.append((function, options))
+        return function
+
+    return add
+
+
+@test(disks=1)
+def wrong_and_right_password(vm, film):
+    encrypt(vm, [PASSWORD])
+    build_image(vm)
+    film.restart()
+    film.question()
+    film.enter("wrong")
+    film.until(says_wrong, 15, "the failure")
+    # The next key ends the message, and counts
+    film.enter(PASSWORD)
+    film.until(is_login, 30, "the login screen")
+    seen = film.after(is_splash)
+    assert not any(is_console(s) for s in seen), "the console showed"
+    vm.wait_for("test -b /dev/mapper/secret0")
+    vm.wait_for("! pgrep -x greetlock-splas")
+    assert "wrong" not in vm.root("journalctl -b -o cat -u greetlock-splash")
+
+
+@test(disks=1)
+def nothing_flickers_until_the_login_screen(vm, film):
+    """From the first picture on there is only the splash and then the login screen, and the card is set up once."""
+    encrypt(vm, [PASSWORD])
+    # What is done to the screen (DRM_UT_KMS and DRM_UT_ATOMIC)
+    kernel_options(vm, "drm.debug=0x14 log_buf_len=32M")
+    build_image(vm)
+    film.restart()
+    film.question()
+    film.enter(PASSWORD)
+    film.until(is_login, 30, "the login screen")
+    film.during(2)
+    seen = film.after(is_splash)
+    assert all(is_splash(screen) for screen in seen), film.acts()
+    kernel = vm.root("dmesg")
+    assert kernel.count("enabling [CRTC") == 1, "the screen was set up again"
+    assert "disabling [CRTC" not in kernel, "the screen was turned off"
+
+
+@test(disks=1)
+def an_image_of_dracut(vm, film):
+    encrypt(vm, [PASSWORD])
+    vm.root("dracut --force --quiet --add crypt /boot/initramfs-linux.img $(uname -r)", timeout=120)
+    film.restart()
+    film.question()
+    film.enter(PASSWORD)
+    film.until(is_login, 40, "the login screen")
+    vm.wait_for("test -b /dev/mapper/secret0")
+
+
+@test(disks=1)
+def the_bar_knows_the_last_boot(vm, film):
+    encrypt(vm, [PASSWORD])
+    slow = "[Unit]\nDescription=Something slow\nBefore=greetd.service\n"
+    unit(vm, "slow.service", slow + "[Service]\nType=oneshot\nExecStart=sleep 3\n[Install]\nWantedBy=graphical.target\n")
+    vm.root("systemctl enable slow")
+    build_image(vm)
+    for boot in ["first", "second"]:
+        film.restart()
+        film.question()
+        film.enter(PASSWORD)
+        film.until(is_login, 30, "the login screen")
+        lengths = [b for b in (bar(screen) for _, screen in film.pictures) if b is not None]
+        if boot == "first":
+            assert not lengths, "it made something up"
+            vm.wait_for("test -s /var/lib/greetlock-splash/boots.toml")
+            # The image has a copy for as long as the disk is locked
+            build_image(vm)
+        else:
+            assert len(lengths) > 20, lengths
+            assert lengths == sorted(lengths), "it went back"
+            assert max(lengths) > 350, lengths
+
+
+def seal(vm):
+    """The disk opens with a PIN and the TPM as well."""
+    # It takes from 10 to more than 60 seconds with the emulated TPM
+    vm.root("PASSWORD=%s NEWPIN=%s systemd-cryptenroll --tpm2-device=auto --tpm2-with-pin=yes --tpm2-pcrs= "
+            "/dev/disk/by-id/virtio-disk0" % (PASSWORD, PIN), timeout=240)
+    vm.root("sed -i 's/x-initrd.attach/tpm2-device=auto,x-initrd.attach/' /etc/crypttab")
+
+
+@test(disks=1, tpm=True)
+def a_pin_of_the_tpm(vm, film):
+    encrypt(vm, [PASSWORD])
+    seal(vm)
+    build_image(vm)
+    film.restart()
+    film.question()
+    film.enter("0000")
+    film.until(says_wrong, 15, "the failure")
+    film.enter(PIN)
+    film.until(is_login, 40, "the login screen")
+    vm.wait_for("test -b /dev/mapper/secret0")
+    log_of_unit = vm.root("journalctl -b -o cat -u systemd-cryptsetup@secret0")
+    assert "falling back" not in log_of_unit, log_of_unit
+
+
+@test(disks=1, tpm=True)
+def after_wrong_pins_the_passphrase(vm, film):
+    encrypt(vm, [PASSWORD])
+    seal(vm)
+    build_image(vm)
+    film.restart()
+    film.question()
+    for _ in range(12):
+        film.enter("0000")
+        film.until(is_checking, 5, "the check")
+        # Only the same question again is a wrong answer
+        if asks_for_passphrase(film.until(lambda s: says_wrong(s) or asks_for_passphrase(s), 20, "its end")):
+            break
+    else:
+        raise Failed("it never asked for the passphrase")
+    film.enter(PASSWORD)
+    film.until(is_login, 40, "the login screen")
+    vm.wait_for("test -b /dev/mapper/secret0")
+
+
+@test(disks=2)
+def two_disks(vm, film):
+    encrypt(vm, [PASSWORD, PASSWORD + "2"])
+    build_image(vm)
+    film.restart()
+    film.question()
+    time.sleep(0.5)
+    # Which one comes first isn't said. Each takes its own, and the other one is wrong
+    for password in [PASSWORD, PASSWORD + "2", PASSWORD, PASSWORD + "2"]:
+        film.enter(password)
+        film.during(4)
+        if not asks(film.shoot()) or is_login(film.shoot()):
+            break
+    film.until(is_login, 30, "the login screen")
+    vm.wait_for("test -b /dev/mapper/secret0 && test -b /dev/mapper/secret1")
+
+
+@test(disks=1)
+def a_crash_leaves_the_console(vm, film):
+    encrypt(vm, [PASSWORD])
+    unit(vm, "crash.service", "[Unit]\nDefaultDependencies=no\nAfter=greetlock-splash.service\n"
+         "[Service]\nExecStart=sh -c 'sleep 4; systemctl kill -s KILL greetlock-splash'\n", initrd=True)
+    build_image(vm)
+    film.restart()
+    film.question()
+    film.until(is_console, 15, "the console")
+    film.during(1)
+    vm.type(PASSWORD)
+    vm.press("ret")
+    film.until(is_login, 40, "the login screen")
+    vm.wait_for("test -b /dev/mapper/secret0")
+
+
+@test(disks=1)
+def without_a_splash(vm, film):
+    encrypt(vm, [PASSWORD])
+    build_image(vm)
+    vm.root("sed -i 's/quiet console=ttyS0/quiet greetlock.splash=0 console=ttyS0/' /boot/grub/grub.cfg")
+    film.restart()
+    film.until(lambda _: film.asked() > film.asked_before, 100, "the question on the serial console")
+    film.during(3)
+    assert not film.after(is_splash)
+    vm.type(PASSWORD)
+    vm.press("ret")
+    film.until(is_login, 40, "the login screen")
+
+
+def shut_down(vm, film, before):
+    """Nothing comes between what was on the screen and the splash, which stays until the card is off."""
+    unit(vm, "slow.service", "[Unit]\nDescription=Something slow\n[Service]\nType=oneshot\nRemainAfterExit=yes\n"
+         "ExecStart=true\nExecStop=sleep 7\n")
+    vm.root("systemctl daemon-reload; systemctl start slow")
+    vm.events.clear()
+    film.pictures.clear()
+    vm.root("systemctl reboot", check=False)
+    film.until(lambda _: "RESET" in vm.events, 60, "the restart")
+    # For its journal
+    vm.wait_for("true", 60)
+    assert film.acts() in ([before, "splash"], [before, "splash", "black"]), film.acts()
+    seen = [screen for _, screen in film.pictures if is_splash(screen) and not asks(screen)]
+    assert any(writes(screen, 0.89) and writes(screen, 0.93) for screen in seen), "it didn't say what it does"
+
+
+@test()
+def shutting_down_from_the_login_screen(vm, film):
+    vm.root("systemctl isolate graphical.target")
+    film.until(is_login, 30, "the login screen")
+    shut_down(vm, film, "login")
+
+
+def shut_down_desktop(vm, film, compositor):
+    import desktop
+
+    command, config, text = desktop.COMPOSITORS[compositor]
+    vm.write("/opt/e2e/background", "#!/bin/sh\nexec swaybg -c '#ff00ff'\n", "755")
+    vm.write(f"/home/alice/{config}", text.replace(desktop.START, "/opt/e2e/background"))
+    vm.root("rm /usr/share/wayland-sessions/*; chown -R alice: /home/alice")
+    vm.write("/usr/share/wayland-sessions/e2e.desktop",
+             f"[Desktop Entry]\nName=e2e\nExec={desktop.ENVIRONMENT} {command}\n")
+    # Selected as who was there last
+    vm.write("/var/lib/greetlock/state.toml", 'user = "alice"\n[sessions]\n')
+    # It is there already, with what there was before
+    vm.root("chown -R greeter: /var/lib/greetlock; systemctl isolate graphical.target; systemctl restart greetd")
+    film.until(is_login, 30, "the login screen")
+    film.enter("alice-pass")
+    film.until(is_desktop, 30, "the desktop")
+    film.during(1)
+    shut_down(vm, film, "desktop")
+
+
+@test()
+def shutting_down_from_sway(vm, film):
+    shut_down_desktop(vm, film, "sway")
+
+
+@test()
+def shutting_down_from_hyprland(vm, film):
+    shut_down_desktop(vm, film, "hyprland")
+
+
+@test()
+def the_plymouth_command(vm, film):
+    """What others do with it: PackageKit's updates, scripts that ask for something."""
+    vm.root("systemctl stop greetd; loginctl terminate-user greeter; systemctl start greetlock-splash-shutdown", check=False)
+    film.until(is_splash, 10, "the splash")
+    vm.root("plymouth --ping; plymouth change-mode --updates; plymouth system-update --progress=50")
+    film.until(lambda screen: 246 <= (bar(screen) or 0) <= 250, 5, "the bar")
+    vm.root("plymouth system-update --progress=80")
+    film.until(lambda screen: 396 <= (bar(screen) or 0) <= 400, 5, "the bar")
+    # Only for root
+    refused = vm.sh("plymouth --ping && plymouth display-message --text=hello; echo $?")
+    assert refused != "0", "anybody can write on it"
+    time.sleep(1)
+    # Not as a unit: a job of systemd's would make the splash look at everything again
+    vm.root("setsid -f sh -c 'exec plymouth ask-for-password --prompt=Secret > /run/answer 2>/dev/null < /dev/null'")
+    film.until(asks, 5, "the question")
+    film.enter(PASSWORD)
+    # The field takes the place of the bar, which would be in its middle
+    both = [s for _, s in film.pictures if asks(s) and s.at(780, 664) != s.at(780, 650)]
+    assert not both, "the bar shows through the field"
+    vm.wait_for("test -s /run/answer")
+    assert vm.root("cat /run/answer") == PASSWORD
+    film.until(lambda screen: 396 <= (bar(screen) or 0) <= 400, 5, "the bar again")
+    vm.root("plymouth quit")
+    vm.wait_for("! pgrep -x greetlock-splas")
+
+
+def kernel_options(vm, options):
+    vm.root(f"sed -i 's/{CMDLINE}/{options} {CMDLINE}/' /boot/grub/grub.cfg")
+
+
+def handed_over(vm):
+    """The login screen says when it is there, and that ends the splash."""
+    vm.wait_for("test -b /dev/mapper/secret0", 60)
+    vm.wait_for("test $(systemctl show greetlock-splash -P SubState) = dead", 90)
+    log_of_unit = vm.root("journalctl -b -o cat -u greetlock-splash")
+    assert "the login screen can come" in log_of_unit and "no login screen said" not in log_of_unit, log_of_unit
+
+
+def late_driver(vm):
+    encrypt(vm, [PASSWORD])
+    vm.write("/etc/modprobe.d/late.conf", "blacklist bochs\n")
+    unit(vm, "late.service", "[Unit]\nDefaultDependencies=no\nAfter=greetlock-splash.service\n"
+         "[Service]\nExecStart=sh -c 'sleep 5; modprobe bochs'\n", initrd=True)
+    build_image(vm)
+
+
+@test(disks=1, cards=("VGA",))
+def the_driver_replaces_the_firmware(vm, film):
+    """In the middle of the password. What was typed stays."""
+    vm.root("sed -i 's/gfxpayload=keep/gfxpayload=1280x800x32/' /boot/grub/grub.cfg")
+    late_driver(vm)
+    film.restart()
+    film.question()
+    film.begin(PASSWORD[:5])
+    film.during(7)
+    film.still()
+    vm.type(PASSWORD[5:])
+    film.until(lambda screen: dots(screen) == len(PASSWORD), 5, "all of the password")
+    vm.press("ret")
+    handed_over(vm)
+    displays = vm.root("journalctl -b -o cat -u greetlock-splash | grep ' is '")
+    assert displays.count("1280x800") == 2, displays
+
+
+@test(disks=1, cards=("VGA",))
+def there_is_no_display_at_first(vm, film):
+    late_driver(vm)
+    film.restart()
+    film.question()
+    film.enter(PASSWORD)
+    handed_over(vm)
+
+
+@test(disks=1, cards=("virtio-gpu-pci", "virtio-gpu-pci"))
+def two_cards(vm, film):
+    encrypt(vm, [PASSWORD])
+    build_image(vm)
+    film.restart()
+    film.question()
+    vm.type("abc")
+    film.during(1)
+    first, second = film.still(), vm.screen("second", card=1)
+    assert first.pixels == second.pixels
+    film.pictures.append((99, second))
+
+
+@test(disks=1)
+def a_panel_on_its_side(vm, film):
+    encrypt(vm, [PASSWORD])
+    kernel_options(vm, "video=Virtual-1:panel_orientation=left_side_up")
+    build_image(vm)
+    film.restart()
+    # The field is near the right edge, where the lower one is for who looks at it, and the clock on the left
+    film.question(lambda s: s.at(0.02, 0.5) == BACKGROUND and s.at(1060, 200) != BACKGROUND)
+    screen = film.still()
+    clock = [screen.at(x, y) for x in range(0, 400, 2) for y in range(200, 600, 2)]
+    assert sum(c != BACKGROUND for c in clock) > 1000
+    film.enter(PASSWORD)
+    vm.wait_for("test -b /dev/mapper/secret0", 40)
+
+
+@test()
+def a_login_screen_that_cannot_start(vm, film):
+    unit(vm, "broken.service", "[Unit]\nDescription=Something important\nBefore=greetd.service\n[Service]\n"
+         "Type=oneshot\nExecStart=sh -c 'echo the reason why; sleep 2; exit 3'\n[Install]\nRequiredBy=greetd.service\n")
+    vm.root("systemctl enable broken")
+    build_image(vm)
+    film.restart()
+    film.until(lambda screen: is_splash(screen) and screen.count(FIELD_FAILED, 8) > 300, 100, "the failure")
+    film.during(1)
+    vm.press("esc")
+    film.until(lambda screen: not is_splash(screen), 5, "the log")
+    film.during(1)
+    vm.press("esc")
+    film.until(is_splash, 5, "the splash")
+    vm.press("ret")
+    film.until(is_console, 10, "the console")
+
+
+@test()
+def a_broken_initramfs_leads_to_the_shell(vm, film):
+    unit(vm, "broken.service", "[Unit]\nDescription=Something important\nDefaultDependencies=no\nBefore=initrd.target\n"
+         "OnFailure=emergency.target\nOnFailureJobMode=replace-irreversibly\n"
+         "After=systemd-udevd.service greetlock-splash.service\n[Service]\nType=oneshot\nExecStart=sh -c 'sleep 3; exit 3'\n",
+         initrd=True)
+    build_image(vm)
+    film.restart()
+    film.until(is_splash, 100, "the splash")
+    film.until(is_console, 30, "the console")
+    film.during(3)
+
+
+def prepare():
+    """What all tests start from. Made again when something in it changes."""
+    digest = hashlib.sha256()
+    parts = [TARGET / "greetlock", TARGET / "greetlock-splash", Path(__file__).with_name("vm.py")]
+    parts += sorted(p for p in (ROOT / "dist").rglob("*") if p.is_file())
+    for part in parts:
+        digest.update(part.read_bytes())
+    digest.update("".join(inspect.getsource(f) for f in [install, greeter]).encode())
+    image = STATE / f"boot-{digest.hexdigest()[:16]}.qcow2"
+    if image.exists():
+        return image
+    for old in STATE.glob("boot-*.qcow2"):
+        old.unlink()
+    with VM("boot-base") as vm:
+        install(vm)
+        greeter(vm)
+        vm.root("fstrim -a; systemctl poweroff", check=False)
+        vm.process.wait(60)
+        os.rename(vm.disk, image)
+    return image
+
+
+def run_test(image, function, options):
+    name = function.__name__
+    started = time.monotonic()
+    film = None
+    try:
+        with VM(f"boot-{name[:24]}", backing=image, **options) as vm:
+            film = Film(vm)
+            try:
+                function(vm, film)
+            finally:
+                with contextlib.suppress(Exception):
+                    journal = vm.root("journalctl --no-pager -o short-monotonic; systemctl show greetlock-splash -p CPUUsageNSec; cat /var/lib/greetlock-splash/*", check=False, timeout=10)
+                    (FILMS / f"{name}.log").write_text(journal)
+                if film.pictures:
+                    film.sheet(FILMS / f"{name}.png")
+        error = None
+        print(f"ok    {name} ({time.monotonic() - started:.0f} s)", flush=True)
+    except Exception as failure:  # noqa: BLE001 - whatever it is, the others still run
+        error = failure
+        line = next((f.lineno for f in reversed(traceback.extract_tb(failure.__traceback__)) if f.name == name), "?")
+        print(f"FAIL  {name} ({time.monotonic() - started:.0f} s) boot.py:{line}: {failure!r}", flush=True)
+    return error
+
+
+def main(wanted):
+    chosen = [t for t in TESTS if not wanted or any(w in t[0].__name__ for w in wanted)]
+    part, parts = map(int, (os.environ.get("GREETLOCK_PART") or "1/1").split("/"))
+    chosen = chosen[part - 1::parts]
+    FILMS.mkdir(parents=True, exist_ok=True)
+    image = prepare()
+    log("prepared")
+    with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("GREETLOCK_JOBS", "3"))) as pool:
+        failed = [e for e in pool.map(lambda t: run_test(image, *t), chosen) if e]
+    if failed or not chosen:
+        sys.exit(f"{len(failed)} of {len(chosen)} failed")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

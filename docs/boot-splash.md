@@ -1,0 +1,207 @@
+# The boot splash
+
+`greetlock-splash` replaces Plymouth: it asks for the disk's password or PIN, shows what the boot is doing, what went
+wrong and how long it still takes, and hands the screen to the login screen. It reads the same config as the lock and
+login screens and draws with the same code.
+
+What is left out on purpose is under [Not there](#not-there).
+
+## Scope
+
+- Only an initramfs with systemd (mkinitcpio's `systemd` hook, dracut), systemd 255 or newer. Prompts, steps and errors
+  come from systemd, and a busybox initramfs has none of them.
+- No Plymouth themes or theme scripts. The look is in greetlock's config.
+- `greetlock-splash` is a binary and a package of its own, which conflicts with `plymouth`. The lock and login screens
+  work without it.
+
+## Processes
+
+```text
+systemd (initramfs) ── greetlock-splash.service ── greetlock-splash
+```
+
+One process, one thread and one loop. It starts in the initramfs, goes along into the real system, and ends when the
+login screen is there. It isn't started again from the real system: that would let go of the screen in between.
+
+- `SurviveFinalKillSignal=yes` and `IgnoreOnIsolate=yes` keep it alive when systemd changes over.
+- Just before that, `greetlock-splash-new-root.service` makes it change its root (`plymouth update-root-fs`), so that it
+  sees the real `/run` and `/var` afterwards. `/dev` is held by a handle and stays. The connection to systemd ends there
+  and is made again.
+
+**If it dies, the machine still boots.** systemd's own prompt on the console runs behind the splash all the time and takes
+an answer as well. The kernel drops the DRM master and the grabbed keyboards with the process, and the virtual terminal
+was never changed, so all that is missing is the picture: nobody draws the text console again by itself.
+`ExecStopPost=greetlock-splash --console` does that. A config that can't be read is no failure, it only means the default
+look. Without a keymap the splash doesn't start, as nobody could type.
+
+## The screen
+
+Straight on KMS with dumb buffers, drawn by the CPU painter. No Mesa, no Wayland, no libinput.
+
+- All displays of all graphics cards, each with its own scale. The mode the firmware or the driver has set is kept, so
+  that the picture doesn't go dark.
+- A firmware framebuffer (`simpledrm`) is used at once, and the card's own driver when it takes over, also in the middle
+  of a password. Plymouth waits up to 8 seconds for the driver instead, and on some machines the prompt then never appears
+  (Plymouth 264, 310, 355, Omarchy 23459). There is no time limit here: whichever display appears, at any time, gets the
+  current picture.
+- The state of the splash doesn't belong to a display. Most crashes and hangs of Plymouth come from there (366, 368, 349,
+  346, 285).
+- `panel orientation` is followed: the picture is turned for a panel that is mounted on its side.
+- Each buffer knows what it was painted with, and only the lines that differ are painted again, straight into it. Nothing
+  is drawn while nothing changes.
+
+The text console can't get in front: the kernel doesn't let it draw while somebody is the DRM master. So the virtual
+terminal stays in text mode. Plymouth and Omarchy switch it to graphics mode and turn its keyboard off, and whoever
+fails to restore both leaves a black screen that takes no keys (Plymouth 356, 360, Omarchy 22708).
+
+## The keyboard
+
+Read from `/dev/input` and grabbed (`EVIOCGRAB`), so that a password doesn't also go to the terminal behind it. New
+keyboards are found through the kernel's events.
+
+- The keymap is compiled when the initramfs is built, from `/etc/vconsole.conf` or `[splash]` in the config. The image
+  then has one file instead of all of xkb's data, and a wrong layout shows when building and not at the prompt.
+- Caps lock and num lock start as the keyboard's lights say.
+- While the splash has the keyboards, SysRq doesn't work: the kernel gives a grabbed keyboard's keys to nobody else.
+- With a grabbed keyboard, Ctrl+Alt+Del and the power key don't reach anybody else. The splash passes both on to
+  systemd.
+
+Typed text lives only in `Secret`, and goes from there straight into the socket of who asked.
+
+## Prompts
+
+The splash is a [password agent](https://systemd.io/PASSWORD_AGENTS/): it watches `/run/systemd/ask-password`. Everything
+that asks through systemd works without the splash knowing it: LUKS passwords, recovery keys, TPM2 PINs, FIDO2 and
+PKCS#11 PINs.
+
+- The question is shown as it was asked: "Please enter TPM2 PIN:".
+- `Echo=`, `Silent=` and `NotAfter=` are followed, and a prompt disappears when its file does, for example because the disk
+  was unlocked over SSH (Plymouth 126).
+- **A wrong password** is known for certain: the process that got the answer asks the same again. The field then says so
+  (Plymouth 169). Another question, such as for the passphrase after too many wrong PINs, isn't called wrong.
+- Several questions come one after the other. One password for several disks is systemd's work: it remembers the last one
+  for a while and only asks if it doesn't fit.
+- Tab shows what was typed, for recovery keys (Plymouth 318). Only then is it outside of `Secret`, as text and as a
+  picture, in a process that nobody can read or dump.
+
+## Steps
+
+systemd tells everybody who is connected to `/run/systemd/private` about every job that starts and ends, and what became of
+it. The socket is there in the initramfs as well, before any D-Bus daemon.
+
+- The step on the screen is the description of the job that the login screen waits for and that has been running the
+  longest: "Mounting /home".
+- After 5 seconds it has the time, and the limit if there is one: "Waiting for /dev/sdb1, 12 s of 90 s". The limit is
+  systemd's.
+- Escape shows the log instead (the journal, drawn by the splash), and Escape again the splash.
+
+## Time left
+
+The splash keeps a record of the last boots: when each unit was done that the login screen waited for, directly or through
+others. The time in which a prompt waited for somebody is taken out.
+
+- The bar moves on with the clock, but never past the next of these units that isn't done. So it never runs ahead of the
+  boot, and never goes back.
+- What is left is the recorded time from there to the end. If a unit takes longer than before, the number stops and the
+  step says what it waits for.
+- Of the last five boots, the median counts.
+- Without a record (first boot, after a big change) there are only steps, and no number that would be made up.
+
+The record is in `/var/lib/greetlock-splash/boots.toml`, which only root can write. The disk is still locked when the splash starts, so the initramfs has a copy
+from when it was built, and the current one is read once the disk is mounted. Plymouth reads its own only from the disk
+and lost it when `/var` came late (Plymouth 22).
+
+## Errors
+
+| What | How it is known | What is shown |
+| --- | --- | --- |
+| A unit failed | `JobRemoved` with `failed` or `timeout` | "1 service failed", and the rest in the log |
+| The login screen can't come up | The same for its job, or `dependency` | What failed, and the last lines of its journal |
+| Emergency or rescue mode | systemd has a job for that shell | The console, with the shell |
+| Empty battery, other messages | Plymouth's protocol | The message |
+
+Without a login screen, Escape shows the log and Enter leads to a login on the console. The splash never opens a shell of
+its own.
+
+## Plymouth's interface
+
+Other programs talk to Plymouth: systemd itself (messages, the battery check), `emergency.service`, dracut, fwupd,
+PackageKit, and login managers for the handoff. The splash therefore
+
+- listens on Plymouth's socket and speaks its protocol, only with root,
+- comes with a `plymouth` command, which is a symlink to it: `--ping`, `--wait`, `ask-for-password`, `ask-question`,
+  `display-message`, `hide-message`, `change-mode`, `system-update`, `deactivate`, `reactivate`, `quit --retain-splash`,
+  `update-root-fs`. A client only gets its answer once the command was carried out (Plymouth 28),
+- gives its units Plymouth's names as aliases, since `greetd.service` and others are ordered after them.
+
+It doesn't write `/run/plymouth/pid`, which would turn off systemd's prompt on the console: the way out if the splash dies.
+
+## To the login screen
+
+greetd first makes the splash let go of the screen (`greetd.service.d/greetlock-splash.conf`): the splash drops the DRM
+master but keeps the card open, so its last picture stays and the console doesn't come back. When the login screen of
+greetlock has its first picture on the screen, it says so on Plymouth's socket, and the splash ends. That is also the
+end of the boot for the record. Whatever happens, after 20 seconds it ends by itself.
+
+The login screen has the same background from the same config and draws in the same mode, so the last picture of the
+splash is the first one of the login screen without its widgets. The display is set up once, by the first picture of the
+splash, and never again until somebody logs in.
+
+A login screen inside a compositor doesn't have that: compositors start with a black picture. `handover = false` under
+`[splash]` ends the splash before greetd starts, for a login screen that needs the card for itself.
+
+Other login managers get what they get from Plymouth: `plymouth-quit.service`, or `quit --retain-splash`.
+
+## Shutting down
+
+`greetlock-splash-shutdown.service` is the same program: "Shutting down" or "Restarting", with the unit that is being
+stopped and its time limit. It is on the screen before the desktop is gone, and until the machine is off:
+
+1. Sessions, login screens and users' services are ordered before `greetlock-splash-guard.service`, so when the machine
+   shuts down, systemd stops that one first. Stopping it waits for the splash. (When only one of the others ends, nothing
+   happens.)
+2. The splash copies itself, its libraries, the fonts and the keymap to `/run`, so that it keeps no file system busy.
+3. It goes to a virtual terminal that nobody uses (63), in graphics mode. logind then takes the card from the compositor,
+   which is still running, so its last picture stays on the screen.
+4. The splash draws its first picture over that, and only then says that it is ready. Now the sessions end.
+
+If any of this takes longer than 5 seconds, the machine shuts down without it.
+
+For updates, PackageKit and others say how far they are through Plymouth's protocol, and the bar shows that.
+
+## Security
+
+- A signed initramfs (a unified kernel image under Secure Boot) covers the splash, the config, the pictures and the copy
+  of the record. Nothing is read from the EFI partition.
+- The protocol, the prompts' directory and the record only count if they belong to root.
+- The splash never starts a shell, and Escape doesn't lead to one.
+- The record has names of units and times, nothing else.
+
+## In the initramfs
+
+`greetlock splash-image DIRECTORY` puts what the image needs into it: the config, the pictures it names, the fonts it
+resolves to, the compiled keymap, the record and the time zone. The hook for mkinitcpio and the module for dracut only
+add the program and its units to that. After a change of the config the image has to be built again.
+
+A console keymap that has no known counterpart in xkb is an error there, rather than a guess that shows when the password
+doesn't fit. `layout` under `[splash]` says what it is.
+
+## Tests
+
+`e2e/boot.py` boots an Arch Linux with encrypted disks in virtual machines, types on its keyboard and films the screen:
+that nothing comes between the splash and the login screen, or between the desktop and the shutdown; passwords and TPM2 PINs, wrong and right, several disks, a crash of the splash, a login screen that can't start, a broken
+initramfs, the driver of the card taking over or coming late, two cards, a turned panel, the bar after an earlier boot,
+and Plymouth's command.
+
+## What still turns black
+
+- **Before the splash**: firmware and boot loader draw what they want. Some drivers show garbage or nothing for a moment
+  when they take the display over from the firmware; the splash is there again with their first picture.
+- **From the login screen to the desktop**: greetd ends one before it starts the other, and the desktop's compositor starts
+  with a black picture.
+- **At the very end**: the kernel turns the card off just before the machine.
+
+## Not there
+
+- Displays that consist of several tiles show the splash on each tile.
+- The progress of `fsck`: systemd offers it to one program at a time through a socket, and the step says that it runs.

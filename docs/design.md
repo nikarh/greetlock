@@ -66,6 +66,21 @@ machine can hibernate, the page is an ordinary one. There, as before any sleep, 
 PAM's modules get a copy in ordinary memory while they check it, and the kernel's and libwayland's buffers with the key
 codes are out of reach.
 
+## The login screen
+
+Without `WAYLAND_DISPLAY` it draws on the displays itself, as the boot splash does and with the same code
+(`crates/display`): in the mode that is set already, so nothing goes dark. A compositor would start with a black picture
+of its own before the login screen could draw into it. It is also less that runs before anybody logged in.
+
+- The graphics cards and the keyboards come from logind (`TakeControl`, `TakeDevice`), so it runs as `greeter` and not as
+  root, and lets go of everything while another virtual terminal is on the screen.
+- Keyboards, mice, touchpads and touchscreens are read through libinput. Ctrl+Alt+F1 to F12 change the virtual terminal,
+  which is otherwise up to the compositor. No other key does more than on the lock screen.
+- It uses the CPU: one picture for each change, and the pointer is part of the picture.
+
+Inside a compositor it is a Wayland client. `src/ui/core.rs` has what both have in common, and the lock screen too: who is
+selected, what was typed, what the answer was.
+
 ## Users
 
 A user's password goes to a process of that user, or to the login screen, never to the lock screen of somebody else. So
@@ -85,8 +100,8 @@ password was checked by greetd. Escape goes back without a password, so only to 
 
 ## Drawing
 
-`scene.rs` turns widgets and state into a list of operations, `crates/gl` or `crates/render/src/cpu.rs` draws them. The second one
-needs nothing but memory: for broken graphics drivers, and later for a boot splash that runs before there are any.
+`crates/scene` turns widgets and state into a list of operations, `crates/gl` or `crates/render/src/cpu.rs` draws them. The second one
+needs nothing but memory: for broken graphics drivers, the login screen and the boot splash.
 
 ## Limits
 
@@ -104,27 +119,30 @@ in which the compositor may look who connects. Without it the compositor can't l
 
 ## Crates
 
-The binary is the package at the root: the processes, the lock, users, the config and what is on the screen. Below it, in
-`crates/`:
+The binary is the package at the root: the processes, the lock and the users. Below it, in `crates/`:
 
 | Crate | What it does | `unsafe` |
 | --- | --- | --- |
-| `os` | Forking, closed memory, shared memory, accounts, local time | yes |
+| `os` | Forking, closed memory, shared memory, accounts, local time, keyboards and the console for the splash, libraries that are loaded | yes |
 | `secret` | The memory for typed passwords | yes |
 | `pam` | One conversation with PAM | yes |
 | `fontconfig` | Finding a font file | yes |
 | `gl` | EGL and drawing with OpenGL ES | yes |
 | `render` | The operations to draw, drawing them without a GPU, text and pictures | forbidden |
+| `scene` | The config, and what is on the screen according to it | forbidden |
+| `keys` | What the keys of a keyboard mean, over xkbcommon | forbidden |
 | `bus` | Calls and signals on the system bus, over libdbus | forbidden |
+| `display` | Drawing on the displays without a compositor, and finding them | forbidden |
+| `splash` | The boot splash, a program of its own: [boot-splash.md](boot-splash.md) | forbidden |
 
 Each crate with `unsafe` can be read by itself: what it offers is safe to call, whatever the caller does. Everything that
-decides about locking and unlocking is in the binary, where `unsafe` is forbidden. A boot splash needs `render`, and
-neither `pam` nor `gl`.
+decides about locking and unlocking is in the binary, where `unsafe` is forbidden. The boot splash needs neither
+`pam` nor `gl`.
 
 ## Dependencies
 
 What the system has anyway, and has to agree with the rest of the desktop, comes from the system: Wayland, EGL and the
-driver, PAM, fontconfig, xkbcommon, libdbus, and the time zone from the C library. The rest is compiled in:
+driver, PAM, fontconfig, xkbcommon, libinput, libdbus, and the time zone from the C library. The rest is compiled in:
 
 - The decoders for PNG, JPEG and WebP. They read files that users choose, on the login screen, so they are in Rust. A
   picture that makes one panic is only a missing picture, which is why the release build still unwinds.

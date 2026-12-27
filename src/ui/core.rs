@@ -1,0 +1,728 @@
+//! What both have in common: who logs in, what they typed, and what is on the screen because of that. How it gets there
+//! is up to `wayland` and `direct`.
+
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::process::{Command, Stdio};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use greetlock_bus as bus;
+use greetlock_keys::{Key, Keys};
+use greetlock_os::LocalTime;
+use greetlock_render::text::Fonts;
+use greetlock_scene::config::{Action, Config, Fade, Mode, SCREENSHOT};
+use greetlock_scene::images::{Decoded, Images};
+use greetlock_scene::scene::{self, Field, Scene, State, Status};
+use greetlock_scene::template::Variables;
+use greetlock_secret::Secret;
+
+use super::{Exit, Progress};
+use crate::auth::greetd::{Greetd, Login};
+use crate::auth::pam::Pam;
+use crate::auth::{Event, fingerprint};
+use crate::login1::{self, Presence, Sleep};
+use crate::mailbox::Mailbox;
+use crate::splash::Splash;
+use crate::users::{self, Session, User};
+
+/// How long the first frame may wait for images before it comes without them.
+pub const IMAGES_TIMEOUT: Duration = Duration::from_secs(1);
+
+pub enum Message {
+    Image(Decoded),
+    Auth(Event),
+    Fingerprint(fingerprint::Event),
+    Command(usize, String),
+    Presence(String, Presence),
+    /// The other session or login screen is shown, or why not
+    Switched(Result<(), String>),
+    Sleep(Sleep),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Everything is ready, nothing is shown
+    Standby,
+    /// The compositor was asked, but the desktop may still be visible
+    Locking,
+    /// For the login screen: it is there
+    Locked,
+    /// Fades out since then
+    Leaving(Instant),
+}
+
+/// Who checks what is typed.
+pub enum Auth {
+    Pam(Pam),
+    Greetd(Greetd),
+}
+
+/// Whom to log in as.
+pub struct People {
+    pub users: Vec<User>,
+    pub selected: usize,
+    /// Whose lock screen it is
+    pub own: Option<String>,
+    pub sessions: Vec<Session>,
+    pub session: usize,
+    pub state: users::State,
+    /// The session to go back to from the login screen
+    pub from: Option<String>,
+    /// PAM or greetd is waiting for an answer
+    pub asked: bool,
+}
+
+impl People {
+    pub fn user(&self) -> Option<&User> {
+        self.users.get(self.selected)
+    }
+
+    pub fn is_other(&self) -> bool {
+        self.own.is_some() && self.user().map(|u| &u.name) != self.own.as_ref()
+    }
+}
+
+pub struct Core {
+    pub mode: Mode,
+    pub config: Rc<Config>,
+    /// The one of the config that is possible here
+    pub fade: Fade,
+    pub phase: Phase,
+    pub exit: Option<Exit>,
+    pub fonts: Fonts,
+    pub images: Images,
+    pub state: State,
+    pub secret: Secret,
+    /// Or about to be. Nothing is typed
+    asleep: bool,
+    pub auth: Auth,
+    pub people: People,
+    /// What PAM or greetd said besides the result
+    said: String,
+    /// When the first frame was shown
+    pub shown: Option<Instant>,
+    /// Or since when there is a login screen
+    pub locked_at: Option<Instant>,
+    pub said_shown: bool,
+    splash: Option<Splash>,
+    fail_until: Option<Instant>,
+    /// What the fingerprint reader says
+    reader: String,
+    next_clock: Option<Instant>,
+    clients: Vec<UnixStream>,
+    pub progress: Box<dyn Fn(Progress)>,
+    pub mailbox: Mailbox<Message>,
+    /// Something on the screen isn't as it should be any more
+    pub stale: bool,
+}
+
+impl Core {
+    pub fn new(
+        mode: Mode,
+        config: Config,
+        waits: bool,
+        people: People,
+        auth: Auth,
+        progress: Box<dyn Fn(Progress)>,
+        mailbox: Mailbox<Message>,
+    ) -> Self {
+        let sender = mailbox.clone();
+        let images = Images::new(move |decoded| sender.send(Message::Image(decoded)));
+        Self {
+            mode,
+            fade: Fade::None,
+            phase: if waits {
+                Phase::Standby
+            } else {
+                Phase::Locking
+            },
+            exit: None,
+            fonts: Fonts::new(greetlock_fontconfig::find),
+            images,
+            state: State {
+                variables: Variables::default(),
+                commands: vec![String::new(); config.label.len()],
+                field: Field::default(),
+                progress: None,
+                time: LocalTime::now(),
+            },
+            secret: Secret::new(),
+            asleep: false,
+            auth,
+            people,
+            said: String::new(),
+            shown: None,
+            locked_at: None,
+            said_shown: false,
+            splash: (mode == Mode::Greeter).then(Splash::find).flatten(),
+            fail_until: None,
+            reader: String::new(),
+            next_clock: None,
+            clients: Vec::new(),
+            progress,
+            mailbox,
+            stale: true,
+            config: Rc::new(config),
+        }
+    }
+
+    pub fn redraw(&mut self) {
+        self.stale = true;
+    }
+
+    /// When there is something to do even if nothing happens.
+    pub fn deadline(&self) -> Option<Instant> {
+        let leaving = match self.phase {
+            Phase::Leaving(start) => Some(start + self.fade_out_time()),
+            _ => None,
+        };
+        [leaving, self.fail_until, self.next_clock]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// `scenes` are those on the screen.
+    pub fn tick<'a>(&mut self, now: Instant, scenes: impl Iterator<Item = &'a Scene>) {
+        if let Phase::Leaving(start) = self.phase
+            && now >= start + self.fade_out_time()
+        {
+            self.exit = Some(Exit::Done);
+        }
+        if self.phase == Phase::Standby {
+            return;
+        }
+        if self.fail_until.is_some_and(|until| now >= until) {
+            self.fail_until = None;
+            if self.state.field.status == Status::Failed {
+                self.ready();
+            }
+        }
+        if self.next_clock.is_none_or(|next| now >= next) {
+            self.state.time = LocalTime::now();
+            let next = scenes
+                .filter_map(|scene| scene.next_change(&self.state.time))
+                .min();
+            // At least every minute: after a suspend this clock is behind the real one
+            let next = next.unwrap_or(Duration::MAX).min(Duration::from_secs(60));
+            self.next_clock = Some(now + next);
+            self.redraw();
+        }
+    }
+
+    /// It is on the screen completely.
+    pub fn say_shown(&mut self) {
+        self.said_shown = true;
+        if let Some(splash) = &self.splash {
+            splash.end();
+        }
+        (self.progress)(Progress::Shown);
+        self.answer_clients();
+    }
+
+    pub fn accept(&mut self, listener: Option<&UnixListener>) {
+        while let Some(Ok((mut client, _))) = listener.map(UnixListener::accept) {
+            // Says that it is on it, and later that it is done
+            if std::io::Write::write_all(&mut client, b"A").is_ok() {
+                self.clients.push(client);
+            }
+        }
+        if self.said_shown {
+            self.answer_clients();
+        }
+    }
+
+    /// Caps lock or the layout may be another one.
+    pub fn keys_changed(&mut self, keys: &Keys) {
+        let Some((index, layout)) = keys.layout() else {
+            return;
+        };
+        let variables = &mut self.state.variables;
+        variables.other_layout = if index > 0 {
+            layout.clone()
+        } else {
+            String::new()
+        };
+        variables.layout = layout;
+        self.state.field.caps_lock = keys.caps_lock();
+        self.redraw();
+    }
+
+    /// Somebody clicked on it.
+    pub fn act(&mut self, action: Action) {
+        if self.phase != Phase::Locked || self.state.field.status == Status::Checking {
+            return;
+        }
+        let power = match action {
+            Action::NextUser => return self.move_user(true),
+            Action::PreviousUser => return self.move_user(false),
+            Action::NextSession => return self.move_session(true),
+            Action::PreviousSession => return self.move_session(false),
+            Action::Suspend => login1::Power::Suspend,
+            Action::Reboot => login1::Power::Reboot,
+            Action::PowerOff => login1::Power::Off,
+        };
+        std::thread::spawn(move || {
+            if let Err(error) = login1::power(power) {
+                tracing::error!("{power:?}: {error}");
+            }
+        });
+    }
+
+    pub fn is_lock(&self) -> bool {
+        self.mode == Mode::Lock
+    }
+
+    /// Starts reading all images, before the first frame asks for them.
+    pub fn warm_up_images(&mut self) {
+        let config = self.config.clone();
+        let backgrounds = config.background.iter().filter_map(|b| b.path.as_deref());
+        for path in backgrounds.filter(|p| *p != SCREENSHOT) {
+            self.images.get(path);
+        }
+        for image in &config.image {
+            let path = image.path.replace("{user}", &self.state.variables.user);
+            self.images.get(&path);
+        }
+    }
+
+    pub fn wants_desktop(&self) -> bool {
+        let shown =
+            |b: &greetlock_scene::config::Background| b.mode.is_none_or(|m| m == Mode::Lock);
+        let screenshot =
+            |b: &greetlock_scene::config::Background| b.path.as_deref() == Some(SCREENSHOT);
+        self.fade == Fade::Capture
+            || self
+                .config
+                .background
+                .iter()
+                .any(|b| shown(b) && screenshot(b))
+    }
+
+    pub fn start_commands(&self) {
+        for (index, label) in self.config.label.iter().enumerate() {
+            let shown = label.mode.is_none_or(|m| m == self.mode);
+            let Some((program, arguments)) = label.command.split_first().filter(|_| shown) else {
+                continue;
+            };
+            let (program, arguments) = (program.clone(), arguments.to_vec());
+            let (mailbox, interval) = (self.mailbox.clone(), label.interval);
+            std::thread::spawn(move || {
+                loop {
+                    let output = Command::new(&program)
+                        .args(&arguments)
+                        .stdin(Stdio::null())
+                        .stderr(Stdio::null())
+                        .output();
+                    match output {
+                        Ok(output) => {
+                            let printed = output.stdout.get(..4096).unwrap_or(&output.stdout);
+                            let text = String::from_utf8_lossy(printed).trim_end().to_owned();
+                            mailbox.send(Message::Command(index, text));
+                        }
+                        Err(error) => {
+                            tracing::warn!("{program}: {error}");
+                            return;
+                        }
+                    }
+                    if interval == 0 {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_secs(interval));
+                }
+            });
+        }
+    }
+
+    pub fn is_fading(&self) -> bool {
+        match self.phase {
+            Phase::Leaving(_) => true,
+            _ => self
+                .shown
+                .is_none_or(|shown| self.fade_in(shown.elapsed()) < 1.0),
+        }
+    }
+
+    /// How far the lock screen or login screen has appeared.
+    pub fn fade_in(&self, elapsed: Duration) -> f32 {
+        let animation = match self.mode {
+            Mode::Lock if self.fade == Fade::None => return 1.0,
+            // The same picture is there already
+            Mode::Greeter if self.splash.is_some() => return 1.0,
+            Mode::Lock => self.config.animation.fade_in,
+            Mode::Greeter | Mode::Splash => self.config.animation.greeter_fade_in,
+        };
+        match scene::progress(animation, elapsed) {
+            progress if progress < 1.0 => scene::ease(animation.curve, progress).min(0.9999),
+            _ => 1.0,
+        }
+    }
+
+    pub fn opacity(&self, now: Instant) -> f32 {
+        let since = |then: Instant| now.saturating_duration_since(then);
+        match self.phase {
+            Phase::Leaving(start) => {
+                let animation = self.config.animation.fade_out;
+                1.0 - scene::ease(animation.curve, scene::progress(animation, since(start)))
+            }
+            _ => self.fade_in(self.shown.map_or_default(since)),
+        }
+    }
+
+    pub fn fade_out_time(&self) -> Duration {
+        match self.fade {
+            Fade::None => Duration::ZERO,
+            _ => Duration::from_millis(self.config.animation.fade_out.ms.into()),
+        }
+    }
+
+    pub fn answer_clients(&mut self) {
+        for mut client in self.clients.drain(..) {
+            let _ = std::io::Write::write_all(&mut client, b"L");
+        }
+    }
+
+    pub fn unlock(&mut self) {
+        // Never before the compositor confirmed the lock, it can't be taken back before
+        if self.is_lock() && self.phase == Phase::Locked {
+            tracing::info!("unlocked");
+            self.secret.clear();
+            self.answer_clients();
+            self.phase = Phase::Leaving(Instant::now());
+            self.redraw();
+        }
+    }
+
+    pub fn message(&mut self, message: Message) {
+        match message {
+            Message::Image(decoded) => {
+                self.images.loaded(decoded);
+            }
+            Message::Auth(event) => self.auth_event(event),
+            Message::Fingerprint(event) => match event {
+                fingerprint::Event::Status(text) => {
+                    self.reader = text;
+                    self.name_reader();
+                }
+                fingerprint::Event::Failure(text) => {
+                    if self.state.field.status != Status::Checking {
+                        self.failed(text);
+                    }
+                }
+                fingerprint::Event::Match => self.unlock(),
+            },
+            Message::Command(index, text) => {
+                if let Some(command) = self.state.commands.get_mut(index) {
+                    *command = text;
+                }
+            }
+            Message::Presence(user, presence) => self.presence(&user, presence),
+            Message::Switched(result) => self.switched(result),
+            Message::Sleep(sleep) => self.sleep(sleep),
+        }
+        self.redraw();
+    }
+
+    pub fn watch_sleep(&self) {
+        let mailbox = self.mailbox.clone();
+        std::thread::spawn(move || {
+            let say = |sleep| mailbox.send(Message::Sleep(sleep));
+            if let Err(error) = login1::watch_sleep(say) {
+                tracing::warn!("can't tell when the machine sleeps: {error}");
+                say(Sleep::CanHibernate(true));
+                say(Sleep::Over);
+            }
+        });
+    }
+
+    /// Nothing that was typed gets into the picture of the memory that hibernating writes to the disk. Memory that can't
+    /// get there would do that too, but keep the machine from hibernating.
+    pub fn sleep(&mut self, sleep: Sleep) {
+        match sleep {
+            Sleep::CanHibernate(can) => self.secret.set_unreachable(!can),
+            Sleep::Soon(delay) => {
+                self.asleep = true;
+                self.secret.clear();
+                self.state.field.typed = 0;
+                drop(delay);
+            }
+            Sleep::Over => self.asleep = false,
+        }
+    }
+
+    pub fn key(&mut self, key: Key) {
+        // Nothing is typed while it is checked, nor when it is over
+        if self.asleep
+            || self.phase != Phase::Locked && self.phase != Phase::Locking
+            || self.state.field.status == Status::Checking
+        {
+            return;
+        }
+        match key {
+            Key::Enter => return self.submit(),
+            Key::Escape if self.secret.is_empty() && !self.people.asked => return self.back(),
+            Key::Up => return self.move_user(false),
+            Key::Down => return self.move_user(true),
+            Key::Tab => return,
+            Key::Left => return self.move_session(false),
+            Key::Right => return self.move_session(true),
+            // Nobody asks for a password
+            _ if self.state.field.status == Status::Switch => return,
+            Key::Character(c) => {
+                if !self.secret.push(c) {
+                    return;
+                }
+            }
+            Key::Delete => self.secret.pop(),
+            Key::Clear | Key::Escape => self.secret.clear(),
+        }
+        if self.state.field.status == Status::Failed {
+            self.ready();
+        }
+        let field = &mut self.state.field;
+        field.typed = self.secret.count();
+        field.strokes = field.strokes.wrapping_add(1);
+        self.redraw();
+    }
+
+    pub fn move_user(&mut self, forward: bool) {
+        let count = self.people.users.len();
+        // A question of PAM or greetd is for the one it was asked for
+        if count < 2 || self.people.asked {
+            return;
+        }
+        let step = if forward { 1 } else { count - 1 };
+        self.select_user((self.people.selected + step) % count);
+    }
+
+    /// A finger unlocks this session, whoever is selected. Next to the name of somebody else it would say otherwise.
+    pub fn name_reader(&mut self) {
+        self.state.variables.fingerprint = if self.people.is_other() {
+            String::new()
+        } else {
+            self.reader.clone()
+        };
+    }
+
+    pub fn select_user(&mut self, index: usize) {
+        self.people.selected = index;
+        self.secret.clear();
+        self.state.field.typed = 0;
+        let Some(user) = self.people.user().cloned() else {
+            return;
+        };
+        let variables = &mut self.state.variables;
+        variables.user.clone_from(&user.name);
+        variables.name.clone_from(&user.full_name);
+        if self.people.from.is_some() {
+            variables.back = "Esc to go back".into();
+        }
+        if !self.is_lock() {
+            let last = self.people.state.sessions.get(&user.name);
+            let session = self
+                .people
+                .sessions
+                .iter()
+                .position(|s| Some(&s.id) == last);
+            self.people.session = session.unwrap_or(0);
+            self.name_session();
+            let mailbox = self.mailbox.clone();
+            std::thread::spawn(move || {
+                let presence = login1::presence(&user.name);
+                mailbox.send(Message::Presence(user.name, presence));
+            });
+        }
+        self.name_reader();
+        self.ready();
+    }
+
+    pub fn move_session(&mut self, forward: bool) {
+        let count = self.people.sessions.len();
+        if count < 2 || self.is_lock() {
+            return;
+        }
+        let step = if forward { 1 } else { count - 1 };
+        self.people.session = (self.people.session + step) % count;
+        self.name_session();
+        self.redraw();
+    }
+
+    pub fn name_session(&mut self) {
+        let session = self.people.sessions.get(self.people.session);
+        self.state.variables.session = session.map_or_default(|s| s.name.clone());
+    }
+
+    /// On the login screen: a session that is locked asks for the password itself.
+    pub fn presence(&mut self, user: &str, presence: Presence) {
+        let selected = self.people.user().is_some_and(|u| u.name == user);
+        if selected && presence == Presence::Locked && self.state.field.status == Status::Ready {
+            self.secret.clear();
+            self.state.field.typed = 0;
+            self.state.field.status = Status::Switch;
+        }
+    }
+
+    /// Escape, when there is nothing to delete.
+    pub fn back(&mut self) {
+        if self.is_lock() {
+            if self.people.is_other() {
+                self.select_user(0);
+            }
+        } else if let Some(from) = self.people.from.clone() {
+            self.switch(move || login1::show_locked_session(&from));
+        }
+    }
+
+    pub fn switch(&mut self, switch: impl FnOnce() -> bus::Result<()> + Send + 'static) {
+        self.state.field.status = Status::Checking;
+        let mailbox = self.mailbox.clone();
+        std::thread::spawn(move || {
+            let result = switch().map_err(|error| {
+                tracing::error!("can't switch the user: {error}");
+                "Can't switch the user".into()
+            });
+            mailbox.send(Message::Switched(result));
+        });
+        self.redraw();
+    }
+
+    pub fn switched(&mut self, result: Result<(), String>) {
+        match result {
+            // This one was only there for the visit
+            Ok(()) if self.people.from.is_some() => self.exit = Some(Exit::Done),
+            // Whoever comes back finds it as it was
+            Ok(()) => {
+                let own = if self.is_lock() {
+                    0
+                } else {
+                    self.people.selected
+                };
+                self.select_user(own);
+            }
+            Err(error) => self.failed(error),
+        }
+    }
+
+    pub fn ready(&mut self) {
+        self.state.field.status = if self.people.is_other() {
+            Status::Switch
+        } else {
+            Status::Ready
+        };
+        self.state.variables.error.clear();
+        self.redraw();
+    }
+
+    pub fn submit(&mut self) {
+        // The compositor hasn't confirmed the lock yet
+        if self.phase != Phase::Locked {
+            return;
+        }
+        let Some(user) = self.people.user().cloned() else {
+            return;
+        };
+        if self.state.field.status == Status::Switch {
+            let lock = self.is_lock();
+            return self.switch(move || {
+                if lock {
+                    login1::switch_to(&user.name)
+                } else {
+                    login1::show_session(&user.name, false).map(|_| ())
+                }
+            });
+        }
+        if self.secret.is_empty() && self.config.general.ignore_empty && !self.people.asked {
+            return;
+        }
+        let answered = match &self.auth {
+            Auth::Pam(pam) => pam.answer(&self.secret),
+            Auth::Greetd(greetd) => {
+                let secret = self.secret.take();
+                if self.people.asked {
+                    greetd.answer(secret);
+                } else if let Some(session) = self.people.sessions.get(self.people.session) {
+                    greetd.log_in(
+                        Login {
+                            user: user.name.clone(),
+                            command: session.command.clone(),
+                            environment: session.environment(),
+                        },
+                        secret,
+                    );
+                }
+                Ok(())
+            }
+        };
+        self.secret.clear();
+        self.said.clear();
+        self.people.asked = false;
+        self.state.variables.prompt.clear();
+        self.state.variables.info.clear();
+        self.state.variables.error.clear();
+        self.fail_until = None;
+        if let Err(error) = answered {
+            tracing::error!("can't check the password: {error}");
+            return self.failed("Can't check the password".into());
+        }
+        if !self.is_lock() && self.people.sessions.is_empty() {
+            return self.failed("There are no sessions to start".into());
+        }
+        self.state.field.status = Status::Checking;
+        self.redraw();
+    }
+
+    pub fn auth_event(&mut self, event: Event) {
+        match event {
+            Event::Prompt(question) => {
+                self.people.asked = true;
+                self.state.variables.prompt = question;
+                self.state.field.typed = 0;
+                self.state.field.status = Status::Ready;
+            }
+            Event::Info(text) => self.state.variables.info = text,
+            Event::Error(text) => {
+                self.state.variables.info.clone_from(&text);
+                self.said = text;
+            }
+            Event::Failure(error) => {
+                self.people.asked = false;
+                self.state.variables.prompt.clear();
+                let count = self.state.variables.attempts.parse().unwrap_or(0) + 1;
+                self.state.variables.attempts = count.to_string();
+                let said = std::mem::take(&mut self.said);
+                self.failed(if said.is_empty() { error } else { said });
+            }
+            Event::Success if self.is_lock() => self.unlock(),
+            Event::Success => {
+                self.remember();
+                self.exit = Some(Exit::Done);
+            }
+            Event::Switched => {
+                self.remember();
+                self.switched(Ok(()));
+            }
+        }
+        self.redraw();
+    }
+
+    pub fn remember(&mut self) {
+        let Some(user) = self.people.user().map(|u| u.name.clone()) else {
+            return;
+        };
+        let state = &mut self.people.state;
+        state.user.clone_from(&user);
+        if let Some(session) = self.people.sessions.get(self.people.session) {
+            state.sessions.insert(user, session.id.clone());
+        }
+        state.save(&self.config.greeter.state);
+    }
+
+    pub fn failed(&mut self, error: String) {
+        self.state.variables.error = error;
+        self.state.field.typed = self.secret.count();
+        self.state.field.status = Status::Failed;
+        self.fail_until =
+            Some(Instant::now() + Duration::from_millis(self.config.general.fail_timeout));
+        self.redraw();
+    }
+}

@@ -2,7 +2,11 @@
 #![allow(unsafe_code)]
 
 pub mod accounts;
+pub mod console;
+pub mod files;
+pub mod input;
 pub mod process;
+pub mod screen;
 mod shared_memory;
 mod time;
 

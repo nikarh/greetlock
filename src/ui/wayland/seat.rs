@@ -4,6 +4,7 @@
 use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
 
+use greetlock_keys::{Key, Keys};
 use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_client::protocol::wl_pointer::{self, WlPointer};
 use wayland_client::protocol::wl_seat::{self, WlSeat};
@@ -14,9 +15,6 @@ use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
     wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
 };
-use xkbcommon::xkb;
-use xkbcommon::xkb::keysyms;
-use zeroize::Zeroize;
 
 use super::App;
 
@@ -32,9 +30,7 @@ pub struct Seat {
 
 struct Keyboard {
     keyboard: WlKeyboard,
-    context: xkb::Context,
-    state: Option<xkb::State>,
-    compose: Option<xkb::compose::State>,
+    keys: Keys,
     delay: Duration,
     interval: Option<Duration>,
 }
@@ -46,20 +42,6 @@ struct Pointer {
     /// The surface it is over and where, in logical pixels
     at: Option<(WlSurface, f64, f64)>,
     shape: Option<Shape>,
-}
-
-/// What a key means here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Key {
-    Character(char),
-    Enter,
-    Escape,
-    Delete,
-    Clear,
-    Up,
-    Down,
-    Left,
-    Right,
 }
 
 /// A key that is held down.
@@ -102,90 +84,12 @@ impl Drop for Seat {
 
 impl Keyboard {
     fn new(keyboard: WlKeyboard) -> Self {
-        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-        let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
-            .iter()
-            .find_map(|name| std::env::var_os(name).filter(|v| !v.is_empty()))
-            .unwrap_or_else(|| "C.UTF-8".into());
-        let compose =
-            xkb::compose::Table::new_from_locale(&context, &locale, xkb::compose::COMPILE_NO_FLAGS)
-                .ok()
-                .map(|table| xkb::compose::State::new(&table, xkb::compose::STATE_NO_FLAGS));
         Self {
             keyboard,
-            context,
-            state: None,
-            compose,
+            keys: Keys::new(),
             delay: Duration::from_millis(400),
             interval: Some(Duration::from_millis(40)),
         }
-    }
-
-    fn is_active(&self, modifier: &str) -> bool {
-        self.state
-            .as_ref()
-            .is_some_and(|s| s.mod_name_is_active(modifier, xkb::STATE_MODS_EFFECTIVE))
-    }
-
-    /// The keys that a press stands for. A finished compose sequence may be several characters.
-    fn press(&mut self, code: u32) -> Vec<Key> {
-        let Some(state) = &self.state else {
-            return Vec::new();
-        };
-        // The kernel's codes start 8 later in X, and so in xkb
-        let symbol = state.key_get_one_sym((code + 8).into());
-        let control = self.is_active(xkb::MOD_NAME_CTRL);
-        let key = match symbol.raw() {
-            keysyms::KEY_Return | keysyms::KEY_KP_Enter | keysyms::KEY_ISO_Enter => Key::Enter,
-            keysyms::KEY_Escape => Key::Escape,
-            keysyms::KEY_BackSpace | keysyms::KEY_Delete | keysyms::KEY_u | keysyms::KEY_a
-                if control =>
-            {
-                Key::Clear
-            }
-            keysyms::KEY_BackSpace | keysyms::KEY_Delete => Key::Delete,
-            keysyms::KEY_j | keysyms::KEY_m if control => Key::Enter,
-            keysyms::KEY_h if control => Key::Delete,
-            keysyms::KEY_Up | keysyms::KEY_KP_Up => Key::Up,
-            keysyms::KEY_Down | keysyms::KEY_KP_Down => Key::Down,
-            keysyms::KEY_Left | keysyms::KEY_KP_Left => Key::Left,
-            keysyms::KEY_Right | keysyms::KEY_KP_Right => Key::Right,
-            // Shortcuts are not text
-            _ if control
-                || self.is_active(xkb::MOD_NAME_ALT)
-                || self.is_active(xkb::MOD_NAME_LOGO) =>
-            {
-                return Vec::new();
-            }
-            _ => return self.compose(symbol),
-        };
-        if let Some(compose) = &mut self.compose {
-            compose.reset();
-        }
-        vec![key]
-    }
-
-    fn compose(&mut self, symbol: xkb::Keysym) -> Vec<Key> {
-        if let Some(compose) = &mut self.compose
-            && compose.feed(symbol) == xkb::compose::FeedResult::Accepted
-        {
-            match compose.status() {
-                xkb::compose::Status::Composing | xkb::compose::Status::Cancelled => {
-                    return Vec::new();
-                }
-                xkb::compose::Status::Composed => {
-                    let mut text = compose.utf8().unwrap_or_default();
-                    let keys = text.chars().filter(|c| !c.is_control()).map(Key::Character);
-                    let keys = keys.collect();
-                    text.zeroize();
-                    return keys;
-                }
-                xkb::compose::Status::Nothing => {}
-            }
-        }
-        let character = char::from_u32(xkb::keysym_to_utf32(symbol));
-        let character = character.filter(|c| !c.is_control());
-        character.map(Key::Character).into_iter().collect()
     }
 }
 
@@ -206,10 +110,9 @@ impl App {
         let Some(keyboard) = self.keyboard(seat) else {
             return;
         };
-        let keys = keyboard.press(code);
-        let repeats = |key: Key| !matches!(key, Key::Enter | Key::Escape | Key::Clear);
+        let keys = keyboard.keys.press(code);
         let repeat = match (keys.as_slice(), keyboard.interval) {
-            ([key], Some(interval)) if repeats(*key) => Some(Repeat {
+            ([key], Some(interval)) if key.repeats() => Some(Repeat {
                 keyboard: keyboard.keyboard.clone(),
                 code,
                 key: *key,
@@ -223,7 +126,7 @@ impl App {
             self.repeat = repeat;
         }
         for key in keys {
-            self.key(key);
+            self.core.key(key);
         }
         self.hide_pointers();
     }
@@ -235,30 +138,19 @@ impl App {
         // After a pause of the process not all that were missed at once
         repeat.next = (repeat.next + repeat.interval).max(now);
         let key = repeat.key;
-        self.key(key);
+        self.core.key(key);
     }
 
     fn layout_changed(&mut self, seat: u32) {
-        let Some(state) = self.keyboard(seat).and_then(|k| k.state.as_ref()) else {
-            return;
-        };
-        let index = state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
-        let caps_lock = state.mod_name_is_active(xkb::MOD_NAME_CAPS, xkb::STATE_MODS_EFFECTIVE);
-        let layout = state.get_keymap().layout_get_name(index).to_owned();
-        let variables = &mut self.state.variables;
-        variables.other_layout = if index > 0 {
-            layout.clone()
-        } else {
-            String::new()
-        };
-        variables.layout = layout;
-        self.state.field.caps_lock = caps_lock;
-        self.redraw();
+        let mut seats = self.seats.iter().filter(|s| s.id == seat);
+        if let Some(keyboard) = seats.find_map(|s| s.keyboard.as_ref()) {
+            self.core.keys_changed(&keyboard.keys);
+        }
     }
 
     /// The pointer appears when it moves.
     fn show_pointer(&mut self, seat: u32) {
-        let hide = self.config.general.hide_cursor;
+        let hide = self.core.config.general.hide_cursor;
         let Some((surface, x, y)) = self.pointer(seat).and_then(|p| p.at.clone()) else {
             return;
         };
@@ -361,17 +253,7 @@ impl Dispatch<WlKeyboard, u32> for App {
                 let Some(keyboard) = app.keyboard(*seat) else {
                     return;
                 };
-                let keymap = read_keymap(&fd, size).and_then(|text| {
-                    xkb::Keymap::new_from_string(
-                        &keyboard.context,
-                        text,
-                        xkb::KEYMAP_FORMAT_TEXT_V1,
-                        xkb::KEYMAP_COMPILE_NO_FLAGS,
-                    )
-                });
-                if let Some(keymap) = keymap {
-                    keyboard.state = Some(xkb::State::new(&keymap));
-                } else {
+                if !read_keymap(&fd, size).is_some_and(|text| keyboard.keys.set_keymap(text)) {
                     tracing::error!("the keymap of the compositor can't be used");
                 }
                 app.layout_changed(*seat);
@@ -398,8 +280,9 @@ impl Dispatch<WlKeyboard, u32> for App {
                 group,
                 ..
             } => {
-                if let Some(state) = app.keyboard(*seat).and_then(|k| k.state.as_mut()) {
-                    state.update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
+                if let Some(keyboard) = app.keyboard(*seat) {
+                    let keys = &mut keyboard.keys;
+                    keys.set_modifiers(mods_depressed, mods_latched, mods_locked, group);
                     app.layout_changed(*seat);
                 }
             }
@@ -431,7 +314,7 @@ impl Dispatch<WlPointer, u32> for App {
                 surface_x,
                 surface_y,
             } => {
-                let hide = app.config.general.hide_cursor;
+                let hide = app.core.config.general.hide_cursor;
                 let Some(pointer) = app.pointer(*seat) else {
                     return;
                 };

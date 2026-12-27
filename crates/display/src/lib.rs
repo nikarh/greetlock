@@ -1,0 +1,13 @@
+//! Displays straight on the kernel's drivers, for the boot splash and for a login screen without a compositor.
+//!
+//! Both light a display the same way, so that one can take over from the other without a visible change.
+
+#![forbid(unsafe_code)]
+
+mod devices;
+mod screens;
+mod uevent;
+
+pub use devices::{Devices, Open};
+pub use screens::{Card, Cards, Screen};
+pub use uevent::{Action, Event, Uevents};

@@ -26,6 +26,12 @@ pub struct Variables {
     pub attempts: String,
     /// How to leave a login screen that was only visited
     pub back: String,
+    /// What the boot is doing
+    pub step: String,
+    /// How long it still takes
+    pub left: String,
+    /// What went wrong in the boot
+    pub failures: String,
 }
 
 impl Variables {
@@ -42,6 +48,9 @@ impl Variables {
             "fingerprint" => &self.fingerprint,
             "attempts" => &self.attempts,
             "back" => &self.back,
+            "step" => &self.step,
+            "left" => &self.left,
+            "failures" => &self.failures,
             _ => return None,
         })
     }
@@ -97,6 +106,7 @@ pub fn expand(out: &mut String, template: &str, variables: &Variables, now: &Loc
 }
 
 /// How long until a text with the time in it changes, if it has any.
+#[must_use]
 pub fn next_change(template: &str, now: &LocalTime) -> Option<Duration> {
     let formats = template
         .split("{time")

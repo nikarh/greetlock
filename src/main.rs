@@ -3,14 +3,13 @@
 #![forbid(unsafe_code)]
 
 mod auth;
-mod config;
 mod greetd_config;
-mod images;
+mod keymap;
 mod login1;
 mod mailbox;
-mod scene;
+mod splash;
+mod splash_image;
 mod supervisor;
-mod template;
 mod ui;
 mod users;
 
@@ -20,8 +19,8 @@ use std::process::ExitCode;
 
 use greetlock_os::process;
 
-use crate::config::Config;
 use crate::supervisor::{Supervisor, Watcher};
+use greetlock_scene::config::{self, Config};
 
 const HELP: &str = "\
 A lock screen, and the same as a login screen for greetd
@@ -34,6 +33,8 @@ Commands:
   standby        Wait for requests to lock, which then takes only a moment
   greeter        Show the login screen, inside of greetd
   check [FILE]   Check the config
+  splash-image DIRECTORY
+                 Put what the boot splash needs in an initramfs there
 
 Options:
   --config FILE  Use this config instead of /etc/greetlock/config.toml
@@ -54,6 +55,8 @@ enum Error {
     Greeter(#[from] ui::Error),
     #[error(transparent)]
     GreetdConfig(#[from] greetd_config::Error),
+    #[error(transparent)]
+    SplashImage(#[from] splash_image::Error),
     #[error("{0}")]
     Io(#[from] std::io::Error),
 }
@@ -106,7 +109,7 @@ fn run() -> Result<(), Error> {
     let second = rest.next();
     let command = command.as_deref();
     let takes = match command {
-        Some("check") => 1,
+        Some("check" | "splash-image") => 1,
         Some("greetd-config") => 2,
         _ => 0,
     };
@@ -120,6 +123,10 @@ fn run() -> Result<(), Error> {
         Some("standby") => standby(file),
         Some("greeter") => greeter(&file),
         Some("check") => check(&first.unwrap_or(file)),
+        Some("splash-image") => match first {
+            Some(directory) => Ok(splash_image::write(&file, &directory)?),
+            None => Err(Error::Arguments("the directory is missing".into())),
+        },
         // For greetlock-greeter@.service
         Some("greetd-config") => match (first, second) {
             (Some(instance), Some(output)) => {

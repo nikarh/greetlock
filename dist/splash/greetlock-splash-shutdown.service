@@ -1,0 +1,21 @@
+[Unit]
+Description=Shutdown splash
+Documentation=https://github.com/nikarh/greetlock/blob/main/docs/boot-splash.md
+DefaultDependencies=no
+ConditionKernelCommandLine=!greetlock.splash=0
+ConditionKernelCommandLine=!plymouth.enable=0
+ConditionVirtualization=!container
+# At once: what is on the screen stays until this is there, see greetlock-splash-guard.service
+Before=systemd-poweroff.service systemd-reboot.service systemd-halt.service systemd-kexec.service
+# Until the machine is off
+SurviveFinalKillSignal=yes
+
+[Service]
+Type=notify
+SyslogIdentifier=greetlock-splash
+RuntimeDirectory=greetlock-splash
+# From the memory, so that it doesn't keep a file system busy
+ExecStartPre=/usr/bin/greetlock-splash --copy /run/greetlock-splash
+ExecStartPre=/usr/bin/greetlock splash-image /run/greetlock-splash
+ExecStart=/run/greetlock-splash/ld.so --library-path /run/greetlock-splash/lib /run/greetlock-splash/greetlock-splash --shutdown /run/greetlock-splash
+TimeoutStartSec=5

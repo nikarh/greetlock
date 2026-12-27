@@ -2,6 +2,7 @@
 //!
 //! It belongs to root on purpose. What the lock screen shows and runs is not for programs of the user to change.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -12,7 +13,7 @@ pub use greetlock_render::style::{Align, Blur, Color, Gradient};
 
 pub const PATH: &str = "/etc/greetlock/config.toml";
 /// Also what is used when the file is missing or broken: a lock screen has to lock.
-const BUILT_IN: &str = include_str!("../dist/config.toml");
+const BUILT_IN: &str = include_str!("../../../dist/config.toml");
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -31,11 +32,13 @@ pub struct Config {
     pub general: General,
     pub lock: Lock,
     pub greeter: Greeter,
+    pub splash: Splash,
     pub animation: Animations,
     pub background: Vec<Background>,
     pub shape: Vec<Shape>,
     pub image: Vec<Image>,
     pub label: Vec<Label>,
+    pub bar: Vec<Bar>,
     pub input: Vec<Input>,
 }
 
@@ -125,6 +128,32 @@ impl Default for Greeter {
     }
 }
 
+/// The boot splash.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Splash {
+    /// Instead of what fits the size of a display, by the name of its output
+    pub scale: BTreeMap<String, f32>,
+    /// Instead of the keyboard layout in `/etc/vconsole.conf`
+    pub layout: Option<String>,
+    pub variant: Option<String>,
+    pub options: Option<String>,
+    /// Whether the picture stays until greetlock's login screen says that it is there
+    pub handover: bool,
+}
+
+impl Default for Splash {
+    fn default() -> Self {
+        Self {
+            scale: BTreeMap::new(),
+            layout: None,
+            variant: None,
+            options: None,
+            handover: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Animations {
@@ -183,6 +212,7 @@ const fn ease() -> [f32; 4] {
 pub enum Mode {
     Lock,
     Greeter,
+    Splash,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -224,6 +254,7 @@ impl Default for Length {
 
 impl Length {
     /// In physical pixels.
+    #[must_use]
     pub fn resolve(self, whole: f32, scale: f32) -> f32 {
         match self {
             Self::Pixels(pixels) => pixels * scale,
@@ -349,6 +380,37 @@ impl Default for Shape {
     }
 }
 
+/// How far the boot is. Only the boot splash has something to show there, and only if it knows.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Bar {
+    pub output: Option<String>,
+    pub at: Place,
+    pub width: Length,
+    pub height: Length,
+    pub radius: Radius,
+    /// The whole way
+    pub color: Color,
+    /// What is done
+    pub done_color: Color,
+    pub z: i32,
+}
+
+impl Default for Bar {
+    fn default() -> Self {
+        Self {
+            output: None,
+            at: Place::default(),
+            width: Length::Pixels(400.0),
+            height: Length::Pixels(6.0),
+            radius: Radius::Round,
+            color: Color::new(255, 255, 255, 51),
+            done_color: Color::new(255, 255, 255, 217),
+            z: 0,
+        }
+    }
+}
+
 /// Logical pixels, or `"round"`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Radius {
@@ -363,6 +425,7 @@ impl Default for Radius {
 }
 
 impl Radius {
+    #[must_use]
     pub fn resolve(self, width: f32, height: f32, scale: f32) -> f32 {
         let most = width.min(height) / 2.0;
         match self {
@@ -566,11 +629,13 @@ impl Config {
     }
 
     /// The one it comes with.
+    #[must_use]
     pub fn built_in() -> Self {
         Self::parse(BUILT_IN, Path::new("built-in")).unwrap_or_default()
     }
 
     /// Never fails: with a broken file it locks with the look it comes with.
+    #[must_use]
     pub fn load_or_built_in(path: &Path) -> Self {
         Self::load(path).unwrap_or_else(|error| {
             tracing::error!("{error}");
@@ -580,6 +645,7 @@ impl Config {
     }
 
     /// Images that aren't there.
+    #[must_use]
     pub fn missing_files(&self) -> Vec<&str> {
         let backgrounds = self.background.iter().filter_map(|b| b.path.as_deref());
         let images = self.image.iter().map(|i| i.path.as_str());
@@ -605,7 +671,7 @@ mod tests {
     fn built_in_config_is_valid_and_can_be_typed_into() {
         let config = parse(BUILT_IN).unwrap();
         assert!(!config.background.is_empty());
-        for mode in [Mode::Lock, Mode::Greeter] {
+        for mode in [Mode::Lock, Mode::Greeter, Mode::Splash] {
             assert!(
                 config
                     .input

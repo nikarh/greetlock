@@ -67,8 +67,9 @@ exec niri
 """
 AUTOSTART = {"labwc": (".config/labwc/autostart", f"{START} &\n")}
 
-# The compositor of the login screen: how to start it, with the configs of dist/greeter
+# The login screen: without a compositor, or how to start one for it, with the configs of dist/greeter
 GREETERS = {
+    "direct": "greetlock greeter",
     "sway": "sway --config /usr/share/greetlock/greeter/sway.conf",
     "hyprland": "Hyprland --config /usr/share/greetlock/greeter/hyprland.lua",
     "labwc": "labwc --config-dir /usr/share/greetlock/greeter/labwc",
@@ -157,7 +158,7 @@ class Desktop:
     def command(self):
         return f"{ENVIRONMENT} {self.environment} {COMPOSITORS[self.compositor][0]}"
 
-    def greeter(self, compositor="sway"):
+    def greeter(self, compositor="direct"):
         """The command of a login screen, which offers this desktop to everybody."""
         for user in USERS:
             self.configure(user)

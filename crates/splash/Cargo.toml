@@ -1,0 +1,32 @@
+[package]
+name = "greetlock-splash"
+description = "A boot splash that asks for the disk's password, and looks like greetlock"
+license = "MIT OR Apache-2.0"
+readme = "../../README.md"
+categories = ["command-line-utilities", "os::linux-apis"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+keywords.workspace = true
+publish = false
+
+[dependencies]
+greetlock-bus = { version = "0.1.0", path = "../bus" }
+greetlock-display = { path = "../display" }
+greetlock-keys = { path = "../keys" }
+greetlock-os = { path = "../os" }
+greetlock-render = { path = "../render" }
+greetlock-scene = { path = "../scene" }
+greetlock-secret = { path = "../secret" }
+pico-args = "0.5.0"
+rustix = { version = "1.1.7", features = ["event", "fs", "net", "process", "time"] }
+serde = { version = "1.0.230", features = ["derive"] }
+thiserror = "2.0.24"
+toml = "1.2.3"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "std"] }
+zeroize = "1.9.2"
+
+[lints]
+workspace = true

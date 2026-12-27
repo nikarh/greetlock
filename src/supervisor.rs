@@ -17,9 +17,9 @@ use greetlock_os::process::{self, Fork};
 use rustix::event::{PollFd, PollFlags};
 use rustix::process::{Pid, PidfdFlags, WaitOptions, WaitStatus};
 
-use crate::config::{Config, Renderer, SCREENSHOT};
 use crate::login1;
 use crate::ui::{self, Exit, Progress};
+use greetlock_scene::config::{Config, Renderer, SCREENSHOT};
 
 /// How a lock screen says why it ended. Everything else is a crash.
 const DONE: i32 = 0;
@@ -395,7 +395,9 @@ pub fn greet(config: &Path) -> Result<(), Error> {
         };
         if crashes >= CRASHES_UNLOCKED {
             // Then greetd starts everything again
-            if let Err(error) = ui::end_compositor() {
+            if ui::in_a_compositor()
+                && let Err(error) = ui::end_compositor()
+            {
                 tracing::error!("can't end the compositor: {error}");
             }
             return Err(Error::Crashed);

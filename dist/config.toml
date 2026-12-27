@@ -90,6 +90,36 @@ at = { anchor = "bottom", y = "8.5%" }
 size = 19
 color = "#f8f8f2b3"
 
+# What the boot is doing and how far it is, in the place of the field while no password is asked for
+
+[[bar]]
+at = { anchor = "bottom", y = "17%" }
+width = 500
+height = 6
+color = "#f8f8f233"
+done_color = "#bd93f9"
+
+[[label]]
+mode = "splash"
+text = "{step}"
+at = { anchor = "bottom", y = "8.5%" }
+size = 19
+color = "#f8f8f2b3"
+
+[[label]]
+mode = "splash"
+text = "{left}"
+at = { anchor = "bottom", y = "13%" }
+size = 19
+color = "#f8f8f2b3"
+
+[[label]]
+mode = "splash"
+text = "{failures}"
+at = { anchor = "bottom", y = "2%" }
+size = 19
+color = "#ff5555"
+
 # What PAM says, such as that the password expires soon
 
 [[label]]

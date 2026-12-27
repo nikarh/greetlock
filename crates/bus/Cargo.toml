@@ -13,6 +13,7 @@ publish = false
 
 [dependencies]
 dbus = "0.9.12"
+greetlock-os = { path = "../os" }
 
 [lints]
 workspace = true

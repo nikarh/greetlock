@@ -5,4 +5,5 @@ echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sud
 sudo udevadm control --reload-rules
 sudo udevadm trigger --name-match=kvm
 sudo apt-get update -qq
-sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils genisoimage libpam0g-dev
+sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils genisoimage libpam0g-dev \
+  swtpm imagemagick fonts-dejavu-core

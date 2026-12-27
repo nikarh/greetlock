@@ -1,0 +1,19 @@
+[package]
+name = "greetlock-keys"
+description = "What the keys of a keyboard mean while a password is typed"
+license = "MIT OR Apache-2.0"
+readme = "../../README.md"
+categories = ["gui"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+keywords.workspace = true
+publish = false
+
+[dependencies]
+xkbcommon = { version = "0.9.0", default-features = false }
+zeroize = "1.9.2"
+
+[lints]
+workspace = true

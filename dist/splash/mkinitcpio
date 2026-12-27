@@ -1,0 +1,25 @@
+#!/bin/bash
+
+build() {
+  if ! command -v add_systemd_unit >/dev/null; then
+    error "greetlock-splash needs the systemd hook in front of it"
+    return 1
+  fi
+  add_binary greetlock-splash
+  add_symlink /usr/bin/plymouth greetlock-splash
+  add_systemd_unit greetlock-splash.service
+  add_systemd_unit greetlock-splash-new-root.service
+  local units=/usr/lib/systemd/system
+  add_symlink "$units/sysinit.target.wants/greetlock-splash.service" ../greetlock-splash.service
+  add_symlink "$units/initrd-switch-root.target.wants/greetlock-splash-new-root.service" \
+    ../greetlock-splash-new-root.service
+  # The config, pictures, fonts and the keymap
+  greetlock splash-image "$BUILDROOT" || error "the boot splash has no config, fonts or keymap"
+}
+
+help() {
+  cat <<HELPEOF
+The boot splash of greetlock: it asks for the disk's password or PIN and shows what the boot is doing. It needs the
+hooks systemd, keyboard and kms.
+HELPEOF
+}

@@ -74,6 +74,18 @@ impl Rect {
         x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
     }
 
+    /// What is in both. Its size is negative if there is nothing.
+    #[must_use]
+    pub fn intersection(self, other: Self) -> Self {
+        let (x, y) = (self.x.max(other.x), self.y.max(other.y));
+        Self {
+            x,
+            y,
+            width: (self.x + self.width).min(other.x + other.width) - x,
+            height: (self.y + self.height).min(other.y + other.height) - y,
+        }
+    }
+
     /// Where something of this size goes to fill all of `self`, centered, with its proportions kept.
     #[must_use]
     pub fn cover(self, width: f32, height: f32) -> Self {
@@ -97,6 +109,12 @@ pub struct Bitmap {
     /// It is drawn smaller than it is, not pixel by pixel
     scaled: bool,
     pixels: RefCell<Memory>,
+}
+
+impl PartialEq for Bitmap {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
 }
 
 /// The bytes of a `Bitmap`.
@@ -199,7 +217,7 @@ impl Bitmap {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum Op {
     /// An image, scaled to a place
     Image {
@@ -229,6 +247,18 @@ pub enum Op {
 }
 
 impl Op {
+    /// Nothing outside of it changes. `None` if that is everything.
+    fn area(&self) -> Option<Rect> {
+        match self {
+            Self::Image { rect, clip, .. } => {
+                Some(clip.map_or(*rect, |clip| rect.intersection(clip)))
+            }
+            Self::Box { rect, .. } => Some(rect.grow(1.0)),
+            Self::Shadow { rect, size, .. } => Some(rect.grow(*size + 1.0)),
+            Self::Blurred { .. } => None,
+        }
+    }
+
     #[must_use]
     pub fn fill(rect: Rect, color: Color) -> Self {
         Self::Box {

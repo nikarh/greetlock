@@ -33,7 +33,7 @@ KEY = STATE / "id_ed25519"
 # swaybg shows the "desktop" whose color must never be seen while locked. python-dbus is for the fake fprintd.
 PACKAGES = """
 sway hyprland niri labwc cage swaybg swaylock foot grim wlr-randr greetd polkit pam mesa ttf-dejavu cantarell-fonts
-fontconfig python-dbus python-gobject strace gdb jq wayland-utils
+fontconfig python-dbus python-gobject strace gdb jq wayland-utils tpm2-tss dracut
 """.split()
 
 USERS = {"alice": "Alice Liddell", "bob": "Bob Builder", "carol": "Carol Danvers"}
@@ -149,13 +149,18 @@ class Screen:
 
 
 class VM:
-    def __init__(self, name, backing=None, seed=False, memory="3G", cpus=2):
+    def __init__(self, name, backing=None, seed=False, memory="3G", cpus=2, disks=0, tpm=False, cards=("virtio-gpu-pci",)):
+        """`disks` more of them, of 64 MB. `tpm` is one in software, from e2e/qemu-modules.sh if it isn't installed."""
         self.name, self.backing, self.seed = name, backing, seed
+        self.disks, self.tpm, self.cards = disks, tpm, cards
         self.memory, self.cpus = memory, cpus
         self.dir = STATE / f"vm-{name}"
         self.disk = self.dir / "disk.qcow2"
         self.process = None
+        self.chip = None
         self.qmp = None
+        # What QEMU said, such as "RESET"
+        self.events = []
 
     def __enter__(self):
         try:
@@ -181,13 +186,16 @@ class VM:
             "qemu-system-x86_64", "-name", f"greetlock-{self.name}", "-machine", "q35,accel=kvm", "-cpu", "host",
             "-smp", self.cpus, "-m", self.memory,
             # Nothing in here has to survive the VM
-            "-drive", f"file={self.disk},if=virtio,discard=unmap,cache=unsafe",
+            "-drive", f"file={self.disk},if=none,id=system,discard=unmap,cache=unsafe",
+            "-device", "virtio-blk-pci,drive=system,bootindex=1",
             "-netdev", f"user,id=net,hostfwd=tcp:127.0.0.1:{self.port}-:22", "-device", "virtio-net-pci,netdev=net",
-            "-vga", "none", "-device", "virtio-gpu-pci,xres=1280,yres=800", "-device", "virtio-keyboard-pci",
+            "-vga", "none", "-device", "virtio-keyboard-pci",
             "-device", "virtio-tablet-pci",
             "-display", "none", "-serial", f"file:{self.dir}/console.log",
             "-qmp", f"unix:{self.dir}/qmp.sock,server=on,wait=off",
         ]
+        for index, card in enumerate(self.cards):
+            args += ["-device", f"{card},id=card{index},xres=1280,yres=800"]
         if self.seed:
             seed = self.dir / "seed"
             seed.mkdir()
@@ -197,11 +205,35 @@ class VM:
             run(iso, "-quiet", "-output", self.dir / "seed.iso", "-volid", "cidata", "-joliet", "-rock",
                 seed / "user-data", seed / "meta-data")
             args += ["-drive", f"file={self.dir}/seed.iso,if=virtio,media=cdrom"]
+        for index in range(self.disks):
+            path = self.dir / f"disk{index}.img"
+            run("truncate", "-s", "64M", path)
+            args += ["-drive", f"file={path},if=none,id=disk{index},format=raw,cache=unsafe",
+                     "-device", f"virtio-blk-pci,drive=disk{index},serial=disk{index}"]
+        if self.tpm:
+            args += self.start_tpm()
         # From e2e/qemu-modules.sh, where QEMU's graphics card isn't installed
         modules = {"QEMU_MODULE_DIR": str(STATE / "modules")} if (STATE / "modules").is_dir() else {}
         self.process = subprocess.Popen([str(a) for a in args], stdin=subprocess.DEVNULL, env=os.environ | modules)
         self.connect_qmp()
         self.wait_for("true", 180, 0.5)
+
+    def start_tpm(self):
+        state, control, own = self.dir / "tpm", self.dir / "tpm.sock", STATE / "swtpm"
+        state.mkdir()
+        installed = shutil.which("swtpm")
+        environment = {} if installed else {"LD_LIBRARY_PATH": f"{own}/lib:{own}/lib/swtpm"}
+        self.chip = subprocess.Popen(
+            [installed or own / "bin/swtpm", "socket", "--tpm2", "--tpmstate", f"dir={state}", "--ctrl",
+             f"type=unixio,path={control}", "--flags", "startup-clear", "--log", f"file={self.dir}/tpm.log"],
+            stdin=subprocess.DEVNULL, env=os.environ | environment)
+        deadline = time.monotonic() + 5
+        while not control.exists():
+            if self.chip.poll() is not None or time.monotonic() > deadline:
+                raise Failed("swtpm didn't start")
+            time.sleep(0.02)
+        return ["-chardev", f"socket,id=tpm,path={control}", "-tpmdev", "emulator,id=tpm0,chardev=tpm",
+                "-device", "tpm-crb,tpmdev=tpm0"]
 
     @classmethod
     def attach(cls, name):
@@ -220,6 +252,9 @@ class VM:
         if self.process and self.process.poll() is None:
             self.process.kill()
             self.process.wait()
+        if self.chip:
+            self.chip.kill()
+            self.chip.wait()
         subprocess.run([*self.ssh_command(), "-O", "exit", "arch@127.0.0.1"], capture_output=True) if self.process else None
         with contextlib.suppress(FileNotFoundError):
             self.disk.unlink()
@@ -302,6 +337,7 @@ class VM:
                 return answer["return"]
             if "error" in answer:
                 raise Failed(f"{name}: {answer['error']['desc']}")
+            self.events.append(answer.get("event"))
 
     def press(self, *keys, hold=30):
         """Presses keys together, by QEMU's names for them."""
@@ -322,9 +358,9 @@ class VM:
             time.sleep(0.05)
             self.command("input-send-event", events=[{"type": "btn", "data": {"button": button, "down": down}}])
 
-    def screen(self, name="screen"):
+    def screen(self, name="screen", card=0):
         path = self.dir / f"{name}.ppm"
-        self.command("screendump", filename=str(path))
+        self.command("screendump", filename=str(path), device=f"card{card}")
         return Screen(path)
 
     def png(self, path):

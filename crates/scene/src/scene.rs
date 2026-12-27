@@ -16,7 +16,7 @@ use greetlock_render::text::{self, Fonts, Style, Text};
 use greetlock_render::{Bitmap, Op, Rect};
 
 use crate::config::{
-    Action, Anchor, Animation, Color, Config, Gradient, Input, Label, Mode, Place, SCREENSHOT,
+    Action, Anchor, Animation, Bar, Color, Config, Gradient, Input, Label, Mode, Place, SCREENSHOT,
     Shadow,
 };
 use crate::images::Images;
@@ -29,14 +29,20 @@ pub struct State {
     /// What the commands of the labels printed, by the position of the label in the config
     pub commands: Vec<String>,
     pub field: Field,
+    /// How far the boot is, from 0 to 1, if that is known
+    pub progress: Option<f32>,
     pub time: LocalTime,
 }
 
 /// The password field.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Field {
+    /// Nobody asks for anything
+    pub hidden: bool,
     /// How many characters were typed
     pub typed: usize,
+    /// What was typed, for somebody who wants to see it
+    pub shown: Option<String>,
     /// How often a key changed what was typed
     pub strokes: usize,
     pub status: Status,
@@ -93,6 +99,7 @@ enum Kind {
     Shape,
     Image,
     Label(Cached),
+    Bar,
     Input(Box<InputView>),
 }
 
@@ -116,6 +123,7 @@ impl OutputName {
 }
 
 impl Scene {
+    #[must_use]
     pub fn new(config: &Rc<Config>, mode: Mode, output: &OutputName) -> Self {
         let shown = |wanted: &Option<String>, only: Option<Mode>| {
             output.is(wanted.as_deref()) && only.is_none_or(|m| m == mode)
@@ -165,9 +173,20 @@ impl Scene {
                 ));
             }
         }
+        for (index, w) in config.bar.iter().enumerate() {
+            if mode == Mode::Splash && output.is(w.output.as_deref()) {
+                widgets.push((
+                    w.z,
+                    Widget {
+                        kind: Kind::Bar,
+                        index,
+                    },
+                ));
+            }
+        }
         for (index, w) in config.input.iter().enumerate() {
             if shown(&w.output, w.mode) {
-                let view = Box::new(InputView::new(w));
+                let view = Box::default();
                 widgets.push((
                     w.z,
                     Widget {
@@ -190,11 +209,13 @@ impl Scene {
     }
 
     /// Whether the next frame will differ from the last one even if the state stays the same.
+    #[must_use]
     pub fn is_animating(&self) -> bool {
         self.animating
     }
 
     /// What a click there does.
+    #[must_use]
     pub fn action_at(&self, x: f32, y: f32) -> Option<Action> {
         let hit = self
             .clickable
@@ -205,6 +226,7 @@ impl Scene {
     }
 
     /// When a text with the time in it changes next.
+    #[must_use]
     pub fn next_change(&self, time: &LocalTime) -> Option<Duration> {
         let labels = self.widgets.iter().filter_map(|w| match w.kind {
             Kind::Label(_) => self.config.label.get(w.index),
@@ -244,6 +266,13 @@ impl Scene {
                         &mut ops,
                     )
                 }),
+                Kind::Bar => {
+                    let (bar, done) = (config.bar.get(widget.index), state.progress);
+                    if let (Some(bar), Some(done)) = (bar, done) {
+                        draw_bar(bar, done, size, &mut ops);
+                    }
+                    None
+                }
                 Kind::Input(view) => {
                     if let Some(input) = config.input.get(widget.index) {
                         self.animating |=
@@ -310,6 +339,27 @@ fn background(config: &Config, index: usize, size: Size, tools: &mut Tools, ops:
                 clip: None,
             });
         }
+    }
+}
+
+fn draw_bar(bar: &Bar, done: f32, size: Size, ops: &mut Vec<Op>) {
+    let (width, height) = (size.width as f32, size.height as f32);
+    let (width, height) = (
+        bar.width.resolve(width, size.scale),
+        bar.height.resolve(height, size.scale),
+    );
+    let whole = place(bar.at, width, height, size);
+    let radius = bar.radius.resolve(whole.width, whole.height, size.scale);
+    // Never narrower than its round ends
+    let done = (whole.width * done.clamp(0.0, 1.0)).max(radius * 2.0);
+    for (width, color) in [(whole.width, bar.color), (done, bar.done_color)] {
+        ops.push(Op::Box {
+            rect: Rect::new(whole.x, whole.y, width, whole.height),
+            radius,
+            color,
+            border: 0.0,
+            border_color: Gradient::solid(color),
+        });
     }
 }
 
@@ -535,6 +585,7 @@ impl<T: Mix> Tween<T> {
 }
 
 /// How much of the time of an animation is over, from 0 to 1.
+#[must_use]
 pub fn progress(animation: Animation, elapsed: Duration) -> f32 {
     if animation.ms == 0 {
         return 1.0;
@@ -543,6 +594,7 @@ pub fn progress(animation: Animation, elapsed: Duration) -> f32 {
 }
 
 /// How far an animation is at a time: y at x of the cubic Bézier curve from (0, 0) to (1, 1).
+#[must_use]
 pub fn ease([x1, y1, x2, y2]: [f32; 4], x: f32) -> f32 {
     let at = |a: f32, b: f32, t: f32| {
         let u = 1.0 - t;
@@ -560,21 +612,15 @@ pub fn ease([x1, y1, x2, y2]: [f32; 4], x: f32) -> f32 {
     at(y1, y2, f32::midpoint(low, high))
 }
 
+/// The first picture is of how things are, not of the way there: a display can appear when half of a password is typed.
+#[derive(Default)]
 struct InputView {
-    dots: Tween<f32>,
-    border: Tween<Gradient>,
+    dots: Option<Tween<f32>>,
+    border: Option<Tween<Gradient>>,
     text: Cached,
 }
 
 impl InputView {
-    fn new(input: &Input) -> Self {
-        Self {
-            dots: Tween::new(0.0),
-            border: Tween::new(input.border_color),
-            text: Cached::default(),
-        }
-    }
-
     /// Returns whether it is still moving.
     fn draw(
         &mut self,
@@ -588,6 +634,10 @@ impl InputView {
     ) -> bool {
         let scale = size.scale;
         let field = &state.field;
+        if field.hidden {
+            (self.dots, self.border) = (None, None);
+            return false;
+        }
         let rect = place(
             input.at,
             input.width.resolve(size.width as f32, scale),
@@ -599,7 +649,8 @@ impl InputView {
 
         let animations = &config.animation;
         let target = border_color(input, field);
-        let (border_color, coloring) = self.border.to(target, animations.colors, tools.now);
+        let border_tween = self.border.get_or_insert_with(|| Tween::new(target));
+        let (border_color, coloring) = border_tween.to(target, animations.colors, tools.now);
         if let Some(shadow) = input.shadow {
             ops.push(shadow_op(shadow, rect, radius, scale));
         }
@@ -616,14 +667,22 @@ impl InputView {
         let room = (inside.width - radius.max(inside.height * 0.4)).max(1.0);
         let hidden =
             input.hide_length || (field.status == Status::Checking && !input.check_text.is_empty());
-        let typed = if hidden { 0 } else { field.typed };
-        let (dots, typing) = self.dots.to(typed as f32, animations.dots, tools.now);
+        let shown = field.shown.as_deref().filter(|shown| !shown.is_empty());
+        let typed = match shown {
+            None if !hidden => field.typed,
+            _ => 0,
+        };
+        let dots = self.dots.get_or_insert_with(|| Tween::new(typed as f32));
+        let (dots, typing) = dots.to(typed as f32, animations.dots, tools.now);
         draw_dots(input, inside, room, dots, ops);
 
         let quiet = input.hide_length && field.typed > 0 && field.status != Status::Checking;
         let template = if quiet { "" } else { field_text(input, state) };
         template::expand(text, template, &state.variables, &state.time);
-        let opacity = if *text == input.check_text {
+        if let Some(shown) = shown {
+            shown.clone_into(text);
+        }
+        let opacity = if shown.is_some() || *text == input.check_text {
             1.0
         } else {
             1.0 - dots.min(1.0)
@@ -750,6 +809,7 @@ mod tests {
             },
             commands: Vec::new(),
             field: Field::default(),
+            progress: None,
             time: LocalTime::utc(Duration::from_secs(1_798_275_907)),
         }
     }
@@ -778,7 +838,7 @@ mod tests {
             Self {
                 scene: Scene::new(&config, Mode::Lock, &output),
                 state: state(),
-                fonts: Fonts::new(),
+                fonts: Fonts::new(greetlock_fontconfig::find),
                 images: Images::for_tests(),
                 now: Instant::now(),
             }
@@ -811,6 +871,18 @@ mod tests {
             panic!("nothing drawn");
         };
         assert_eq!((*rect, color.a), (SIZE.rect(), 1.0));
+    }
+
+    #[test]
+    fn the_first_picture_does_not_move() {
+        let mut stage = Stage::new("[[input]]");
+        stage.state.field.typed = 3;
+        let first = stage.draw(0);
+        assert!(!stage.scene.is_animating());
+        assert!(stage.draw(1000) == first);
+        stage.state.field.typed = 4;
+        stage.draw(0);
+        assert!(stage.scene.is_animating());
     }
 
     #[test]

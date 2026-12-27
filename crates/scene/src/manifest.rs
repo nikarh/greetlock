@@ -1,0 +1,95 @@
+//! What was worked out when the initramfs was built, as it has no fontconfig and none of xkb's files.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// Where the splash keeps how long the last boots took. The image has a copy, for as long as the disk is locked.
+pub const BOOTS: &str = "/var/lib/greetlock-splash/boots.toml";
+pub const DIRECTORY: &str = "/usr/lib/greetlock-splash";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Manifest {
+    pub font: Vec<Font>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Font {
+    pub family: String,
+    pub weight: u16,
+    pub file: PathBuf,
+    pub index: u32,
+}
+
+thread_local! {
+    static FONTS: RefCell<Vec<Font>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Manifest {
+    #[must_use]
+    pub fn load(directory: &Path) -> Self {
+        let read = std::fs::read_to_string(directory.join("manifest.toml"))
+            .map_err(|error| error.to_string())
+            .and_then(|text| toml::from_str(&text).map_err(|error| error.to_string()));
+        read.unwrap_or_else(|error| {
+            tracing::error!("there will be no text: {error}");
+            Self::default()
+        })
+    }
+
+    pub fn use_fonts(self) {
+        FONTS.set(self.font);
+    }
+}
+
+/// For `Fonts`.
+#[must_use]
+pub fn find(family: &str, weight: u16, characters: &[char]) -> Option<(PathBuf, u32)> {
+    if !characters.is_empty() {
+        return None;
+    }
+    FONTS.with_borrow(|fonts| {
+        let same = |f: &&Font| f.family == family;
+        let exact = fonts.iter().find(|f| same(f) && f.weight == weight);
+        let font = exact
+            .or_else(|| fonts.iter().find(same))
+            .or_else(|| fonts.first())?;
+        Some((font.file.clone(), font.index))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn any_font_is_better_than_none() {
+        assert_eq!(find("Sans", 400, &[]), None);
+        let font = |family: &str, weight, file: &str| Font {
+            family: family.into(),
+            weight,
+            file: file.into(),
+            index: 0,
+        };
+        let manifest = Manifest {
+            font: vec![
+                font("Sans", 400, "/a"),
+                font("Sans", 700, "/b"),
+                font("Mono", 400, "/c"),
+            ],
+        };
+        let text = toml::to_string(&manifest).unwrap();
+        assert_eq!(toml::from_str::<Manifest>(&text).unwrap(), manifest);
+        manifest.use_fonts();
+        for (family, weight, file) in [
+            ("Sans", 700, "/b"),
+            ("Sans", 500, "/a"),
+            ("Mono", 700, "/c"),
+            ("Serif", 400, "/a"),
+        ] {
+            assert_eq!(find(family, weight, &[]), Some((file.into(), 0)));
+        }
+    }
+}
