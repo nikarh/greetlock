@@ -2,11 +2,12 @@
 //! always leaves this session locked, and their password is only ever typed into a program that runs as them or into
 //! the login screen, never into one of this user.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
+use std::time::Duration;
 
 use greetlock_bus::Path;
 use greetlock_bus::arg::{OwnedFd, PropMap, Variant, prop_cast};
@@ -235,6 +236,34 @@ pub fn watch_lock_requests(lock: impl Fn()) -> Result<()> {
     }
 }
 
+    /// Until `CanHibernate` comes again it may sleep without a word
+    Unknown,
+}
+
+/// Connects again when that is lost.
+pub fn watch_sleep(say: impl Fn(Sleep)) {
+    const PAUSE: Duration = Duration::from_millis(250);
+    const LONGEST: Duration = Duration::from_secs(60);
+    let (mut pause, mut told) = (PAUSE, false);
+    loop {
+        let known = Cell::new(false);
+        let watched = follow_sleep(|sleep| {
+            known.set(true);
+            say(sleep);
+        });
+        if known.get() {
+            say(Sleep::Unknown);
+            (pause, told) = (PAUSE, false);
+        }
+        if let Err(error) = watched
+            && !told
+        {
+            tracing::warn!("can't tell when the machine sleeps, trying again: {error}");
+            told = true;
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(LONGEST);
+    }
 pub enum Sleep {
     /// Whether the machine can hibernate
     CanHibernate(bool),
@@ -246,7 +275,7 @@ pub enum Sleep {
 /// Only returns when it doesn't work any more.
 ///
 /// logind refuses to hibernate if the kernel can't at that moment, without telling anybody that it was asked to.
-pub fn watch_sleep(say: impl Fn(Sleep)) -> Result<()> {
+fn follow_sleep(say: impl Fn(Sleep)) -> Result<()> {
     let mut bus = Bus::connect()?;
     bus.subscribe(SERVICE, MANAGER, "PrepareForSleep")?;
     loop {

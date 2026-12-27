@@ -645,12 +645,7 @@ impl Core {
     pub fn watch_sleep(&self) {
         let mailbox = self.mailbox.clone();
         std::thread::spawn(move || {
-            let say = |sleep| mailbox.send(Message::Sleep(sleep));
-            if let Err(error) = login1::watch_sleep(say) {
-                tracing::warn!("can't tell when the machine sleeps: {error}");
-                say(Sleep::CanHibernate(true));
-                say(Sleep::Over);
-            }
+            login1::watch_sleep(|sleep| mailbox.send(Message::Sleep(sleep)));
         });
     }
 
@@ -668,6 +663,11 @@ impl Core {
                 self.forget_typed();
             }
             Sleep::Over => (self.asleep, self.delay) = (false, None),
+            // Nobody would say when it has to be forgotten
+            Sleep::Unknown => {
+                (self.asleep, self.delay) = (false, None);
+                self.forget_typed();
+            }
         }
     }
 

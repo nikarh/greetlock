@@ -258,6 +258,48 @@ def hibernating_waits_for_who_checks(d):
         d.unlock()
 
 
+# Shuts down the connections to the system bus, as if the bus had ended them
+CUT_BUS = """
+import ctypes, os, socket, sys
+libc = ctypes.CDLL(None)
+handle = os.pidfd_open(int(sys.argv[1]))
+found = 0
+for number in os.listdir(f"/proc/{sys.argv[1]}/fd"):
+    copy = libc.syscall(438, handle, int(number), 0)  # pidfd_getfd
+    if copy < 0:
+        continue
+    try:
+        connection = socket.socket(fileno=copy)
+        if "system_bus_socket" in str(connection.getpeername()):
+            connection.shutdown(socket.SHUT_RDWR)
+            found += 1
+    except OSError:
+        pass
+print(found)
+"""
+
+
+@test("bus", keeps_clean=False)
+def without_the_bus_for_a_moment_nothing_typed_is_stored(d):
+    d.vm.write("/opt/e2e/cut_bus.py", CUT_BUS)
+    held = "systemd-inhibit --list | grep -q 'greetlock.*sleep'"
+    with hibernation(d):
+        d.lock()
+        d.vm.wait_for(held, 5)
+        d.vm.type("qzjxkvbpwm")
+        expect(copies(d, "qzjxkvbpwm") == 1, "it should be in memory once, or this finds nothing")
+        cut = d.vm.root(f"python3 -I /opt/e2e/cut_bus.py {d.processes()[1]}")
+        expect(cut != "0", "it had no connection")
+        time.sleep(0.5)
+        expect(copies(d, "qzjxkvbpwm") == 0, "it stays, and nobody would wipe it before the machine sleeps")
+        # It is told again when that happens
+        d.vm.wait_for(held, 10)
+        d.vm.type("kfhwqpzmtb")
+        hibernate(d)
+        d.assert_locked()
+        d.unlock()
+
+
 @test("security")
 def crashes_leave_no_core(d):
     d.vm.root("ulimit -c unlimited; echo '/tmp/core.%p' > /proc/sys/kernel/core_pattern")
