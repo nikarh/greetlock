@@ -246,6 +246,19 @@ def hibernating_works_and_stores_no_password(d):
 
 
 @test("security")
+def hibernating_waits_for_who_checks(d):
+    with hibernation(d):
+        d.lock()
+        with slow(d, "greetlock"):
+            d.vm.type("kfhwqpzmtb")
+            d.vm.press("ret")
+            time.sleep(0.5)
+            hibernate(d)
+        d.assert_locked()
+        d.unlock()
+
+
+@test("security")
 def crashes_leave_no_core(d):
     d.vm.root("ulimit -c unlimited; echo '/tmp/core.%p' > /proc/sys/kernel/core_pattern")
     d.lock()
