@@ -74,6 +74,8 @@ packages:
 runcmd:
 {logins}
   - systemctl set-default multi-user.target
+  # sshd waits for the time from the internet otherwise, more than a minute if no server answers
+  - systemctl mask systemd-time-wait-sync.service systemd-timesyncd.service
   # Provisioned once: later boots of the image don't run cloud-init again
   - touch /etc/cloud/cloud-init.disabled
   - touch /var/lib/greetlock-e2e-ready
