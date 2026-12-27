@@ -1435,7 +1435,7 @@ def only_one_login_screen_waits(d):
     d.wait_for_agent("carol")
 
 
-# The theme "faces", where the mouse can do everything
+# The theme "dusk", where the mouse can do everything
 
 PICTURE = (0.5, 0.765)
 HINT = (0.5, 0.889)
@@ -1466,22 +1466,22 @@ def says_why(screen):
     return sum(sum(screen.at(x, y)) > 500 for x, y in places) > 5
 
 
-def faces(login=True):
+def dusk(login=True):
     def prepare(d):
         # The background of the tests goes over the one of the theme
-        d.config = config("faces") + '\n[[background]]\ncolor = "#1e1f29"\n'
+        d.config = config("dusk") + '\n[[background]]\ncolor = "#1e1f29"\n'
         d.start(login)
 
     return prepare
 
 
-@test("faces", keeps_clean=False, prepare=faces())
+@test("dusk", keeps_clean=False, prepare=dusk())
 def unlocks_with_the_mouse(d):
     d.lock()
     d.wait(rests, 5, "there is more than the picture and the name")
     d.vm.click(*PICTURE)
     d.wait(lists, 5, "there is no list")
-    d.vm.png(d.vm.dir / "faces-list.png")
+    d.vm.png(d.vm.dir / "dusk-list.png")
     d.vm.click(*BESIDE)
     d.wait(rests, 5, "the list is still there")
     d.vm.click(*HINT)
@@ -1492,7 +1492,7 @@ def unlocks_with_the_mouse(d):
     d.wait_for_desktop()
 
 
-@test("faces", keeps_clean=False, prepare=faces())
+@test("dusk", keeps_clean=False, prepare=dusk())
 def the_first_key_counts(d):
     d.lock()
     d.enter("wrong")
@@ -1510,7 +1510,7 @@ def the_first_key_counts(d):
     d.unlock()
 
 
-@test("faces", keeps_clean=False, prepare=faces())
+@test("dusk", keeps_clean=False, prepare=dusk())
 def switches_with_two_clicks(d):
     d.lock()
     # What was typed for one isn't for the other
@@ -1535,7 +1535,7 @@ def switches_with_two_clicks(d):
     d.unlock()
 
 
-@test("faces", keeps_clean=False, prepare=faces())
+@test("dusk", keeps_clean=False, prepare=dusk())
 def the_list_leads_back_to_a_locked_session(d):
     d.lock()
     d.vm.press("down")
@@ -1551,7 +1551,7 @@ def the_list_leads_back_to_a_locked_session(d):
     d.unlock()
 
 
-@test("faces", keeps_clean=False, prepare=faces())
+@test("dusk", keeps_clean=False, prepare=dusk())
 def a_finger_without_the_field(d):
     with_fingerprint(d)
     with Reader(d.vm) as reader:
@@ -1565,7 +1565,7 @@ def a_finger_without_the_field(d):
         d.wait_for_desktop()
 
 
-@test("faces", keeps_clean=False, prepare=faces(login=False))
+@test("dusk", keeps_clean=False, prepare=dusk(login=False))
 def logs_in_with_the_mouse(d):
     d.wait(lists, 5, "the login screen doesn't show who there is")
     d.vm.click(*FACES[1])
@@ -1583,21 +1583,21 @@ def logs_in_with_the_mouse(d):
     expect('user = "carol"' in d.vm.root("cat /var/lib/greetlock/state.toml"), "carol isn't remembered")
 
 
-@test("faces", keeps_clean=False, prepare=lambda d: None)
+@test("dusk", keeps_clean=False, prepare=lambda d: None)
 def more_users_than_fit(d):
     names = [f"guest{i}" for i in range(1, 12)]
     d.vm.root("; ".join(f"useradd -m {name}; echo {name}:{name}-pass | chpasswd" for name in names))
     try:
-        faces(login=False)(d)
+        dusk(login=False)(d)
         d.wait(lists, 5, "the login screen doesn't show who there is")
-        d.vm.png(d.vm.dir / "faces-many.png")
+        d.vm.png(d.vm.dir / "dusk-many.png")
         first = d.vm.screen().at(*FACES[0])
         # Seven are shown. The arrow at the right end shows the next seven, and the wheel the last ones, but not around
         d.vm.click(0.5 + 3.5 * 0.108 + 0.0145, 0.765)
         d.vm.scroll(20)
         d.wait(lambda screen: screen.at(*FACES[0]) != first, 5, "it shows the same users")
         time.sleep(0.5)
-        d.vm.png(d.vm.dir / "faces-many-last.png")
+        d.vm.png(d.vm.dir / "dusk-many-last.png")
         d.vm.press("ret")
         d.wait(asks, 5, "there is no field")
         d.vm.type(f"{names[-1]}-pass")
@@ -1684,7 +1684,7 @@ def standby_locks_while_a_disk_hangs(d):
     d.vm.root("pkill -x greetlock")
 
 
-def shader(background, theme="faces", source=CLOCK):
+def shader(background, theme="dusk", source=CLOCK):
     def prepare(d):
         d.vm.write("/etc/greetlock/test.frag", source)
         d.vm.root("modprobe -r test_power; modprobe test_power ac_online=on battery_status=charging")
@@ -1774,14 +1774,14 @@ def a_background_can_always_move(d):
 
 
 @test("shader", keeps_clean=False, prepare=shader('shader = "glow"\nanimate = "never"'))
-def the_lights_of_faces_start_as_the_picture(d):
+def the_lights_of_dusk_start_as_the_picture(d):
     places = [(x / 20, y / 10) for x in range(20) for y in range(1, 10)]
     d.lock()
     time.sleep(1)
     moving = d.vm.screen()
     d.vm.png(d.vm.dir / "glow.png")
     d.unlock()
-    d.vm.write("/etc/greetlock/config.toml", config("faces"))
+    d.vm.write("/etc/greetlock/config.toml", config("dusk"))
     d.lock()
     time.sleep(1)
     still = d.vm.screen()
@@ -1812,7 +1812,7 @@ def a_broken_shader_locks_as_well(d):
 def the_login_screen_keeps_its_shaders(d):
     """The user of greetd has no home, where the driver would keep what it compiled."""
     d.vm.root("rm -rf /var/cache/greetlock/*")
-    d.config = config("faces") + '\n[[background]]\nshader = "glow"\n'
+    d.config = config("dusk") + '\n[[background]]\nshader = "glow"\n'
     d.wait_for_color = lambda *_: None
     with greeter_of(d):
         d.wait(lists, 20, "the login screen doesn't show who there is")

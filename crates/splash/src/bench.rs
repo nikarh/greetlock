@@ -291,7 +291,7 @@ fn login(report: &mut Report, theme: &str, more: &str) {
         bench.opacity = 1.0;
         samples
     });
-    if theme == "faces" {
+    if theme == "dusk" {
         report.frame(&format!("{name}: everybody appears"), || {
             bench.paced(120, FRAME, |bench, round| {
                 bench.state.stage = match round / 30 % 2 {
@@ -320,7 +320,7 @@ fn bench() {
     let picture = format!("[[background]]\npath = {wallpaper:?}\n");
     let avatars = format!("avatars = [{portrait:?}]\n");
     splash(&mut report, "default", &picture);
-    splash(&mut report, "faces", "");
+    splash(&mut report, "dusk", "");
     if report.wants_any("splash: the log") {
         let mut bench = Bench::new("", Mode::Splash);
         let line = |i: usize| {
@@ -352,6 +352,6 @@ fn bench() {
         });
     }
     login(&mut report, "default", &picture);
-    login(&mut report, "faces", &avatars);
+    login(&mut report, "dusk", &avatars);
     report.end();
 }
