@@ -1,7 +1,7 @@
 //! What was worked out when the initramfs was built, as it has no fontconfig and none of xkb's files.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -29,8 +29,8 @@ thread_local! {
 
 impl Manifest {
     #[must_use]
-    pub fn load() -> Self {
-        let read = std::fs::read_to_string(format!("{DIRECTORY}/manifest.toml"))
+    pub fn load(directory: &Path) -> Self {
+        let read = std::fs::read_to_string(directory.join("manifest.toml"))
             .map_err(|error| error.to_string())
             .and_then(|text| toml::from_str(&text).map_err(|error| error.to_string()));
         read.unwrap_or_else(|error| {

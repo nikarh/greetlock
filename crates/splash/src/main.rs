@@ -18,15 +18,17 @@ mod uevent;
 
 use std::io::Write;
 use std::os::unix::net::UnixDatagram;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 const HELP: &str = "\
 The boot splash of greetlock, started by systemd in the initramfs
 
-Usage: greetlock-splash [--console]
+Usage: greetlock-splash [--files DIRECTORY | --console]
 
 Options:
-  --console      Make the text console draw again, after the splash
+  --files DIRECTORY   What `greetlock splash-image` made, if it isn't in the image that this runs in
+  --console           Make the text console draw again, after the splash
   -h, --help
   -V, --version
 ";
@@ -51,7 +53,8 @@ fn main() -> ExitCode {
     if arguments.contains("--console") {
         return console();
     }
-    if help || version || !arguments.finish().is_empty() {
+    let files = arguments.opt_value_from_str::<_, PathBuf>("--files");
+    if help || files.is_err() || version || !arguments.finish().is_empty() {
         let text = if version {
             concat!("greetlock-splash ", env!("CARGO_PKG_VERSION"), "\n")
         } else {
@@ -60,10 +63,11 @@ fn main() -> ExitCode {
         let _ = std::io::stdout().write_all(text.as_bytes());
         return ExitCode::from(u8::from(!help && !version));
     }
+    let files = files.ok().flatten();
     if let Err(error) = greetlock_os::process::close_memory() {
         tracing::warn!("the memory stays open to root: {error}");
     }
-    let result = app::App::new().and_then(|mut app| {
+    let result = app::App::new(&files.unwrap_or_else(|| "/".into())).and_then(|mut app| {
         ready();
         app.run()
     });

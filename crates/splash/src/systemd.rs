@@ -304,7 +304,13 @@ impl Systemd {
                 let Ok(all) = answer.read1::<PropMap>() else {
                     return;
                 };
-                let names = ["JobRunningTimeoutUSec", "TimeoutStartUSec", "TimeoutUSec"];
+                let starts = ["JobRunningTimeoutUSec", "TimeoutStartUSec", "TimeoutUSec"];
+                let stops = ["TimeoutStopUSec", "TimeoutUSec"];
+                let names = if self.boot.needed().is_some() {
+                    starts.as_slice()
+                } else {
+                    stops.as_slice()
+                };
                 let limit = names
                     .iter()
                     .filter_map(|name| all.get(*name)?.0.as_u64())

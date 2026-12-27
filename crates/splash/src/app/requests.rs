@@ -39,9 +39,15 @@ impl App {
                 DONE
             }
             Request::HideMessage(text) => {
-                if self.state.variables.info == text {
-                    self.message("");
-                }
+                self.hide_message(&text);
+                DONE
+            }
+            Request::Mode(mode) => {
+                self.mode(&mode);
+                DONE
+            }
+            Request::Progress(percent) => {
+                self.percent(percent);
                 DONE
             }
             Request::NewRoot(path) => match new_root(Path::new(&path)) {
@@ -73,11 +79,7 @@ impl App {
                 self.quit();
                 DONE
             }
-            Request::Ping
-            | Request::Mode(_)
-            | Request::Progress(_)
-            | Request::Hide
-            | Request::Ignored(_) => DONE,
+            Request::Ping | Request::Hide | Request::Ignored(_) => DONE,
             // It never takes one
             Request::HasTerminal => REFUSED,
             Request::Unknown(command) => {
@@ -102,11 +104,6 @@ impl App {
         let mut prompt = Prompt::of_client(client, self.asked, pid, message);
         prompt.echo = echo;
         self.questions.push(prompt);
-    }
-
-    fn message(&mut self, text: &str) {
-        text.clone_into(&mut self.state.variables.info);
-        self.redraw();
     }
 
     pub(super) fn deactivate(&mut self) {

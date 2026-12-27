@@ -26,6 +26,12 @@ pub struct News {
     next: Option<Instant>,
     /// The boot is, and only greetd may still come
     done: bool,
+    /// The machine shuts down or updates instead of starting: in words, for as long as there is no message
+    doing: &'static str,
+    /// What somebody wants to have on the screen
+    message: String,
+    /// How far the updates are, in percent
+    percent: Option<u8>,
     /// No login screen will come
     pub hopeless: bool,
     /// The last words of what failed, by the name of the unit
@@ -46,7 +52,12 @@ impl App {
                     let jobs: HashSet<&str> = self.systemd.boot.units_with_jobs().collect();
                     self.times.real_system(&jobs);
                 }
-                Happened::Listed => {}
+                Happened::Listed => {
+                    if let Some(ending) = self.systemd.boot.ending() {
+                        self.news.percent = None;
+                        self.doing(ending);
+                    }
+                }
                 Happened::Hopeless => self.news.hopeless = true,
             }
         }
@@ -67,6 +78,52 @@ impl App {
         if waits && !self.systemd.greetd_comes() {
             self.over();
         }
+        self.news.next = Some(Instant::now());
+    }
+
+    fn doing(&mut self, what: &'static str) {
+        self.news.doing = what;
+        self.show_message();
+    }
+
+    pub(super) fn message(&mut self, text: &str) {
+        text.clone_into(&mut self.news.message);
+        self.show_message();
+    }
+
+    pub(super) fn hide_message(&mut self, text: &str) {
+        if self.news.message == text {
+            self.message("");
+        }
+    }
+
+    fn show_message(&mut self) {
+        let text = match self.news.message.as_str() {
+            "" => self.news.doing,
+            message => message,
+        };
+        if self.state.variables.info != text {
+            text.clone_into(&mut self.state.variables.info);
+            self.redraw();
+        }
+    }
+
+    /// By Plymouth's names.
+    pub(super) fn mode(&mut self, mode: &str) {
+        self.news.percent = None;
+        self.doing(match mode {
+            "shutdown" => "Shutting down",
+            "reboot" => "Restarting",
+            "updates" => "Installing updates, keep the computer on",
+            "system-upgrade" => "Upgrading the system, keep the computer on",
+            "firmware-upgrade" => "Updating the firmware, keep the computer on",
+            "system-reset" => "Resetting the system, keep the computer on",
+            _ => "",
+        });
+    }
+
+    pub(super) fn percent(&mut self, percent: u8) {
+        self.news.percent = Some(percent);
         self.news.next = Some(Instant::now());
     }
 
@@ -188,16 +245,16 @@ impl App {
         }
 
         // The bar and the field have the same place
-        let progress = self
-            .times
-            .progress(clock)
-            .filter(|_| self.state.field.hidden && !self.news.hopeless);
-        let (part, left) = match progress {
-            Some((part, left)) => {
+        let free = self.state.field.hidden && !self.news.hopeless;
+        let starting = self.news.doing.is_empty();
+        let progress = self.times.progress(clock).filter(|_| starting);
+        let (part, left) = match (self.news.percent, progress) {
+            (Some(percent), _) if free => (Some(u16::from(percent) * 10), format!("{percent} %")),
+            (None, Some((part, left))) if free => {
                 wake(BAR);
                 (Some(part), format!("{} s", left.as_millis().div_ceil(1000)))
             }
-            None => (None, String::new()),
+            _ => (None, String::new()),
         };
         let part = part.map(|part| f32::from(part) / 1000.0);
         if part != self.state.progress || left != self.state.variables.left {
@@ -233,7 +290,8 @@ impl App {
     /// Somebody else is on the screen now, or the console can be.
     pub(super) fn over(&mut self) {
         self.phase = Phase::Over;
-        let finished = self.in_real_system && !self.news.hopeless && !self.systemd.shell_comes();
+        let started = self.in_real_system && self.news.doing.is_empty();
+        let finished = started && !self.news.hopeless && !self.systemd.shell_comes();
         if finished && let Err(error) = self.times.save(Path::new(times::FILE), now()) {
             tracing::warn!("this boot can't be remembered: {error}");
         }

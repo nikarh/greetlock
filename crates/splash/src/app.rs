@@ -91,15 +91,17 @@ enum Phase {
 }
 
 impl App {
-    pub fn new() -> io::Result<Self> {
+    /// `files` is where `greetlock splash-image` has put what it needs, `/` in the initramfs.
+    pub fn new(files: &Path) -> io::Result<Self> {
         let config = Rc::new(Config::load_or_built_in(Path::new(config::PATH)));
-        Manifest::load().use_fonts();
-        let file = |name: &str| std::fs::read(format!("{}/{name}", manifest::DIRECTORY));
+        let files = files.join(manifest::DIRECTORY.trim_start_matches('/'));
+        Manifest::load(&files).use_fonts();
+        let file = |name: &str| std::fs::read(files.join(name));
         let mut keys = Keys::with_compose(file("compose").ok().as_deref());
         let keymap = file("keymap").ok().and_then(|k| String::from_utf8(k).ok());
         if !keymap.is_some_and(|keymap| keys.set_keymap(keymap)) {
             // The console's prompt can still be typed into, as long as the keyboards aren't taken away from it
-            return Err(io::Error::other("the image has no keymap that can be used"));
+            return Err(io::Error::other("there is no keymap that can be used"));
         }
         // First listen and then look, so that nothing falls in between
         let uevents = Uevents::new()?;

@@ -1,0 +1,19 @@
+[Unit]
+Description=Shutdown splash
+Documentation=https://github.com/nikarh/greetlock/blob/main/docs/boot-splash.md
+DefaultDependencies=no
+ConditionKernelCommandLine=!greetlock.splash=0
+ConditionKernelCommandLine=!plymouth.enable=0
+ConditionVirtualization=!container
+# What was on the screen stops first. For the sessions see session-.scope.d
+After=greetd.service display-manager.service getty@tty1.service
+Before=systemd-poweroff.service systemd-reboot.service systemd-halt.service systemd-kexec.service
+
+[Service]
+Type=notify
+RuntimeDirectory=greetlock-splash
+ExecStartPre=/usr/bin/greetlock splash-image /run/greetlock-splash
+ExecStart=/usr/bin/greetlock-splash --files /run/greetlock-splash
+
+[Install]
+WantedBy=poweroff.target reboot.target halt.target kexec.target

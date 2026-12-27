@@ -126,6 +126,22 @@ impl Boot {
         self.jobs.values().map(|job| job.unit.as_str())
     }
 
+    /// What the machine is doing if it isn't starting.
+    pub fn ending(&self) -> Option<&'static str> {
+        let starting = |unit: &str| {
+            let mut jobs = self.jobs.values();
+            jobs.any(|job| job.kind == Kind::Start && job.unit == unit)
+        };
+        let restarts = ["reboot.target", "kexec.target", "soft-reboot.target"];
+        if restarts.into_iter().any(starting) {
+            Some("Restarting")
+        } else if ["poweroff.target", "halt.target"].into_iter().any(starting) {
+            Some("Shutting down")
+        } else {
+            None
+        }
+    }
+
     fn description<'a>(&'a self, unit: &'a str) -> &'a str {
         let known = self.units.get(unit).map(|u| u.description.as_str());
         known.filter(|d| !d.is_empty()).unwrap_or(unit)
