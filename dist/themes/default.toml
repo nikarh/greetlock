@@ -53,6 +53,7 @@ font_size = 21
 placeholder = "Password"
 fail_text = "{error}"
 switch_text = "Enter to switch to {name}"
+shake = 16
 
 # The keyboard layout, when it isn't the first one
 

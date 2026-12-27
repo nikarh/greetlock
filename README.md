@@ -266,7 +266,7 @@ All but the background have `at = { anchor = "bottom", x = 0, y = "12%" }`: the 
 - **users**: who logs in, and everybody side by side while that is chosen. `size` of the pictures, `step` from one to
   the next, `columns` (how many are shown at once, at most), `selected_color`, `hover_color`, `mark_color` (who is logged
   in), `font`, `font_size`, `weight`, `color`, `shadow`.
-- **button**: `icon` (`power-off`, `reboot`, `suspend`, `submit`, `caps-lock`, `check`, `previous`, `next`, `lock`) in a circle, `size`, `icon_color`,
+- **button**: `icon` (`power-off`, `reboot`, `suspend`, `submit`, `caps-lock`, `check`, `previous`, `next`, `lock`, `keyboard`) in a circle, `size`, `icon_color`,
   `color`, `hover_color`.
 - **label**: `text`, or `command = ["program", "argument"]` every `interval` seconds, `font`, `size`, `weight`, `color`,
   `align`, `shadow`.

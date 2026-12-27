@@ -40,9 +40,18 @@ weight = 700
 color = "#ffffffe6"
 shadow = { size = 12, color = "#00000026" }
 
+# The keyboard layout. The icon is at the edge, so it stays where it is with a longer name
+
+[[button]]
+icon = "keyboard"
+at = { anchor = "top-right", x = 14, y = 3 }
+size = 40
+icon_color = "#ffffffd9"
+color = "#00000000"
+
 [[label]]
 text = "{layout}"
-at = { anchor = "top-right", x = 24, y = 14 }
+at = { anchor = "top-right", x = 48, y = 14 }
 size = 15
 weight = 500
 color = "#ffffffd9"

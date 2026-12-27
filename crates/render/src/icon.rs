@@ -19,6 +19,7 @@ pub enum Icon {
     Previous,
     Next,
     Lock,
+    Keyboard,
 }
 
 /// In a square of 24. Angles are in turns, clockwise from the right.
@@ -91,6 +92,20 @@ impl Icon {
                     Block((6.2, 11.8), (17.8, 19.0)),
                 ],
                 2.2,
+            ),
+            Self::Keyboard => (
+                &[
+                    Line((3.0, 5.8), (21.0, 5.8)),
+                    Line((21.0, 5.8), (21.0, 18.2)),
+                    Line((21.0, 18.2), (3.0, 18.2)),
+                    Line((3.0, 18.2), (3.0, 5.8)),
+                    Line((6.9, 9.9), (7.1, 9.9)),
+                    Line((10.2, 9.9), (10.4, 9.9)),
+                    Line((13.6, 9.9), (13.8, 9.9)),
+                    Line((16.9, 9.9), (17.1, 9.9)),
+                    Line((8.4, 14.2), (15.6, 14.2)),
+                ],
+                1.7,
             ),
             Self::Previous => (
                 &[
@@ -186,6 +201,7 @@ mod tests {
             Icon::Previous,
             Icon::Next,
             Icon::Lock,
+            Icon::Keyboard,
         ] {
             for size in [12_usize, 24, 61] {
                 let bitmap = icon.draw(size as u32, white);
