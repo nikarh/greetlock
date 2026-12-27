@@ -3,7 +3,8 @@
 use greetlock_render::style::{Align, Color, Gradient};
 use greetlock_render::text::{Fonts, Style};
 use greetlock_render::{Op, Rect};
-use greetlock_scene::scene::{Size, State};
+use greetlock_scene::scene::{Size, State, Status};
+use zeroize::Zeroizing;
 
 use crate::journal::Journal;
 
@@ -13,13 +14,24 @@ const EDGE: f32 = 16.0;
 const TEXT: Color = Color::new(200, 200, 200, 255);
 const LOUD: Color = Color::new(255, 255, 255, 255);
 
+/// With room for all of it from the start: a text that grows leaves copies behind.
+fn asked(prompt: &str, typed: &str) -> Zeroizing<String> {
+    let parts = [prompt, ": ", typed];
+    let length = parts.iter().map(|part| part.len()).sum();
+    let mut text = Zeroizing::new(String::with_capacity(length));
+    for part in parts {
+        text.push_str(part);
+    }
+    text
+}
+
 pub fn draw(journal: &Journal, state: &State, size: Size, fonts: &mut Fonts) -> Vec<Op> {
     let scale = size.scale;
     #[allow(clippy::cast_precision_loss)]
     let (width, height) = (size.width as f32, size.height as f32);
     let screen = Rect::new(0.0, 0.0, width, height);
     let mut ops = vec![Op::fill(screen, Color::new(0, 0, 0, 255))];
-    let mut write = |text: &str, y: f32, color: Color| {
+    let mut write = |text: &str, y: f32, color: Color, private: bool| {
         if text.trim().is_empty() {
             return;
         }
@@ -31,7 +43,11 @@ pub fn draw(journal: &Journal, state: &State, size: Size, fonts: &mut Fonts) -> 
             align: Align::Left,
             shadow: None,
         };
-        let drawn = fonts.draw(text, &style);
+        let drawn = if private {
+            fonts.draw_private(text, &style)
+        } else {
+            fonts.draw(text, &style)
+        };
         let (w, h) = drawn.bitmap.size();
         ops.push(Op::Image {
             bitmap: drawn.bitmap,
@@ -50,24 +66,19 @@ pub fn draw(journal: &Journal, state: &State, size: Size, fonts: &mut Fonts) -> 
     let mut y = bottom;
     for line in lines.iter().rev() {
         y -= LINE * scale;
-        write(line, y, TEXT);
+        write(line, y, TEXT, false);
     }
     let field = &state.field;
-    let question = if field.hidden {
-        "Escape: back".to_owned()
-    } else {
-        let typed = match &field.shown {
-            Some(shown) => shown.clone(),
-            None => "•".repeat(field.typed),
-        };
-        let wrong = &state.variables.error;
-        match field.status {
-            greetlock_scene::scene::Status::Failed => wrong.clone(),
-            greetlock_scene::scene::Status::Checking => "…".into(),
-            _ => format!("{}: {typed}", state.variables.prompt),
-        }
+    let (dots, prompt) = ("•".repeat(field.typed), &state.variables.prompt);
+    let typed = field.shown.as_deref().unwrap_or(&dots);
+    let question = match field.status {
+        _ if field.hidden => "Escape: back",
+        Status::Failed => &state.variables.error,
+        Status::Checking => "…",
+        _ => &asked(prompt, typed),
     };
-    write(&question, bottom + LINE * scale / 2.0, LOUD);
+    let private = field.shown.is_some();
+    write(question, bottom + LINE * scale / 2.0, LOUD, private);
     let above = Rect::new(0.0, bottom, width, scale.max(1.0)).round();
     ops.push(Op::Box {
         rect: above,

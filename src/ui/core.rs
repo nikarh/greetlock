@@ -142,6 +142,8 @@ pub struct Core {
     pub secret: Secret,
     /// Or about to be. Nothing is typed
     asleep: bool,
+    /// The machine waits with that until this is gone
+    delay: Option<bus::arg::OwnedFd>,
     pub auth: Auth,
     pub people: People,
     /// What PAM or greetd said besides the result
@@ -210,6 +212,7 @@ impl Core {
             },
             secret: Secret::new(),
             asleep: false,
+            delay: None,
             auth,
             people,
             said: String::new(),
@@ -642,28 +645,39 @@ impl Core {
     pub fn watch_sleep(&self) {
         let mailbox = self.mailbox.clone();
         std::thread::spawn(move || {
-            let say = |sleep| mailbox.send(Message::Sleep(sleep));
-            if let Err(error) = login1::watch_sleep(say) {
-                tracing::warn!("can't tell when the machine sleeps: {error}");
-                say(Sleep::CanHibernate(true));
-                say(Sleep::Over);
-            }
+            login1::watch_sleep(|sleep| mailbox.send(Message::Sleep(sleep)));
         });
     }
 
     /// Nothing that was typed gets into the picture of the memory that hibernating writes to the disk. Memory that can't
     /// get there would do that too, but keep the machine from hibernating.
+    ///
+    /// PAM, or greetd, has it for as long as it checks. The machine sleeps once that is over, see `auth_event`, or when
+    /// logind doesn't wait any longer.
     pub fn sleep(&mut self, sleep: Sleep) {
         match sleep {
             Sleep::CanHibernate(can) => self.secret.set_unreachable(!can),
             Sleep::Soon(delay) => {
                 self.asleep = true;
-                self.secret.clear();
-                self.state.field.typed = 0;
-                drop(delay);
+                self.delay = self.is_checking().then_some(delay);
+                self.forget_typed();
             }
-            Sleep::Over => self.asleep = false,
+            Sleep::Over => (self.asleep, self.delay) = (false, None),
+            // Nobody would say when it has to be forgotten
+            Sleep::Unknown => {
+                (self.asleep, self.delay) = (false, None);
+                self.forget_typed();
+            }
         }
+    }
+
+    fn forget_typed(&mut self) {
+        self.secret.clear();
+        self.state.field.typed = 0;
+    }
+
+    fn is_checking(&self) -> bool {
+        self.phase == Phase::Locked && self.state.field.status == Status::Checking
     }
 
     pub fn key(&mut self, key: Key) {
@@ -939,6 +953,9 @@ impl Core {
                 self.remember();
                 self.switched(Ok(()));
             }
+        }
+        if !self.is_checking() {
+            self.delay = None;
         }
         self.redraw();
     }

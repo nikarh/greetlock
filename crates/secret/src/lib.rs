@@ -5,7 +5,9 @@
 
 use std::fmt;
 use std::os::fd::{FromRawFd, OwnedFd};
+use std::sync::Once;
 
+use greetlock_os::process::NotInherited;
 use memmap2::{Advice, MmapMut, MmapOptions};
 use zeroize::Zeroize;
 
@@ -13,8 +15,8 @@ const CAPACITY: usize = 4096;
 
 #[derive(Default)]
 pub struct Secret {
-    /// Only there while there is something in it
-    page: Option<MmapMut>,
+    /// Only there while there is something in it. Children don't get it
+    page: Option<(MmapMut, NotInherited)>,
     len: usize,
     unreachable: bool,
 }
@@ -43,9 +45,16 @@ fn secret_page() -> std::io::Result<MmapMut> {
 
 /// Closed by the process not being dumpable, but root can read it, and hibernating writes it to the disk.
 fn locked_page() -> std::io::Result<MmapMut> {
+    static SAID: Once = Once::new();
     let page = MmapMut::map_anon(CAPACITY)?;
-    // Best effort: a low limit on locked memory is no reason not to be able to unlock
-    let _ = page.lock();
+    // A low limit on locked memory is no reason not to be able to unlock
+    if let Err(error) = page.lock() {
+        SAID.call_once(|| {
+            tracing::warn!(
+                "what is typed may be swapped out, it can't be locked in memory: {error}"
+            );
+        });
+    }
     let _ = page.advise(Advice::DontDump);
     Ok(page)
 }
@@ -82,18 +91,19 @@ impl Secret {
                 Some(Ok(page)) => page,
                 _ => locked_page().ok()?,
             };
+            let alone = NotInherited::new();
             // Children only start other programs
             let _ = page.advise(Advice::DontFork);
-            self.page = Some(page);
+            self.page = Some((page, alone));
         }
-        self.page.as_deref_mut()
+        self.page.as_mut().map(|(page, _)| &mut page[..])
     }
 
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
         self.page
             .as_ref()
-            .and_then(|page| page.get(..self.len))
+            .and_then(|(page, _)| page.get(..self.len))
             .unwrap_or_default()
     }
 
@@ -134,15 +144,15 @@ impl Secret {
         if end == 0 {
             return self.clear();
         }
-        let page = self.page.as_deref_mut();
-        if let Some(removed) = page.and_then(|page| page.get_mut(end..self.len)) {
+        let page = self.page.as_mut();
+        if let Some(removed) = page.and_then(|(page, _)| page.get_mut(end..self.len)) {
             removed.zeroize();
         }
         self.len = end;
     }
 
     pub fn clear(&mut self) {
-        if let Some(mut page) = self.page.take() {
+        if let Some((mut page, _alone)) = self.page.take() {
             page.zeroize();
         }
         self.len = 0;

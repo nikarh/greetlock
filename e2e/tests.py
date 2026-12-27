@@ -6,8 +6,8 @@ import struct
 import time
 import zlib
 
-from desktop import BACKGROUND, COLORS, COMPOSITORS, GREETERS, SCALE, Failed, Reader, config, install_module
-from vm import field, millimeters
+from desktop import BACKGROUND, COLORS, COMPOSITORS, FAILED, GREETERS, SCALE, Failed, Reader, config, install_module
+from vm import READ_MEMORY, field, millimeters
 
 ALL = []
 
@@ -300,29 +300,9 @@ def a_compositor_can_look_who_connects(d):
         expect("SUID_DUMP_USER" in calls[i - 1] and "SUID_DUMP_DISABLE" in calls[i + 1], f"{calls}")
 
 
-READ_MEMORY = r"""
-import re, sys
-found = 0
-for pid in sys.argv[2:]:
-    with open(f"/proc/{pid}/maps") as maps, open(f"/proc/{pid}/mem", "rb", 0) as memory:
-        for line in maps:
-            start, end, mode = re.match(r"(\w+)-(\w+) (\S+)", line).groups()
-            if "r" not in mode or "[v" in line:
-                continue
-            try:
-                memory.seek(int(start, 16))
-                found += memory.read(int(end, 16) - int(start, 16)).count(sys.argv[1].encode())
-            except OSError:
-                pass
-print(found)
-"""
-
-
 def copies(d, text):
     """How often root finds it in the memory of greetlock."""
-    d.vm.write("/opt/e2e/read_memory.py", READ_MEMORY)
-    pids = " ".join(map(str, d.processes()))
-    return int(d.vm.root(f"python3 -I /opt/e2e/read_memory.py {text} {pids}"))
+    return d.vm.copies(text, d.processes())
 
 
 def can_hibernate(d):
@@ -347,31 +327,209 @@ def typed_passwords_do_not_stay_in_memory(d):
     d.unlock()
 
 
-@test("security")
-def hibernating_works_and_stores_no_password(d):
-    """At the moment the picture of the memory would be made, a script looks for what was typed instead."""
+@contextlib.contextmanager
+def hibernation(d):
+    """Swap for all of the memory, and a kernel that would resume from it. At the moment the picture of the memory would
+    be made, a script looks for what was typed instead, and whether a password is still checked, see `slow`."""
     d.vm.write("/opt/e2e/read_memory.py", READ_MEMORY)
     d.vm.write("/run/systemd/system/systemd-hibernate.service.d/test.conf", """[Service]
 ExecStart=
-ExecStart=/bin/sh -c 'python3 -I /opt/e2e/read_memory.py kfhwqpzmtb $(pgrep -x greetlock) > /tmp/hibernated'
+ExecStart=/bin/sh -c '(echo kfhwqpzmtb | python3 -I /opt/e2e/read_memory.py $(pgrep -x greetlock); pgrep -xc sleep) > /tmp/new; mv /tmp/new /tmp/hibernated'
 """)
-    # Swap for all of the memory, and a kernel that would resume from it
     d.vm.root("truncate -s 4G /var/swap.img && losetup /dev/loop7 /var/swap.img && mkswap -q /dev/loop7 && "
               "swapon /dev/loop7 && echo 7:7 > /sys/power/resume && systemctl daemon-reload && rm -f /tmp/hibernated")
     try:
         expect(can_hibernate(d), "this VM can't hibernate")
-        d.lock()
-        d.vm.type("kfhwqpzmtb")
-        expect(copies(d, "kfhwqpzmtb") == 1, "it should be in memory once, or this finds nothing")
-        d.vm.root("systemctl hibernate")
-        d.vm.wait_for("test -s /tmp/hibernated && ! systemctl is-active -q hibernate.target", 15)
-        found = d.vm.root("cat /tmp/hibernated")
-        expect(found == "0", f"{found} copies would have been written to the disk")
-        d.assert_locked()
-        d.unlock()
+        yield
     finally:
         d.vm.root("swapoff /dev/loop7; losetup -d /dev/loop7; echo 0:0 > /sys/power/resume; rm -rf /var/swap.img "
                   "/run/systemd/system/systemd-hibernate.service.d; systemctl daemon-reload", check=False)
+
+
+def hibernate(d):
+    """The password that was typed before must not get into the picture."""
+    since = d.vm.root("date '+%F %T'")
+    d.vm.root("systemctl hibernate")
+    d.vm.wait_for("test -s /tmp/hibernated && ! systemctl is-active -q hibernate.target", 15)
+    found, checks = d.vm.root("cat /tmp/hibernated").split()
+    expect(found == "0", f"{found} copies would have been written to the disk")
+    expect(checks == "0", "the password would have been written to the disk with who checks it")
+    logind = d.vm.root(f"journalctl -b -u systemd-logind -o cat --since '{since}'")
+    expect("timeout is reached" not in logind, "the machine waited longer than it had to")
+
+
+@contextlib.contextmanager
+def slow(d, service):
+    """A module after pam_unix needs a moment, as one that asks a server does, and has what was typed for as long."""
+    path = f"/etc/pam.d/{service}"
+    good = d.vm.root(f"cat {path}")
+    rest = "".join(f"{kind} include system-local-login\n" for kind in ["account", "password", "session"])
+    d.vm.write(path, "auth required pam_unix.so nodelay\nauth required pam_exec.so quiet /usr/bin/sleep 3\n" + rest)
+    try:
+        yield
+    finally:
+        d.vm.write(path, good + "\n")
+
+
+@test("security")
+def hibernating_works_and_stores_no_password(d):
+    with hibernation(d):
+        d.lock()
+        d.vm.type("kfhwqpzmtb")
+        expect(copies(d, "kfhwqpzmtb") == 1, "it should be in memory once, or this finds nothing")
+        hibernate(d)
+        d.assert_locked()
+        d.unlock()
+
+
+@test("security")
+def hibernating_waits_for_who_checks(d):
+    with hibernation(d):
+        d.lock()
+        with slow(d, "greetlock"):
+            d.vm.type("kfhwqpzmtb")
+            d.vm.press("ret")
+            time.sleep(0.5)
+            hibernate(d)
+        d.assert_locked()
+        d.unlock()
+
+
+# Shuts down the connections to the system bus, as if the bus had ended them
+CUT_BUS = """
+import ctypes, os, socket, sys
+libc = ctypes.CDLL(None)
+handle = os.pidfd_open(int(sys.argv[1]))
+found = 0
+for number in os.listdir(f"/proc/{sys.argv[1]}/fd"):
+    copy = libc.syscall(438, handle, int(number), 0)  # pidfd_getfd
+    if copy < 0:
+        continue
+    try:
+        connection = socket.socket(fileno=copy)
+        if "system_bus_socket" in str(connection.getpeername()):
+            connection.shutdown(socket.SHUT_RDWR)
+            found += 1
+    except OSError:
+        pass
+print(found)
+"""
+
+
+@test("bus", keeps_clean=False)
+def without_the_bus_for_a_moment_nothing_typed_is_stored(d):
+    d.vm.write("/opt/e2e/cut_bus.py", CUT_BUS)
+    held = "systemd-inhibit --list | grep -q 'greetlock.*sleep'"
+    with hibernation(d):
+        d.lock()
+        d.vm.wait_for(held, 5)
+        d.vm.type("qzjxkvbpwm")
+        expect(copies(d, "qzjxkvbpwm") == 1, "it should be in memory once, or this finds nothing")
+        cut = d.vm.root(f"python3 -I /opt/e2e/cut_bus.py {d.processes()[1]}")
+        expect(cut != "0", "it had no connection")
+        time.sleep(0.5)
+        expect(copies(d, "qzjxkvbpwm") == 0, "it stays, and nobody would wipe it before the machine sleeps")
+        # It is told again when that happens
+        d.vm.wait_for(held, 10)
+        d.vm.type("kfhwqpzmtb")
+        hibernate(d)
+        d.assert_locked()
+        d.unlock()
+
+
+# Sends signals to one connection, which look like the ones of logind that ask for a lock
+FORGE = """
+import dbus, sys
+bus = dbus.SystemBus()
+for _ in range(int(sys.argv[3])):
+    signal = dbus.lowlevel.SignalMessage(sys.argv[2], "org.freedesktop.login1.Session", "Lock")
+    signal.set_destination(sys.argv[1])
+    bus.send_message(signal)
+bus.flush()
+"""
+
+
+@test("bus", keeps_clean=False)
+def forged_signals_cost_nothing(d):
+    d.vm.write("/opt/e2e/forge.py", FORGE)
+    d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
+    d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
+    time.sleep(1.5)
+    watcher = d.processes()[1]
+    name = d.vm.root(f"busctl --system list --no-legend | awk '$2 == {watcher} {{print $1}}'")
+    session = d.run("busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager "
+                    "GetSession s auto").split('"')[1]
+    # What it says to the bus meanwhile
+    d.vm.root(f"setsid -f strace -p {watcher} -e trace=sendmsg,sendto,write,writev -o /tmp/said < /dev/null > /dev/null 2>&1")
+    time.sleep(0.5)
+    forge = f"python3 -I /opt/e2e/forge.py {name} {session}"
+    d.vm.root(f"runuser -u bob -- {forge} 300")
+    time.sleep(1.5)
+    said = int(d.vm.root("grep -c '^[a-z]*(' /tmp/said || true"))
+    print(f"300 forged signals: it said {said} things to the bus")
+    expect(d.vm.screen().count(COLORS["alice"]), "one of them locked the screen")
+    expect(said < 10, f"it asked the bus {said} times because of 300 forged signals")
+    d.run("loginctl lock-session")
+    d.wait_for_color(BACKGROUND)
+    d.assert_locked()
+    d.unlock()
+
+
+DENY_HINT = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <policy context="mandatory">
+    <deny send_destination="org.freedesktop.login1" send_member="SetLockedHint"/>
+  </policy>
+</busconfig>
+"""
+
+
+@contextlib.contextmanager
+def logind_unreachable(d):
+    """For the word whether the session is locked."""
+    path, reload = "/etc/dbus-1/system.d/e2e.conf", "busctl call org.freedesktop.DBus / org.freedesktop.DBus ReloadConfig"
+    d.vm.write(path, DENY_HINT)
+    d.vm.root(reload)
+    try:
+        yield
+    finally:
+        d.vm.root(f"rm {path}; {reload}")
+
+
+@test("bus", keeps_clean=False)
+def logind_learns_it_later(d):
+    """The login screen shows a session that logind calls locked without asking for a password."""
+    session = d.run("echo $XDG_SESSION_ID")
+
+    def says(locked):
+        return f"loginctl show-session {session} -p LockedHint | grep -q {'yes' if locked else 'no'}"
+
+    with logind_unreachable(d):
+        d.lock()
+        time.sleep(1)
+        d.vm.root(says(False))
+    d.vm.wait_for(says(True), 10)
+    with logind_unreachable(d):
+        d.unlock()
+        time.sleep(1)
+        d.vm.root(says(True))
+    d.vm.wait_for(says(False), 10)
+    # Only the last word counts
+    d.lock()
+    d.vm.wait_for(says(True), 5)
+    d.unlock()
+    d.vm.wait_for(says(False), 5)
+
+
+@test("security")
+def says_when_a_password_may_be_swapped(d):
+    """Which is no reason not to take it."""
+    d.lock("ulimit -l 0; greetlock")
+    d.vm.type("x")
+    d.vm.press("esc")
+    d.unlock()
+    expect("swap" in d.vm.root("journalctl -b -t greetlock -o cat"), "it says nothing about it")
 
 
 @test("security")
@@ -848,6 +1006,24 @@ def the_compositor_offers_nothing(d):
         expect(d.vm.screen().count(BACKGROUND) > 500_000, "something covers the login screen")
         d.vm.press("ctrl", "u")
         d.unlock()
+
+
+@test("greeter", ["direct"], keeps_clean=False, prepare=lambda d: None)
+def keeps_no_password_while_it_is_checked(d):
+    # A machine that can hibernate, so that the field is in memory that root can read
+    with hibernation(d), slow(d, "greetd"), greeter_of(d):
+        pids = d.vm.root("pgrep -u greeter -x greetlock").split()
+        d.vm.type("kfhwqpzmtb")
+        expect(d.vm.copies("kfhwqpzmtb", pids) == 1, "it should be in memory once, or this finds nothing")
+        d.vm.press("ret")
+        time.sleep(0.3)
+        found = d.vm.copies("kfhwqpzmtb", pids)
+        expect(d.vm.root("pgrep -xc sleep || true") == "1", "it isn't checked any more, so this shows nothing")
+        print(f"{found} copies while greetd checks it")
+        # greetd has it too
+        hibernate(d)
+        expect(found == 0, f"{found} copies while greetd checks it")
+        d.wait_for_failure()
 
 
 @test("greeter", ["direct", "sway"], keeps_clean=False, prepare=lambda d: None)

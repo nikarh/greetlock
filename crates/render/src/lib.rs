@@ -18,6 +18,8 @@ use std::cell::{Ref, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use zeroize::Zeroize;
+
 use crate::style::{Blur, Color, Glow, Gradient};
 
 /// In physical pixels, from the top left corner.
@@ -109,6 +111,8 @@ pub struct Bitmap {
     height: u32,
     /// It is drawn smaller than it is, not pixel by pixel
     scaled: bool,
+    /// Wiped in the end
+    private: bool,
     pixels: RefCell<Memory>,
 }
 
@@ -295,6 +299,7 @@ impl Bitmap {
             width,
             height,
             scaled: false,
+            private: false,
             pixels: RefCell::new(pixels),
         }
     }
@@ -334,11 +339,16 @@ impl Bitmap {
 
     /// For one that is drawn in other sizes.
     #[must_use]
-    pub fn scaled(self) -> Self {
-        Self {
-            scaled: true,
-            ..self
-        }
+    pub fn scaled(mut self) -> Self {
+        self.scaled = true;
+        self
+    }
+
+    /// For one of something that nobody else may see. Nothing stays in memory when it is gone.
+    #[must_use]
+    pub fn private(mut self) -> Self {
+        self.private = true;
+        self
     }
 
     pub fn size(&self) -> (f32, f32) {
@@ -356,6 +366,14 @@ impl Bitmap {
     /// Frees the memory once a painter has its own copy, a wallpaper is large.
     pub fn forget_pixels(&self) {
         self.pixels.replace(Memory::Rgba(Vec::new()));
+    }
+}
+
+impl Drop for Bitmap {
+    fn drop(&mut self) {
+        if let (true, Memory::Rgba(data)) = (self.private, self.pixels.get_mut()) {
+            data.zeroize();
+        }
     }
 }
 

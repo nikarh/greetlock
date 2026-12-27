@@ -138,7 +138,7 @@ fn log_in(
                         _ => return Err(io::Error::other("no answer")),
                     }
                 };
-                answer(&mut greetd, Some(&secret))?
+                answer(&mut greetd, Some(secret))?
             }
             kind => {
                 // Such as that the account is locked for a while. More useful than that the password was wrong
@@ -186,14 +186,16 @@ fn log_in(
 }
 
 fn request(greetd: &mut UnixStream, request: &Request) -> io::Result<Response> {
-    exchange(greetd, &serde_json::to_vec(request)?)
+    send(greetd, &serde_json::to_vec(request)?)?;
+    receive(greetd)
 }
 
-/// Written by hand: a serializer would leave copies of the password in memory.
-fn answer(greetd: &mut UnixStream, secret: Option<&Secret>) -> io::Result<Response> {
+/// Written by hand: a serializer would leave copies of the password in memory. Checking it can take long, and none is
+/// left here meanwhile.
+fn answer(greetd: &mut UnixStream, secret: Option<Secret>) -> io::Result<Response> {
     let mut json = Secret::new();
     let mut fits = json.extend(br#"{"type":"post_auth_message_response""#);
-    if let Some(secret) = secret {
+    if let Some(secret) = &secret {
         fits &= json.extend(br#","response":""#);
         for byte in secret.bytes() {
             fits &= match byte {
@@ -209,16 +211,22 @@ fn answer(greetd: &mut UnixStream, secret: Option<&Secret>) -> io::Result<Respon
     if !fits {
         return Err(io::Error::other("the answer is too long"));
     }
-    exchange(greetd, json.bytes())
+    drop(secret);
+    send(greetd, json.bytes())?;
+    drop(json);
+    receive(greetd)
 }
 
-fn exchange(greetd: &mut UnixStream, json: &[u8]) -> io::Result<Response> {
+fn send(greetd: &mut UnixStream, json: &[u8]) -> io::Result<()> {
     greetd.write_all(
         &u32::try_from(json.len())
             .map_err(io::Error::other)?
             .to_ne_bytes(),
     )?;
-    greetd.write_all(json)?;
+    greetd.write_all(json)
+}
+
+fn receive(greetd: &mut UnixStream) -> io::Result<Response> {
     let mut len = [0; 4];
     greetd.read_exact(&mut len)?;
     let len = u32::from_ne_bytes(len);
@@ -265,7 +273,7 @@ mod tests {
             r#"{"type":"post_auth_message_response","response":"a\"b\\ü"}"#,
             r#"{"type":"error","error_type":"auth_error","description":"no"}"#,
         )];
-        let response = with_greetd(&script, |greetd| answer(greetd, Some(&secret)).unwrap());
+        let response = with_greetd(&script, |greetd| answer(greetd, Some(secret)).unwrap());
         assert_eq!(
             response,
             Response::Error {

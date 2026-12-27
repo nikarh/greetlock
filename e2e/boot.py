@@ -566,6 +566,45 @@ def the_plymouth_command(vm, film):
     vm.wait_for("! pgrep -x greetlock-splas")
 
 
+@test()
+def a_shown_passphrase_is_forgotten(vm, film):
+    """Shown with Tab it is a text and a picture, which only that needs."""
+    # Memory that was given back loses its beginning
+    beginning = "qzjxkvbpwmdycnfg"
+    vm.root("systemctl stop greetd; loginctl terminate-user greeter; systemctl start greetlock-splash-shutdown", check=False)
+    film.until(is_splash, 10, "the splash")
+    pid = vm.root("systemctl show greetlock-splash-shutdown -P MainPID")
+
+    def ask():
+        vm.root("setsid -f sh -c 'exec plymouth ask-for-password --prompt=Secret > /run/answer 2>/dev/null < /dev/null'")
+        film.until(asks, 5, "the question")
+
+    def toggle():
+        vm.press("tab")
+        film.during(0.7)
+        return vm.copies(PASSWORD, [pid])
+
+    ask()
+    film.begin(beginning)
+    vm.type(PASSWORD)
+    film.during(0.5)
+    assert vm.copies(PASSWORD, [pid]) == 1, "it should be in memory once, or this finds nothing"
+    shown, hidden, _ = toggle(), toggle(), toggle()
+    vm.press("ret")
+    vm.wait_for("test -s /run/answer")
+    film.during(0.7)
+    sent = vm.copies(PASSWORD, [pid])
+    # The same below the messages
+    ask()
+    vm.press("esc")
+    film.until(is_console, 5, "the messages")
+    vm.type(beginning + PASSWORD)
+    below, after = toggle(), toggle()
+    log(f"copies: {shown} shown, {hidden} hidden again, {sent} sent, {below} shown below the messages, {after} hidden again")
+    assert min(shown, below) > 1, "nothing to forget"
+    assert (hidden, sent, after) == (1, 0, 1), "copies stay"
+
+
 def kernel_options(vm, options):
     vm.root(f"sed -i 's/{CMDLINE}/{options} {CMDLINE}/' /boot/grub/grub.cfg")
 

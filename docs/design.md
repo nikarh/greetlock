@@ -75,16 +75,25 @@ finger at a `su` that ran while the screen got locked, nor a program that says i
 The processes are not dumpable: no ptrace, no `/proc/<pid>/mem`, no core dumps. This is lifted from the
 connection to the compositor until its first answer, before anything was typed, since compositors may look into
 `/proc/<pid>` for who is connecting. Typed text lives in `Secret`, a page of its own (locked, not dumped, not inherited
-by children), and is wiped once it was handed over.
+by children), and is wiped once it was handed over: to the process with PAM, or to greetd, which both have copies of
+their own from then on. If the limit on locked memory (`ulimit -l`) is lower than that page it could be swapped out,
+which the log says. That is no reason not to be able to unlock.
+
+A process with such a page can't be forked, since the child would have something else in its place.
 
 If the machine can't hibernate, the page of the field comes from `memfd_secret` (Linux 6.5): the kernel takes it out of its
 own page tables, so not even root can read it from outside. But the kernel doesn't hibernate while there is such a page,
 and logind then refuses without telling anybody, so there is no moment to empty the field. Where logind says that the
 machine can hibernate, the page is an ordinary one. There, as before any sleep, logind waits until the field is empty
-(an inhibitor with `delay`), so nothing that was typed is written to the disk.
+(an inhibitor with `delay`), so nothing that was typed is written to the disk. If the connection to the system bus is lost,
+nobody would say when that is: the field is emptied at once, and greetlock connects again.
 
-PAM's modules get a copy in ordinary memory while they check it, and the kernel's and libwayland's buffers with the key
-codes are out of reach.
+PAM's modules, and greetd, have copies in ordinary memory while they check it. The machine doesn't sleep before they are
+done, for as long as logind waits for that: 5 seconds, unless `InhibitDelayMaxSec=` says something else. What greetd leaves
+in its memory after that, and the kernel's and libwayland's buffers with the key codes are out of reach.
+
+The boot splash can show what is typed, with Tab. The text and its picture are wiped when that is over, or sent. The last
+pictures of the whole screen are in the memory of the graphics card until others take their place.
 
 ## The login screen
 

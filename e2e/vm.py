@@ -46,6 +46,26 @@ KEYS = {
 }
 
 
+# How often a text is in the memory of processes. It comes over stdin, since command lines are written to the journal
+READ_MEMORY = r"""
+import re, sys
+found = 0
+text = sys.stdin.read().strip().encode()
+for pid in sys.argv[1:]:
+    with open(f"/proc/{pid}/maps") as maps, open(f"/proc/{pid}/mem", "rb", 0) as memory:
+        for line in maps:
+            start, end, mode = re.match(r"(\w+)-(\w+) (\S+)", line).groups()
+            if "r" not in mode or "[v" in line:
+                continue
+            try:
+                memory.seek(int(start, 16))
+                found += memory.read(int(end, 16) - int(start, 16)).count(text)
+            except OSError:
+                pass
+print(found)
+"""
+
+
 def log(text):
     print(f"[vm] {text}", file=sys.stderr, flush=True)
 
@@ -317,6 +337,11 @@ class VM:
         result = subprocess.run([*self.ssh_command(), "arch@127.0.0.1", f"sudo cat {shlex.quote(remote)}"], check=True,
                                 capture_output=True)
         Path(local).write_bytes(result.stdout)
+
+    def copies(self, text, pids):
+        """How often root finds it in the memory of these processes."""
+        self.write("/opt/e2e/read_memory.py", READ_MEMORY)
+        return int(self.root(f"python3 -I /opt/e2e/read_memory.py {' '.join(map(str, pids))}", input=text))
 
     def wait_for(self, command, seconds=20, every=0.2):
         """Until the command succeeds."""

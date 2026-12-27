@@ -89,6 +89,10 @@ impl InputView {
         (self.failures, self.shaken, self.checking) = (None, None, None);
     }
 
+    pub fn forget_text(&mut self) {
+        self.text = Cached::default();
+    }
+
     /// Returns whether it is still moving.
     pub fn draw(&mut self, input: &Input, clicks: &mut Vec<Click>, frame: &mut Frame) -> bool {
         let (scale, now) = (frame.size.scale, frame.tools.now);
@@ -147,16 +151,14 @@ impl InputView {
         };
         let (variables, time) = (&frame.state.variables, &frame.state.time);
         template::expand(frame.text, template, variables, time);
-        if let Some(shown) = shown {
-            shown.clone_into(frame.text);
-        }
         let opacity = if shown.is_some() || *frame.text == input.check_text {
             1.0
         } else {
             1.0 - dots.min(1.0)
         };
-        if opacity > 0.0 && !frame.text.trim().is_empty() {
-            self.draw_text(input, &inside, opacity, frame);
+        let empty = shown.unwrap_or(frame.text).trim().is_empty();
+        if opacity > 0.0 && !empty {
+            self.draw_text(input, &inside, shown, opacity, frame);
         }
         let turning = self.draw_end(input, &inside, dots, clicks, frame);
         coloring || typing || shaking || turning
@@ -242,10 +244,18 @@ impl InputView {
         false
     }
 
-    fn draw_text(&mut self, input: &Input, inside: &Inside, opacity: f32, frame: &mut Frame) {
+    /// What was typed, or else the text in the frame.
+    fn draw_text(
+        &mut self,
+        input: &Input,
+        inside: &Inside,
+        shown: Option<&str>,
+        opacity: f32,
+        frame: &mut Frame,
+    ) {
         let (scale, room) = (frame.size.scale, inside.room.width);
         let font = input.font.as_ref().unwrap_or(&frame.config.general.font);
-        let (text, fonts) = (frame.text.as_str(), &mut *frame.tools.fonts);
+        let (text, fonts) = (shown.unwrap_or(frame.text), &mut *frame.tools.fonts);
         let drawn = self.text.get(text, scale, room, || {
             let mut style = Style {
                 family: font,
@@ -255,14 +265,20 @@ impl InputView {
                 align: Align::Center,
                 shadow: None,
             };
+            let mut draw = |style: &Style| match shown {
+                Some(typed) => fonts.draw_private(typed, style),
+                None => fonts.draw(
+                    &text.split_whitespace().collect::<Vec<_>>().join(" "),
+                    style,
+                ),
+            };
             // PAM's messages can be long. In one line, and smaller if that helps
-            let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            let drawn = fonts.draw(&line, &style);
+            let drawn = draw(&style);
             if drawn.width <= room {
                 return drawn;
             }
             style.size *= (room / drawn.width).max(0.6);
-            fonts.draw(&line, &style)
+            draw(&style)
         });
         let x = inside.start(input, drawn.width.min(room));
         let y = inside.all.y + (inside.all.height - drawn.height) / 2.0;
