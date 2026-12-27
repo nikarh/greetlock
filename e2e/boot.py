@@ -73,7 +73,7 @@ def build_image(vm):
         raise Failed(output)
 
 
-def greeter(vm, compositor="sway"):
+def greeter(vm, compositor="direct"):
     """The login screen of greetlock, started by greetd."""
     import desktop
 
@@ -137,6 +137,15 @@ def is_console(screen):
     """Something is written on black."""
     text = screen.count((0xAA, 0xAA, 0xAA)) + screen.count((0xFF, 0xFF, 0xFF))
     return screen.at(0.98, 0.98) == (0, 0, 0) and text > 200 and screen.count((0, 0, 0)) > 0.8 * len(screen.pixels) / 3
+
+
+def is_black(screen):
+    """Also QEMU's "Display output is not active", which it shows when the graphics card is off."""
+    return screen.count((0, 0, 0)) > 0.97 * screen.width * screen.height
+
+
+def is_desktop(screen):
+    return screen.count((0xFF, 0, 0xFF)) > 0.5 * screen.width * screen.height
 
 
 class Film:
@@ -206,6 +215,16 @@ class Film:
                 return [screen for _, screen in self.pictures[index:]]
         return []
 
+    def acts(self):
+        """What was on the screen, one after the other: ["desktop", "splash", "black"]."""
+        kinds = {"login": is_login, "splash": is_splash, "desktop": is_desktop, "black": is_black}
+        found = []
+        for _, screen in self.pictures:
+            kind = next((name for name, matches in kinds.items() if matches(screen)), "other")
+            if found[-1:] != [kind]:
+                found.append(kind)
+        return found
+
     def sheet(self, path, columns=6):
         """All of them, small, in one picture to look at. Needs ImageMagick."""
         directory = self.vm.dir / "film"
@@ -251,6 +270,25 @@ def wrong_and_right_password(vm, film):
     vm.wait_for("test -b /dev/mapper/secret0")
     vm.wait_for("! pgrep -x greetlock-splas")
     assert "wrong" not in vm.root("journalctl -b -o cat -u greetlock-splash")
+
+
+@test(disks=1)
+def nothing_flickers_until_the_login_screen(vm, film):
+    """From the first picture on there is only the splash and then the login screen, and the card is set up once."""
+    encrypt(vm, [PASSWORD])
+    # What is done to the screen (DRM_UT_KMS and DRM_UT_ATOMIC)
+    kernel_options(vm, "drm.debug=0x14 log_buf_len=32M")
+    build_image(vm)
+    film.restart()
+    film.until(asks, 30, "the question")
+    film.enter(PASSWORD)
+    film.until(is_login, 30, "the login screen")
+    film.during(2)
+    seen = film.after(is_splash)
+    assert all(is_splash(screen) for screen in seen), film.acts()
+    kernel = vm.root("dmesg")
+    assert kernel.count("enabling [CRTC") == 1, "the screen was set up again"
+    assert "disabling [CRTC" not in kernel, "the screen was turned off"
 
 
 @test(disks=1)
@@ -379,21 +417,57 @@ def without_a_splash(vm, film):
     film.until(is_login, 40, "the login screen")
 
 
-@test()
-def shutting_down(vm, film):
+def shut_down(vm, film, before):
+    """Nothing comes between what was on the screen and the splash, which stays until the card is off."""
     unit(vm, "slow.service", "[Unit]\nDescription=Something slow\n[Service]\nType=oneshot\nRemainAfterExit=yes\n"
          "ExecStart=true\nExecStop=sleep 7\n")
-    vm.root("systemctl isolate graphical.target; systemctl start slow")
-    film.until(is_login, 30, "the login screen")
+    vm.root("systemctl daemon-reload; systemctl start slow")
     vm.events.clear()
     film.pictures.clear()
     vm.root("systemctl reboot", check=False)
     film.until(lambda _: "RESET" in vm.events, 60, "the restart")
     # For its journal
     vm.wait_for("true", 60)
-    # The login screen has more on it
+    assert film.acts() in ([before, "splash"], [before, "splash", "black"]), film.acts()
     seen = [screen for _, screen in film.pictures if is_splash(screen) and not asks(screen)]
     assert any(writes(screen, 0.89) and writes(screen, 0.93) for screen in seen), "it didn't say what it does"
+
+
+@test()
+def shutting_down_from_the_login_screen(vm, film):
+    vm.root("systemctl isolate graphical.target")
+    film.until(is_login, 30, "the login screen")
+    shut_down(vm, film, "login")
+
+
+def shut_down_desktop(vm, film, compositor):
+    import desktop
+
+    command, config, text = desktop.COMPOSITORS[compositor]
+    vm.write("/opt/e2e/background", "#!/bin/sh\nexec swaybg -c '#ff00ff'\n", "755")
+    vm.write(f"/home/alice/{config}", text.replace(desktop.START, "/opt/e2e/background"))
+    vm.root("rm /usr/share/wayland-sessions/*; chown -R alice: /home/alice")
+    vm.write("/usr/share/wayland-sessions/e2e.desktop",
+             f"[Desktop Entry]\nName=e2e\nExec={desktop.ENVIRONMENT} {command}\n")
+    # Selected as who was there last
+    vm.write("/var/lib/greetlock/state.toml", 'user = "alice"\n[sessions]\n')
+    # It is there already, with what there was before
+    vm.root("chown -R greeter: /var/lib/greetlock; systemctl isolate graphical.target; systemctl restart greetd")
+    film.until(is_login, 30, "the login screen")
+    film.enter("alice-pass")
+    film.until(is_desktop, 30, "the desktop")
+    film.during(1)
+    shut_down(vm, film, "desktop")
+
+
+@test()
+def shutting_down_from_sway(vm, film):
+    shut_down_desktop(vm, film, "sway")
+
+
+@test()
+def shutting_down_from_hyprland(vm, film):
+    shut_down_desktop(vm, film, "hyprland")
 
 
 @test()
@@ -428,8 +502,7 @@ def kernel_options(vm, options):
 
 
 def handed_over(vm):
-    """The login screen says when it is there, and that ends the splash. The machine can stand still for half a minute
-    when a compositor draws on this card of QEMU's, so nobody looks at that."""
+    """The login screen says when it is there, and that ends the splash."""
     vm.wait_for("test -b /dev/mapper/secret0", 60)
     vm.wait_for("test $(systemctl show greetlock-splash -P SubState) = dead", 90)
     log_of_unit = vm.root("journalctl -b -o cat -u greetlock-splash")
