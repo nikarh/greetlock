@@ -8,19 +8,28 @@
     clippy::cast_sign_loss
 )]
 
+mod field;
+mod motion;
+mod people;
+
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use greetlock_os::LocalTime;
 use greetlock_render::text::{self, Fonts, Style, Text};
-use greetlock_render::{Bitmap, Op, Rect};
+use greetlock_render::{Bitmap, Op, Pixels, Rect};
 
+use self::field::InputView;
+use self::motion::Tween;
+use self::people::{Letters, Row};
 use crate::config::{
-    Action, Anchor, Animation, Bar, Color, Config, Gradient, Input, Label, Mode, Place, SCREENSHOT,
-    Shadow,
+    Action, Anchor, Background, Bar, Button, Color, Config, Gradient, Icon, Image, Label, Mode,
+    Only, Place, SCREENSHOT, Shadow, Shape, Stage,
 };
 use crate::images::Images;
 use crate::template::{self, Variables};
+
+pub use self::motion::{ease, progress};
 
 /// What all outputs show.
 #[derive(Debug, Clone)]
@@ -29,9 +38,25 @@ pub struct State {
     /// What the commands of the labels printed, by the position of the label in the config
     pub commands: Vec<String>,
     pub field: Field,
+    pub stage: Stage,
+    pub people: Vec<Person>,
+    /// One of them
+    pub selected: usize,
     /// How far the boot is, from 0 to 1, if that is known
     pub progress: Option<f32>,
     pub time: LocalTime,
+}
+
+/// Who can log in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Person {
+    pub user: String,
+    /// The full name
+    pub name: String,
+    /// Where a picture may be
+    pub pictures: Vec<String>,
+    /// Is logged in
+    pub present: bool,
 }
 
 /// The password field.
@@ -46,6 +71,8 @@ pub struct Field {
     /// How often a key changed what was typed
     pub strokes: usize,
     pub status: Status,
+    /// How often it was the wrong one
+    pub failures: usize,
     pub caps_lock: bool,
 }
 
@@ -83,11 +110,15 @@ impl Size {
     }
 }
 
+/// What a click there does.
+struct Click(Rect, Action);
+
 pub struct Scene {
     config: Rc<Config>,
     /// By what is in front of what
     widgets: Vec<Widget>,
-    clickable: Vec<(Rect, Action)>,
+    clicks: Vec<Click>,
+    pointer: Option<(f32, f32)>,
     animating: bool,
     /// How many operations the last frame took
     ops: usize,
@@ -96,9 +127,12 @@ pub struct Scene {
 }
 
 enum Kind {
-    Background,
+    Background(Colors),
     Shape,
     Image,
+    Avatar(Letters),
+    Users(Row),
+    Button,
     Label(Cached),
     Bar,
     Input(Box<InputView>),
@@ -108,6 +142,25 @@ struct Widget {
     kind: Kind,
     /// The position in its list in the config
     index: usize,
+    /// None before the first picture
+    shown: Option<Tween<f32>>,
+}
+
+/// What a widget needs to draw itself.
+struct Frame<'a, 'b> {
+    config: &'a Config,
+    state: &'a State,
+    size: Size,
+    pointer: Option<(f32, f32)>,
+    text: &'a mut String,
+    tools: &'a mut Tools<'b>,
+    ops: &'a mut Vec<Op>,
+}
+
+impl Frame<'_, '_> {
+    fn is_under_pointer(&self, rect: Rect) -> bool {
+        self.pointer.is_some_and(|(x, y)| rect.contains(x, y))
+    }
 }
 
 /// The names an output goes by.
@@ -126,83 +179,46 @@ impl OutputName {
 impl Scene {
     #[must_use]
     pub fn new(config: &Rc<Config>, mode: Mode, output: &OutputName) -> Self {
-        let shown = |wanted: &Option<String>, only: Option<Mode>| {
-            output.is(wanted.as_deref()) && only.is_none_or(|m| m == mode)
-        };
         let mut widgets = Vec::new();
-        for (index, w) in config.background.iter().enumerate() {
-            if shown(&w.output, w.mode) {
-                widgets.push((
-                    w.z,
-                    Widget {
-                        kind: Kind::Background,
-                        index,
-                    },
-                ));
-            }
+        macro_rules! add {
+            ($list:ident, $kind:expr) => {
+                for (index, w) in config.$list.iter().enumerate() {
+                    if output.is(w.output.as_deref()) && w.mode.includes(&mode) {
+                        let widget = Widget {
+                            kind: $kind,
+                            index,
+                            shown: None,
+                        };
+                        widgets.push((w.z, widget));
+                    }
+                }
+            };
         }
-        for (index, w) in config.shape.iter().enumerate() {
-            if shown(&w.output, w.mode) {
-                widgets.push((
-                    w.z,
-                    Widget {
-                        kind: Kind::Shape,
-                        index,
-                    },
-                ));
-            }
-        }
-        for (index, w) in config.image.iter().enumerate() {
-            if shown(&w.output, w.mode) {
-                widgets.push((
-                    w.z,
-                    Widget {
-                        kind: Kind::Image,
-                        index,
-                    },
-                ));
-            }
-        }
-        for (index, w) in config.label.iter().enumerate() {
-            if shown(&w.output, w.mode) {
-                widgets.push((
-                    w.z,
-                    Widget {
-                        kind: Kind::Label(Cached::default()),
-                        index,
-                    },
-                ));
-            }
-        }
+        add!(background, Kind::Background(Colors::default()));
+        add!(shape, Kind::Shape);
+        add!(image, Kind::Image);
+        add!(avatar, Kind::Avatar(Letters::default()));
+        add!(users, Kind::Users(Row::default()));
+        add!(button, Kind::Button);
+        add!(label, Kind::Label(Cached::default()));
         for (index, w) in config.bar.iter().enumerate() {
             if mode == Mode::Splash && output.is(w.output.as_deref()) {
-                widgets.push((
-                    w.z,
-                    Widget {
-                        kind: Kind::Bar,
-                        index,
-                    },
-                ));
+                let widget = Widget {
+                    kind: Kind::Bar,
+                    index,
+                    shown: None,
+                };
+                widgets.push((w.z, widget));
             }
         }
-        for (index, w) in config.input.iter().enumerate() {
-            if shown(&w.output, w.mode) {
-                let view = Box::default();
-                widgets.push((
-                    w.z,
-                    Widget {
-                        kind: Kind::Input(view),
-                        index,
-                    },
-                ));
-            }
-        }
+        add!(input, Kind::Input(Box::default()));
         // Keeps the order of the config for the same z
         widgets.sort_by_key(|(z, _)| *z);
         Self {
             config: config.clone(),
             widgets: widgets.into_iter().map(|(_, w)| w).collect(),
-            clickable: Vec::new(),
+            clicks: Vec::new(),
+            pointer: None,
             animating: false,
             ops: 0,
             text: String::new(),
@@ -218,12 +234,20 @@ impl Scene {
     /// What a click there does.
     #[must_use]
     pub fn action_at(&self, x: f32, y: f32) -> Option<Action> {
-        let hit = self
-            .clickable
-            .iter()
-            .rev()
-            .find(|(area, _)| area.contains(x, y));
-        hit.map(|(_, action)| *action)
+        self.click_at((x, y)).map(|(_, click)| click.1)
+    }
+
+    fn click_at(&self, (x, y): (f32, f32)) -> Option<(usize, &Click)> {
+        let mut clicks = self.clicks.iter().enumerate().rev();
+        clicks.find(|(_, click)| click.0.contains(x, y))
+    }
+
+    /// Where the pointer is now, if it is on this output. Returns whether something looks different because of that.
+    pub fn point(&mut self, at: Option<(f32, f32)>) -> bool {
+        let under = |scene: &Self| Some(scene.click_at(scene.pointer?)?.0);
+        let before = under(self);
+        self.pointer = at;
+        under(self) != before
     }
 
     /// When a text with the time in it changes next.
@@ -242,50 +266,106 @@ impl Scene {
         // Nothing of what is behind may show, whatever the config says
         let mut ops = Vec::with_capacity(self.ops + 4);
         ops.push(Op::fill(size.rect(), Color::new(0, 0, 0, 255)));
-        self.clickable.clear();
+        self.clicks.clear();
         self.animating = false;
-        let config = &self.config;
-        let text = &mut self.text;
+        let mut frame = Frame {
+            config: &self.config,
+            state,
+            size,
+            pointer: self.pointer,
+            text: &mut self.text,
+            tools,
+            ops: &mut ops,
+        };
         for widget in &mut self.widgets {
-            let clickable = match &mut widget.kind {
-                Kind::Background => {
-                    background(config, widget.index, size, tools, &mut ops);
-                    None
+            let wanted = widget.is_wanted(frame.config, state.stage);
+            let target = if wanted { 1.0 } else { 0.0 };
+            let shown = widget.shown.get_or_insert_with(|| Tween::new(target));
+            let (opacity, moving) =
+                shown.to(target, frame.config.animation.stages, frame.tools.now);
+            self.animating |= moving;
+            if opacity <= 0.0 {
+                widget.hidden();
+                continue;
+            }
+            let (ops, clicks) = (frame.ops.len(), self.clicks.len());
+            self.animating |= widget.draw(&mut self.clicks, &mut frame);
+            if !wanted {
+                self.clicks.truncate(clicks);
+            }
+            if opacity < 1.0 {
+                for op in frame.ops.iter_mut().skip(ops) {
+                    *op = op.clone().faded(opacity);
                 }
-                Kind::Shape => shape(config, widget.index, size, &mut ops),
-                Kind::Image => image(config, widget.index, state, size, tools, &mut ops),
-                Kind::Label(cached) => config.label.get(widget.index).and_then(|l| {
-                    label(
-                        config,
-                        l,
-                        widget.index,
-                        cached,
-                        text,
-                        state,
-                        size,
-                        tools,
-                        &mut ops,
-                    )
-                }),
-                Kind::Bar => {
-                    let (bar, done) = (config.bar.get(widget.index), state.progress);
-                    if let (Some(bar), Some(done)) = (bar, done) {
-                        draw_bar(bar, done, size, &mut ops);
-                    }
-                    None
-                }
-                Kind::Input(view) => {
-                    if let Some(input) = config.input.get(widget.index) {
-                        self.animating |=
-                            view.draw(config, input, text, state, size, tools, &mut ops);
-                    }
-                    None
-                }
-            };
-            self.clickable.extend(clickable);
+            }
         }
         self.ops = ops.len();
         ops
+    }
+}
+
+impl Widget {
+    fn is_wanted(&self, config: &Config, stage: Stage) -> bool {
+        let index = self.index;
+        let when: Option<&Only<Stage>> = match self.kind {
+            Kind::Background(_) | Kind::Bar => None,
+            Kind::Shape => config.shape.get(index).map(|w| &w.when),
+            Kind::Image => config.image.get(index).map(|w| &w.when),
+            Kind::Avatar(_) => config.avatar.get(index).map(|w| &w.when),
+            Kind::Users(_) => config.users.get(index).map(|w| &w.when),
+            Kind::Button => config.button.get(index).map(|w| &w.when),
+            Kind::Label(_) => config.label.get(index).map(|w| &w.when),
+            Kind::Input(_) => config.input.get(index).map(|w| &w.when),
+        };
+        when.is_none_or(|when| when.includes(&stage))
+    }
+
+    /// What happens meanwhile isn't shown later.
+    fn hidden(&mut self) {
+        if let Kind::Input(view) = &mut self.kind {
+            view.forget();
+        }
+    }
+
+    /// Returns whether it is still moving.
+    fn draw(&mut self, clicks: &mut Vec<Click>, frame: &mut Frame) -> bool {
+        let (config, index) = (frame.config, self.index);
+        let click = match &mut self.kind {
+            Kind::Background(colors) => {
+                if let Some(widget) = config.background.get(index) {
+                    background(widget, colors, frame);
+                }
+                None
+            }
+            Kind::Shape => config.shape.get(index).and_then(|w| shape(w, frame)),
+            Kind::Image => config.image.get(index).and_then(|w| image(w, frame)),
+            Kind::Avatar(letters) => {
+                let widget = config.avatar.get(index);
+                widget.and_then(|w| people::avatar(w, letters, frame))
+            }
+            Kind::Users(row) => {
+                let widget = config.users.get(index);
+                return widget.is_some_and(|w| row.draw(w, clicks, frame));
+            }
+            Kind::Button => config.button.get(index).and_then(|w| button(w, frame)),
+            Kind::Label(cached) => {
+                let widget = config.label.get(index);
+                widget.and_then(|w| label(w, index, cached, frame))
+            }
+            Kind::Bar => {
+                let (bar, done) = (config.bar.get(index), frame.state.progress);
+                if let (Some(bar), Some(done)) = (bar, done) {
+                    draw_bar(bar, done, frame.size, frame.ops);
+                }
+                None
+            }
+            Kind::Input(view) => {
+                let widget = config.input.get(index);
+                return widget.is_some_and(|w| view.draw(w, clicks, frame));
+            }
+        };
+        clicks.extend(click);
+        false
     }
 }
 
@@ -317,24 +397,48 @@ fn shadow_op(shadow: Shadow, rect: Rect, radius: f32, scale: f32) -> Op {
     }
 }
 
-fn background(config: &Config, index: usize, size: Size, tools: &mut Tools, ops: &mut Vec<Op>) {
-    let Some(background) = config.background.get(index) else {
-        return;
-    };
-    ops.push(Op::fill(size.rect(), background.color));
+/// A background of several colors, as it was drawn for a size.
+#[derive(Default)]
+struct Colors(Option<((u32, u32), Rc<Bitmap>)>);
+
+impl Colors {
+    fn get(&mut self, background: &Background, size: (u32, u32)) -> Rc<Bitmap> {
+        self.0.take_if(|(known, _)| *known != size);
+        let new = || {
+            let pixels = Pixels::gradient(size, &background.color, &background.glow);
+            (size, Rc::new(Bitmap::from(pixels)))
+        };
+        self.0.get_or_insert_with(new).1.clone()
+    }
+}
+
+fn background(background: &Background, colors: &mut Colors, frame: &mut Frame) {
+    let all = frame.size.rect();
     let bitmap = match background.path.as_deref() {
-        Some(SCREENSHOT) => tools.desktop.cloned(),
-        Some(path) => tools.images.get(path),
+        Some(SCREENSHOT) => frame.tools.desktop.cloned(),
+        Some(path) => frame.tools.images.get(path),
         None => None,
     };
+    let plain = background.color.colors().len() < 2 && background.glow.is_empty();
+    if bitmap.is_none() && !plain {
+        let size = (frame.size.width, frame.size.height);
+        return frame.ops.push(Op::Image {
+            bitmap: colors.get(background, size),
+            rect: all,
+            radius: 0.0,
+            opacity: 1.0,
+            clip: None,
+        });
+    }
+    frame.ops.push(Op::fill(all, background.color.first()));
     let Some(bitmap) = bitmap else { return };
     match background.blur {
-        Some(blur) if blur.passes > 0 => ops.push(Op::Blurred { bitmap, blur }),
+        Some(blur) if blur.passes > 0 => frame.ops.push(Op::Blurred { bitmap, blur }),
         _ => {
             let (width, height) = bitmap.size();
-            ops.push(Op::Image {
+            frame.ops.push(Op::Image {
                 bitmap,
-                rect: size.rect().cover(width, height),
+                rect: all.cover(width, height),
                 radius: 0.0,
                 opacity: 1.0,
                 clip: None,
@@ -364,8 +468,8 @@ fn draw_bar(bar: &Bar, done: f32, size: Size, ops: &mut Vec<Op>) {
     }
 }
 
-fn shape(config: &Config, index: usize, size: Size, ops: &mut Vec<Op>) -> Option<(Rect, Action)> {
-    let shape = config.shape.get(index)?;
+fn shape(shape: &Shape, frame: &mut Frame) -> Option<Click> {
+    let (size, ops) = (frame.size, &mut *frame.ops);
     let (width, height) = (size.width as f32, size.height as f32);
     let (width, height) = (
         shape.width.resolve(width, size.scale),
@@ -383,22 +487,53 @@ fn shape(config: &Config, index: usize, size: Size, ops: &mut Vec<Op>) -> Option
         border: shape.border * size.scale,
         border_color: shape.border_color,
     });
-    shape.on_click.map(|action| (rect, action))
+    shape.on_click.map(|action| Click(rect, action))
 }
 
-fn image(
-    config: &Config,
-    index: usize,
-    state: &State,
-    size: Size,
-    tools: &mut Tools,
-    ops: &mut Vec<Op>,
-) -> Option<(Rect, Action)> {
-    let image = config.image.get(index)?;
+fn icon_op(icon: Icon, rect: Rect, color: Color, frame: &mut Frame) -> Op {
+    let rect = rect.round();
+    Op::Image {
+        bitmap: frame.tools.images.icon(icon, rect.width as u32, color),
+        rect: Rect {
+            height: rect.width,
+            ..rect
+        },
+        radius: 0.0,
+        opacity: 1.0,
+        clip: None,
+    }
+}
+
+fn button(button: &Button, frame: &mut Frame) -> Option<Click> {
+    let size = (button.size * frame.size.scale).round();
+    let rect = place(button.at, size, size, frame.size);
+    let color = if button.on_click.is_some() && frame.is_under_pointer(rect) {
+        button.hover_color
+    } else {
+        button.color
+    };
+    frame.ops.push(Op::Box {
+        rect,
+        radius: size / 2.0,
+        color,
+        border: 0.0,
+        border_color: Gradient::solid(color),
+    });
+    let icon = icon_op(
+        button.icon,
+        rect.grow(-size * 0.25),
+        button.icon_color,
+        frame,
+    );
+    frame.ops.push(icon);
+    button.on_click.map(|action| Click(rect, action))
+}
+
+fn image(image: &Image, frame: &mut Frame) -> Option<Click> {
     // Only the login name: the others come from files that users can change, and may lead out of the folder
-    let bitmap = tools
-        .images
-        .get(&image.path.replace("{user}", &state.variables.user))?;
+    let path = image.path.replace("{user}", &frame.state.variables.user);
+    let bitmap = frame.tools.images.get(&path)?;
+    let (size, ops) = (frame.size, &mut *frame.ops);
     let (width, height) = bitmap.size();
     let scale = image.size * size.scale / width.min(height);
     let rect = place(image.at, width * scale, height * scale, size);
@@ -430,7 +565,9 @@ fn image(
         opacity: 1.0,
         clip: None,
     });
-    image.on_click.map(|action| (rect.grow(border), action))
+    image
+        .on_click
+        .map(|action| Click(rect.grow(border), action))
 }
 
 /// The last text that was drawn, most frames show the same.
@@ -479,321 +616,42 @@ fn text_op(text: &Text, rect: Rect, opacity: f32, clip: Option<Rect>) -> Op {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn label(
-    config: &Config,
-    label: &Label,
-    index: usize,
-    cached: &mut Cached,
-    text: &mut String,
-    state: &State,
-    size: Size,
-    tools: &mut Tools,
-    ops: &mut Vec<Op>,
-) -> Option<(Rect, Action)> {
+fn text_shadow(shadow: Option<Shadow>, scale: f32) -> Option<text::Shadow> {
+    shadow.map(|s| text::Shadow {
+        size: s.size * scale,
+        color: s.color,
+        x: s.x * scale,
+        y: s.y * scale,
+    })
+}
+
+fn label(label: &Label, index: usize, cached: &mut Cached, frame: &mut Frame) -> Option<Click> {
+    let state = frame.state;
     let text = if label.command.is_empty() {
-        template::expand(text, &label.text, &state.variables, &state.time);
-        text.as_str()
+        template::expand(frame.text, &label.text, &state.variables, &state.time);
+        frame.text.as_str()
     } else {
         state.commands.get(index)?
     };
     if text.trim().is_empty() {
         return None;
     }
-    let scale = size.scale;
-    let style = || Style {
-        family: label.font.as_ref().unwrap_or(&config.general.font),
+    let scale = frame.size.scale;
+    let style = Style {
+        family: label.font.as_ref().unwrap_or(&frame.config.general.font),
         weight: label.weight,
         size: label.size * scale,
         color: label.color,
         align: label.align,
-        shadow: label.shadow.map(|s| text::Shadow {
-            size: s.size * scale,
-            color: s.color,
-            x: s.x * scale,
-            y: s.y * scale,
-        }),
+        shadow: text_shadow(label.shadow, scale),
     };
-    let text = cached.get(text, scale, f32::MAX, || tools.fonts.draw(text, &style()));
-    let rect = place(label.at, text.width, text.height, size);
-    ops.push(text_op(text, rect, 1.0, None));
+    let fonts = &mut *frame.tools.fonts;
+    let text = cached.get(text, scale, f32::MAX, || fonts.draw(text, &style));
+    let rect = place(label.at, text.width, text.height, frame.size);
+    frame.ops.push(text_op(text, rect, 1.0, None));
     label
         .on_click
-        .map(|action| (rect.grow(8.0 * scale), action))
-}
-
-/// A value on its way to another one.
-#[derive(Debug, Clone)]
-struct Tween<T> {
-    from: T,
-    to: T,
-    start: Option<Instant>,
-}
-
-trait Mix: Copy + PartialEq {
-    fn mix(&self, other: &Self, t: f32) -> Self;
-}
-
-impl Mix for f32 {
-    fn mix(&self, other: &Self, t: f32) -> Self {
-        self + (other - self) * t
-    }
-}
-
-impl Mix for Gradient {
-    fn mix(&self, other: &Self, t: f32) -> Self {
-        Gradient::mix(self, other, t)
-    }
-}
-
-impl<T: Mix> Tween<T> {
-    fn new(value: T) -> Self {
-        Self {
-            from: value,
-            to: value,
-            start: None,
-        }
-    }
-
-    /// Starts from where it is now when there is a new target. The second value says whether it is still moving.
-    fn to(&mut self, target: T, animation: Animation, now: Instant) -> (T, bool) {
-        if self.to != target {
-            self.from = self.value(animation, now).0;
-            self.to = target;
-            self.start = Some(now);
-        }
-        let (value, moving) = self.value(animation, now);
-        if !moving {
-            self.start = None;
-        }
-        (value, moving)
-    }
-
-    fn value(&self, animation: Animation, now: Instant) -> (T, bool) {
-        let Some(start) = self.start else {
-            return (self.to, false);
-        };
-        let progress = progress(animation, now.saturating_duration_since(start));
-        if progress >= 1.0 {
-            (self.to, false)
-        } else {
-            (
-                self.from.mix(&self.to, ease(animation.curve, progress)),
-                true,
-            )
-        }
-    }
-}
-
-/// How much of the time of an animation is over, from 0 to 1.
-#[must_use]
-pub fn progress(animation: Animation, elapsed: Duration) -> f32 {
-    if animation.ms == 0 {
-        return 1.0;
-    }
-    (elapsed.as_secs_f32() * 1000.0 / animation.ms as f32).min(1.0)
-}
-
-/// How far an animation is at a time: y at x of the cubic Bézier curve from (0, 0) to (1, 1).
-#[must_use]
-pub fn ease([x1, y1, x2, y2]: [f32; 4], x: f32) -> f32 {
-    let at = |a: f32, b: f32, t: f32| {
-        let u = 1.0 - t;
-        3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
-    };
-    let (mut low, mut high) = (0.0, 1.0);
-    for _ in 0..16 {
-        let middle = f32::midpoint(low, high);
-        if at(x1, x2, middle) < x {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    at(y1, y2, f32::midpoint(low, high))
-}
-
-/// The first picture is of how things are, not of the way there: a display can appear when half of a password is typed.
-#[derive(Default)]
-struct InputView {
-    dots: Option<Tween<f32>>,
-    border: Option<Tween<Gradient>>,
-    text: Cached,
-}
-
-impl InputView {
-    /// Returns whether it is still moving.
-    fn draw(
-        &mut self,
-        config: &Config,
-        input: &Input,
-        text: &mut String,
-        state: &State,
-        size: Size,
-        tools: &mut Tools,
-        ops: &mut Vec<Op>,
-    ) -> bool {
-        let scale = size.scale;
-        let field = &state.field;
-        if field.hidden {
-            (self.dots, self.border) = (None, None);
-            return false;
-        }
-        let rect = place(
-            input.at,
-            input.width.resolve(size.width as f32, scale),
-            input.height.resolve(size.height as f32, scale),
-            size,
-        );
-        let radius = input.radius.resolve(rect.width, rect.height, scale);
-        let border = input.border * scale;
-
-        let animations = &config.animation;
-        let target = border_color(input, field);
-        let border_tween = self.border.get_or_insert_with(|| Tween::new(target));
-        let (border_color, coloring) = border_tween.to(target, animations.colors, tools.now);
-        if let Some(shadow) = input.shadow {
-            ops.push(shadow_op(shadow, rect, radius, scale));
-        }
-        ops.push(Op::Box {
-            rect,
-            radius,
-            color: input.color,
-            border,
-            border_color,
-        });
-
-        let inside = rect.grow(-border);
-        // Round corners take room away from the text
-        let room = (inside.width - radius.max(inside.height * 0.4)).max(1.0);
-        let hidden =
-            input.hide_length || (field.status == Status::Checking && !input.check_text.is_empty());
-        let shown = field.shown.as_deref().filter(|shown| !shown.is_empty());
-        let typed = match shown {
-            None if !hidden => field.typed,
-            _ => 0,
-        };
-        let dots = self.dots.get_or_insert_with(|| Tween::new(typed as f32));
-        let (dots, typing) = dots.to(typed as f32, animations.dots, tools.now);
-        draw_dots(input, inside, room, dots, ops);
-
-        let quiet = input.hide_length && field.typed > 0 && field.status != Status::Checking;
-        let template = if quiet { "" } else { field_text(input, state) };
-        template::expand(text, template, &state.variables, &state.time);
-        if let Some(shown) = shown {
-            shown.clone_into(text);
-        }
-        let opacity = if shown.is_some() || *text == input.check_text {
-            1.0
-        } else {
-            1.0 - dots.min(1.0)
-        };
-        if opacity > 0.0 && !text.trim().is_empty() {
-            self.draw_text(
-                config, input, text, inside, room, opacity, scale, tools, ops,
-            );
-        }
-        coloring || typing
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_text(
-        &mut self,
-        config: &Config,
-        input: &Input,
-        text: &str,
-        inside: Rect,
-        room: f32,
-        opacity: f32,
-        scale: f32,
-        tools: &mut Tools,
-        ops: &mut Vec<Op>,
-    ) {
-        let drawn = self.text.get(text, scale, room, || {
-            let mut style = Style {
-                family: input.font.as_ref().unwrap_or(&config.general.font),
-                weight: input.weight,
-                size: input.font_size * scale,
-                color: input.text_color,
-                align: crate::config::Align::Center,
-                shadow: None,
-            };
-            // PAM's messages can be long. In one line, and smaller if that helps
-            let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            let drawn = tools.fonts.draw(&line, &style);
-            if drawn.width <= room {
-                return drawn;
-            }
-            style.size *= (room / drawn.width).max(0.6);
-            tools.fonts.draw(&line, &style)
-        });
-        let x = inside.x + (inside.width - drawn.width.min(room)) / 2.0;
-        let y = inside.y + (inside.height - drawn.height) / 2.0;
-        let rect = Rect::new(x, y, drawn.width, drawn.height).round();
-        let clip = (drawn.width > room).then(|| Rect::new(x, inside.y, room, inside.height));
-        ops.push(text_op(drawn, rect, opacity, clip));
-    }
-}
-
-fn field_text<'a>(input: &'a Input, state: &'a State) -> &'a str {
-    match state.field.status {
-        Status::Checking => &input.check_text,
-        Status::Failed => &input.fail_text,
-        Status::Switch => &input.switch_text,
-        Status::Ready if !state.variables.prompt.is_empty() => "{prompt}",
-        Status::Ready => &input.placeholder,
-    }
-}
-
-fn border_color(input: &Input, field: &Field) -> Gradient {
-    match field.status {
-        Status::Checking => input.check_color,
-        Status::Failed => input.fail_color,
-        _ if input.hide_length && field.typed > 0 => {
-            // Says that a key arrived, but not which or how many
-            const COLORS: [Color; 5] = [
-                Color::new(139, 233, 253, 255),
-                Color::new(80, 250, 123, 255),
-                Color::new(255, 121, 198, 255),
-                Color::new(241, 250, 140, 255),
-                Color::new(189, 147, 249, 255),
-            ];
-            let color = COLORS.get(field.strokes % COLORS.len());
-            Gradient::solid(color.copied().unwrap_or(COLORS[0]))
-        }
-        _ => match &input.caps_color {
-            Some(caps) if field.caps_lock => *caps,
-            _ => input.border_color,
-        },
-    }
-}
-
-/// `dots` has a fraction while one appears or disappears.
-fn draw_dots(input: &Input, inside: Rect, room: f32, dots: f32, ops: &mut Vec<Op>) {
-    let diameter = (inside.height * input.dot_size).round().max(1.0);
-    let step = (diameter * (1.0 + input.dot_spacing)).max(1.0);
-    // The longest passwords stop growing at the edge
-    let most = ((room + step - diameter) / step).floor().max(1.0);
-    let dots = dots.min(most);
-    if dots <= 0.0 {
-        return;
-    }
-    let width = dots * step - (step - diameter);
-    let left = inside.x + (inside.width - width) / 2.0;
-    let y = inside.y + ((inside.height - diameter) / 2.0).round();
-    let color = input.text_color;
-    for i in 0..dots.ceil() as usize {
-        let part = (dots - i as f32).min(1.0);
-        let size = diameter * part;
-        let (x, y) = (left + i as f32 * step, y + (diameter - size) / 2.0);
-        ops.push(Op::Box {
-            rect: Rect::new(x, y, size, size),
-            radius: size / 2.0,
-            color: color.fade(part),
-            border: 0.0,
-            border_color: Gradient::solid(color),
-        });
-    }
+        .map(|action| Click(rect.grow(8.0 * scale), action))
 }
 
 #[cfg(test)]
@@ -810,6 +668,9 @@ mod tests {
             },
             commands: Vec::new(),
             field: Field::default(),
+            stage: Stage::Asking,
+            people: Vec::new(),
+            selected: 0,
             progress: None,
             time: LocalTime::utc(Duration::from_secs(1_798_275_907)),
         }
@@ -821,7 +682,7 @@ mod tests {
         scale: 1.0,
     };
 
-    struct Stage {
+    struct Screen {
         scene: Scene,
         state: State,
         fonts: Fonts,
@@ -829,7 +690,7 @@ mod tests {
         now: Instant,
     }
 
-    impl Stage {
+    impl Screen {
         fn new(config: &str) -> Self {
             let config = Rc::new(Config::parse(config, Path::new("test")).unwrap());
             let output = OutputName {
@@ -867,7 +728,7 @@ mod tests {
 
     #[test]
     fn something_opaque_is_always_at_the_bottom() {
-        let ops = Stage::new("").draw(0);
+        let ops = Screen::new("").draw(0);
         let Some(Op::Box { rect, color, .. }) = ops.first() else {
             panic!("nothing drawn");
         };
@@ -876,7 +737,7 @@ mod tests {
 
     #[test]
     fn the_first_picture_does_not_move() {
-        let mut stage = Stage::new("[[input]]");
+        let mut stage = Screen::new("[[input]]");
         stage.state.field.typed = 3;
         let first = stage.draw(0);
         assert!(!stage.scene.is_animating());
@@ -897,14 +758,14 @@ mod tests {
             ("{ anchor = \"left\", x = 5 }", 5.0, 225.0),
         ] {
             let ops =
-                Stage::new(&format!("[[shape]]\nwidth = 100\nheight = 50\nat = {at}")).draw(0);
+                Screen::new(&format!("[[shape]]\nwidth = 100\nheight = 50\nat = {at}")).draw(0);
             assert_eq!(boxes(&ops), [Rect::new(x, y, 100.0, 50.0)], "{at}");
         }
     }
 
     #[test]
     fn widgets_are_for_outputs_and_modes() {
-        let count = |keys: &str| boxes(&Stage::new(&format!("[[shape]]\n{keys}")).draw(0)).len();
+        let count = |keys: &str| boxes(&Screen::new(&format!("[[shape]]\n{keys}")).draw(0)).len();
         assert_eq!(count("output = \"DP-1\""), 1);
         assert_eq!(count("output = \"Dell\""), 1);
         assert_eq!(count("output = \"DP\""), 0);
@@ -916,7 +777,7 @@ mod tests {
     #[test]
     fn dots_appear_one_by_one_and_stay_inside() {
         let mut stage =
-            Stage::new("[animation]\ndots = { ms = 100 }\n[[input]]\nplaceholder = \"\"");
+            Screen::new("[animation]\ndots = { ms = 100 }\n[[input]]\nplaceholder = \"\"");
         assert_eq!(boxes(&stage.draw(0)).len(), 1);
         stage.state.field.typed = 3;
         stage.draw(0);
@@ -940,7 +801,7 @@ mod tests {
 
     #[test]
     fn hidden_length_shows_no_dots() {
-        let mut stage = Stage::new("[[input]]\nhide_length = true\nplaceholder = \"\"");
+        let mut stage = Screen::new("[[input]]\nhide_length = true\nplaceholder = \"\"");
         stage.state.field.typed = 3;
         stage.draw(0);
         assert_eq!(boxes(&stage.draw(1000)).len(), 1);
@@ -950,7 +811,7 @@ mod tests {
     fn the_last_widget_gets_the_click() {
         let stage =
             "[[shape]]\non_click = \"reboot\"\n[[shape]]\non_click = \"suspend\"\nwidth = 10";
-        let mut stage = Stage::new(stage);
+        let mut stage = Screen::new(stage);
         stage.draw(0);
         assert_eq!(stage.scene.action_at(500.0, 250.0), Some(Action::Suspend));
         assert_eq!(stage.scene.action_at(530.0, 250.0), Some(Action::Reboot));
@@ -959,7 +820,7 @@ mod tests {
 
     #[test]
     fn a_clock_does_not_move() {
-        let mut stage = Stage::new("[[label]]\ntext = \"{time:%H:%M:%S}\"\nfont = \"sans-serif\"");
+        let mut stage = Screen::new("[[label]]\ntext = \"{time:%H:%M:%S}\"\nfont = \"sans-serif\"");
         let mut places = Vec::new();
         // 11:11:11 and 08:08:08
         for time in [40_271, 29_288] {
@@ -980,5 +841,184 @@ mod tests {
         let smooth = [0.25, 0.1, 0.25, 1.0];
         assert!(ease(smooth, 0.0) < 0.001 && ease(smooth, 1.0) > 0.999);
         assert!(ease(smooth, 0.5) > 0.7);
+    }
+
+    fn people(count: usize) -> Vec<Person> {
+        let person = |i| Person {
+            user: format!("user{i}"),
+            name: format!("User {i}"),
+            ..Person::default()
+        };
+        (0..count).map(person).collect()
+    }
+
+    #[test]
+    fn widgets_come_and_go_with_the_stage() {
+        let mut screen = Screen::new(
+            "[animation]\nstages = { ms = 100 }\n\
+             [[shape]]\nwhen = \"idle\"\non_click = \"ask\"\n\
+             [[shape]]\nwhen = [\"asking\", \"choosing\"]\nwidth = 30\non_click = \"submit\"",
+        );
+        screen.state.stage = Stage::Idle;
+        assert_eq!(boxes(&screen.draw(0)).len(), 1);
+        assert!(!screen.scene.is_animating());
+        assert_eq!(screen.scene.action_at(460.0, 250.0), Some(Action::Ask));
+
+        // The one that goes can't be clicked any more, while both are still there
+        screen.state.stage = Stage::Asking;
+        screen.draw(0);
+        assert_eq!(boxes(&screen.draw(50)).len(), 2);
+        assert!(screen.scene.is_animating());
+        assert_eq!(screen.scene.action_at(460.0, 250.0), None);
+        assert_eq!(screen.scene.action_at(500.0, 250.0), Some(Action::Submit));
+        let last = boxes(&screen.draw(100));
+        assert_eq!(last.iter().map(|r| r.width).collect::<Vec<_>>(), [30.0]);
+        assert!(!screen.scene.is_animating());
+    }
+
+    /// Three of them fit next to each other: at 400, 500 and 600.
+    fn choosing(count: usize) -> Screen {
+        let mut screen = Screen::new(
+            "[animation]\nstages = { ms = 100 }\n[[users]]\ncolumns = 3\nstep = 100\nsize = 60",
+        );
+        screen.state.people = people(count);
+        screen.state.stage = Stage::Choosing;
+        screen
+    }
+
+    #[test]
+    fn a_click_selects_who_is_there() {
+        let mut screen = choosing(5);
+        screen.draw(0);
+        assert!(!screen.scene.is_animating());
+        let at = |screen: &Screen, x| screen.scene.action_at(x, 240.0);
+        assert_eq!(at(&screen, 400.0), Some(Action::User(0)));
+        assert_eq!(at(&screen, 600.0), Some(Action::User(2)));
+        // An arrow only to where there are more
+        assert_eq!(at(&screen, 335.0), None);
+        assert_eq!(at(&screen, 665.0), Some(Action::Look(4)));
+        // The others come into view when they are selected
+        for (selected, first) in [(3, 1), (4, 2), (3, 2), (2, 2), (1, 1), (0, 0)] {
+            screen.state.selected = selected;
+            screen.draw(0);
+            screen.draw(100);
+            assert_eq!(at(&screen, 400.0), Some(Action::User(first)), "{selected}");
+            let back = (first > 0).then_some(Action::Look(0));
+            assert_eq!(at(&screen, 335.0), back, "{selected}");
+            assert_eq!(at(&screen, 665.0).is_some(), first < 2, "{selected}");
+        }
+        screen.state.people.truncate(1);
+        screen.draw(0);
+        assert_eq!(at(&screen, 500.0), Some(Action::User(0)));
+        assert_eq!(at(&screen, 400.0), None);
+        screen.state.people.clear();
+        screen.draw(0);
+        assert_eq!(at(&screen, 500.0), None);
+    }
+
+    #[test]
+    fn who_was_chosen_comes_to_the_middle_without_another_size() {
+        let mut screen = choosing(3);
+        screen.state.selected = 2;
+        let faces = |ops: &[Op]| -> Vec<Rect> {
+            let rects = ops.iter().filter_map(|op| match op {
+                Op::Image { rect, radius, .. } if *radius > 0.0 => Some(*rect),
+                _ => None,
+            });
+            rects.collect()
+        };
+        let before = faces(&screen.draw(0));
+        assert_eq!(
+            before.iter().map(|r| r.x).collect::<Vec<_>>(),
+            [370.0, 470.0, 570.0]
+        );
+        screen.state.stage = Stage::Asking;
+        screen.draw(0);
+        let between = faces(&screen.draw(30));
+        let last = between.last().unwrap().x;
+        assert!(last > 470.0 && last < 570.0, "{last}");
+        let after = faces(&screen.draw(100));
+        assert_eq!(
+            after,
+            [Rect {
+                x: 470.0,
+                ..before[2]
+            }]
+        );
+        assert!(!screen.scene.is_animating());
+        let action = |screen: &Screen, x| screen.scene.action_at(x, 240.0);
+        assert_eq!(action(&screen, 500.0), Some(Action::ChooseUser));
+        assert_eq!(action(&screen, 600.0), None);
+        // Nobody else to choose
+        screen.state.people.truncate(1);
+        screen.state.selected = 0;
+        screen.draw(0);
+        assert_eq!(action(&screen, 500.0), None);
+    }
+
+    #[test]
+    fn long_names_are_cut_only_next_to_others() {
+        let mut screen = choosing(3);
+        screen.state.people[1].name = "Bartholomew Featherstonehaugh".into();
+        screen.state.selected = 1;
+        let widest = |ops: &[Op]| {
+            let widths = ops.iter().filter_map(|op| match op {
+                Op::Image { rect, radius, .. } if *radius == 0.0 => Some(rect.width),
+                _ => None,
+            });
+            widths.fold(0.0, f32::max)
+        };
+        let next_to_others = widest(&screen.draw(0));
+        assert!(next_to_others <= 100.0, "{next_to_others}");
+        screen.state.stage = Stage::Asking;
+        screen.draw(0);
+        assert!(widest(&screen.draw(200)) > 150.0);
+    }
+
+    #[test]
+    fn the_pointer_only_matters_over_what_it_can_click() {
+        let mut screen = Screen::new("[[button]]\nsize = 40\non_click = \"reboot\"");
+        let plain = screen.draw(0);
+        assert!(!screen.scene.point(Some((10.0, 10.0))));
+        assert!(screen.draw(0) == plain);
+        assert!(screen.scene.point(Some((500.0, 250.0))));
+        assert!(screen.draw(0) != plain);
+        assert!(!screen.scene.point(Some((501.0, 250.0))));
+        assert!(screen.scene.point(None));
+        assert!(screen.draw(0) == plain);
+    }
+
+    #[test]
+    fn submits_with_a_click_once_there_is_something() {
+        let mut screen = Screen::new("[[input]]\nsubmit = true\nwidth = 400\nheight = 60");
+        screen.draw(0);
+        let at = |screen: &Screen| screen.scene.action_at(670.0, 250.0);
+        assert_eq!(at(&screen), None);
+        screen.state.field.typed = 1;
+        screen.draw(0);
+        assert_eq!(at(&screen), Some(Action::Submit));
+        screen.state.field.status = Status::Checking;
+        screen.draw(0);
+        assert!(screen.scene.is_animating(), "it turns");
+        assert_eq!(at(&screen), None);
+    }
+
+    #[test]
+    fn shakes_after_a_failure_and_comes_back() {
+        let mut screen = Screen::new("[animation]\nshake = { ms = 400 }\n[[input]]\nshake = 10");
+        screen.state.field.failures = 2;
+        let place = |ops: &[Op]| boxes(ops)[0].x;
+        let rest = place(&screen.draw(0));
+        assert!(!screen.scene.is_animating());
+        screen.state.field.failures = 3;
+        screen.draw(0);
+        let places: Vec<_> = (0..10).map(|_| place(&screen.draw(30))).collect();
+        assert!(places.iter().any(|x| *x > rest + 2.0), "{places:?}");
+        assert!(places.iter().any(|x| *x < rest - 2.0), "{places:?}");
+        assert!(places.iter().all(|x| (x - rest).abs() <= 10.0));
+        screen.draw(300);
+        let field_only: Vec<_> = boxes(&screen.draw(300));
+        assert!((field_only[0].x - rest).abs() < f32::EPSILON);
+        assert!(!screen.scene.is_animating());
     }
 }

@@ -79,7 +79,8 @@ impl Gradient {
     pub const MAX: usize = 8;
 
     /// The first eight of them.
-    fn new(colors: impl IntoIterator<Item = Color>, angle: f32) -> Self {
+    #[must_use]
+    pub fn new(colors: impl IntoIterator<Item = Color>, angle: f32) -> Self {
         let mut gradient = Self {
             colors: [Color::new(0, 0, 0, 0); Self::MAX],
             count: 0,
@@ -100,6 +101,12 @@ impl Gradient {
     #[must_use]
     pub fn colors(&self) -> &[Color] {
         self.colors.get(..self.count).unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn fade(mut self, opacity: f32) -> Self {
+        self.colors = self.colors.map(|color| color.fade(opacity));
+        self
     }
 
     #[must_use]
@@ -174,6 +181,18 @@ impl<'de> Deserialize<'de> for Gradient {
             }
         }
     }
+}
+
+/// A light that fades to nothing towards its edge.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Glow {
+    pub color: Color,
+    /// Its middle, from the top left corner in percent
+    pub x: f32,
+    pub y: f32,
+    /// How far it reaches, in percent of the width
+    pub size: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]

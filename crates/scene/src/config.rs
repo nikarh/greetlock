@@ -4,16 +4,23 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
-use serde::de::{self, Visitor};
+use serde::de::{self, IntoDeserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
-pub use greetlock_render::style::{Align, Blur, Color, Gradient};
+pub use greetlock_render::icon::Icon;
+pub use greetlock_render::style::{Align, Blur, Color, Glow, Gradient};
 
 pub const PATH: &str = "/etc/greetlock/config.toml";
 /// Also what is used when the file is missing or broken: a lock screen has to lock.
 const BUILT_IN: &str = include_str!("../../../dist/config.toml");
+/// By the name that `theme` has for them. Others are files.
+const THEMES: [(&str, &str); 2] = [
+    ("default", include_str!("../../../dist/themes/default.toml")),
+    ("mac", include_str!("../../../dist/themes/mac.toml")),
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -24,6 +31,8 @@ pub enum Error {
     },
     #[error("{}: {message}", path.display())]
     Parse { path: PathBuf, message: String },
+    #[error("{}: there is no theme {name:?}, only \"default\", \"mac\" and files like \"/etc/greetlock/theme.toml\"", path.display())]
+    Theme { path: PathBuf, name: String },
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -37,6 +46,9 @@ pub struct Config {
     pub background: Vec<Background>,
     pub shape: Vec<Shape>,
     pub image: Vec<Image>,
+    pub avatar: Vec<Avatar>,
+    pub users: Vec<Users>,
+    pub button: Vec<Button>,
     pub label: Vec<Label>,
     pub bar: Vec<Bar>,
     pub input: Vec<Input>,
@@ -45,12 +57,16 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct General {
+    /// The look that this config adds to: one that greetlock has, or the path of a file
+    pub theme: Option<String>,
     pub font: String,
     pub hide_cursor: bool,
     /// Enter does nothing while nothing was typed
     pub ignore_empty: bool,
     /// Users that are not offered on the login screen or for switching
     pub hidden_users: Vec<String>,
+    /// Where the pictures of the users are, the first one that is there counts. `~/` is only for who locked the screen
+    pub avatars: Vec<String>,
     /// How long a failure is shown, in milliseconds
     pub fail_timeout: u64,
     pub renderer: Renderer,
@@ -61,10 +77,15 @@ pub struct General {
 impl Default for General {
     fn default() -> Self {
         Self {
+            theme: None,
             font: "sans-serif".into(),
             hide_cursor: true,
             ignore_empty: true,
             hidden_users: Vec::new(),
+            avatars: vec![
+                "/var/lib/AccountsService/icons/{user}".into(),
+                "~/.face".into(),
+            ],
             fail_timeout: 3000,
             renderer: Renderer::Auto,
             scale: BTreeMap::new(),
@@ -163,6 +184,10 @@ pub struct Animations {
     pub greeter_fade_in: Animation,
     pub dots: Animation,
     pub colors: Animation,
+    /// From the widgets of one stage to those of another
+    pub stages: Animation,
+    /// The field after a wrong password
+    pub shake: Animation,
 }
 
 impl Default for Animations {
@@ -188,6 +213,14 @@ impl Default for Animations {
             colors: Animation {
                 ms: 200,
                 curve: smooth,
+            },
+            stages: Animation {
+                ms: 200,
+                curve: smooth,
+            },
+            shake: Animation {
+                ms: 450,
+                curve: [0.0, 0.0, 1.0, 1.0],
             },
         }
     }
@@ -215,6 +248,64 @@ pub enum Mode {
     Splash,
 }
 
+/// What the user is doing. Only for themes with widgets that aren't there all the time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Stage {
+    /// Nothing yet
+    Idle,
+    /// Types the password
+    #[default]
+    Asking,
+    /// Looks at the list of users
+    Choosing,
+}
+
+/// Where or when a widget is shown: `"idle"` or `["idle", "asking"]`. Always if there is nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Only<T>(Option<Vec<T>>);
+
+impl<T> Default for Only<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T: PartialEq> Only<T> {
+    #[must_use]
+    pub fn includes(&self, one: &T) -> bool {
+        self.0.as_ref().is_none_or(|some| some.contains(one))
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Only<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct OnlyVisitor<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for OnlyVisitor<T> {
+            type Value = Vec<T>;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("one of the names, or a list of some")
+            }
+
+            // By these the errors say which names there are
+            fn visit_str<E: de::Error>(self, name: &str) -> Result<Vec<T>, E> {
+                T::deserialize(name.into_deserializer()).map(|one| vec![one])
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut names: A) -> Result<Vec<T>, A::Error> {
+                let mut some = Vec::new();
+                while let Some(one) = names.next_element()? {
+                    some.push(one);
+                }
+                Ok(some)
+            }
+        }
+        let some = deserializer.deserialize_any(OnlyVisitor(PhantomData))?;
+        Ok(Self(Some(some)))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Anchor {
@@ -239,11 +330,13 @@ pub struct Place {
     pub y: Length,
 }
 
-/// The same on every display, see `physical`, or a part of the output: `12` or `"12%"`.
+/// The same on every display, see `physical`, or a part of the output, or both: `12`, `"12%"` or `"12% + 40"`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Length {
     Units(f32),
     Percent(f32),
+    /// Percent and units
+    Sum(f32, f32),
 }
 
 impl Default for Length {
@@ -259,7 +352,27 @@ impl Length {
         match self {
             Self::Units(units) => units * scale,
             Self::Percent(percent) => whole * percent / 100.0,
+            Self::Sum(percent, units) => whole * percent / 100.0 + units * scale,
         }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let number = |text: &str| {
+            let number = text.trim().parse::<f32>().ok();
+            number.filter(|number| number.is_finite())
+        };
+        let (percent, rest) = text.split_once('%')?;
+        let percent = number(percent)?;
+        let rest = rest.trim();
+        if rest.is_empty() {
+            return Some(Self::Percent(percent));
+        }
+        let units = match (rest.strip_prefix('+'), rest.strip_prefix('-')) {
+            (Some(units), _) => number(units)?,
+            (_, Some(units)) => -number(units)?,
+            _ => return None,
+        };
+        Some(Self::Sum(percent, units))
     }
 }
 
@@ -270,7 +383,7 @@ impl<'de> Deserialize<'de> for Length {
             type Value = Length;
 
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("a number or a percentage like \"12%\"")
+                f.write_str("a number, a percentage like \"12%\", or both: \"12% + 40\"")
             }
 
             #[allow(clippy::cast_precision_loss)]
@@ -284,11 +397,7 @@ impl<'de> Deserialize<'de> for Length {
             }
 
             fn visit_str<E: de::Error>(self, value: &str) -> Result<Length, E> {
-                value
-                    .strip_suffix('%')
-                    .and_then(|number| number.trim().parse::<f32>().ok())
-                    .filter(|number| number.is_finite())
-                    .map(Length::Percent)
+                Length::parse(value)
                     .ok_or_else(|| E::invalid_value(de::Unexpected::Str(value), &self))
             }
         }
@@ -321,10 +430,12 @@ impl Default for Shadow {
 pub struct Background {
     /// The name of an output, or the start of its description
     pub output: Option<String>,
-    pub mode: Option<Mode>,
+    pub mode: Only<Mode>,
     /// An image, or "screenshot" for the desktop, on the lock screen
     pub path: Option<String>,
-    pub color: Color,
+    pub color: Gradient,
+    /// Lights on top of the color
+    pub glow: Vec<Glow>,
     pub blur: Option<Blur>,
     pub z: i32,
 }
@@ -333,9 +444,10 @@ impl Default for Background {
     fn default() -> Self {
         Self {
             output: None,
-            mode: None,
+            mode: Only::default(),
             path: None,
-            color: Color::new(17, 17, 17, 255),
+            color: Gradient::solid(Color::new(17, 17, 17, 255)),
+            glow: Vec::new(),
             blur: None,
             z: -100,
         }
@@ -348,7 +460,8 @@ pub const SCREENSHOT: &str = "screenshot";
 #[serde(deny_unknown_fields, default)]
 pub struct Shape {
     pub output: Option<String>,
-    pub mode: Option<Mode>,
+    pub mode: Only<Mode>,
+    pub when: Only<Stage>,
     pub at: Place,
     pub width: Length,
     pub height: Length,
@@ -365,7 +478,8 @@ impl Default for Shape {
     fn default() -> Self {
         Self {
             output: None,
-            mode: None,
+            mode: Only::default(),
+            when: Only::default(),
             at: Place::default(),
             width: Length::Units(100.0),
             height: Length::Units(100.0),
@@ -458,7 +572,8 @@ impl<'de> Deserialize<'de> for Radius {
 #[serde(deny_unknown_fields, default)]
 pub struct Image {
     pub output: Option<String>,
-    pub mode: Option<Mode>,
+    pub mode: Only<Mode>,
+    pub when: Only<Stage>,
     pub at: Place,
     pub path: String,
     /// The shorter side
@@ -475,7 +590,8 @@ impl Default for Image {
     fn default() -> Self {
         Self {
             output: None,
-            mode: None,
+            mode: Only::default(),
+            when: Only::default(),
             at: Place::default(),
             path: String::new(),
             size: 150.0,
@@ -489,11 +605,135 @@ impl Default for Image {
     }
 }
 
+/// The picture of the selected user in a circle, or the first letter of the name.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Avatar {
+    pub output: Option<String>,
+    pub mode: Only<Mode>,
+    pub when: Only<Stage>,
+    pub at: Place,
+    pub size: f32,
+    pub border: f32,
+    pub border_color: Gradient,
+    pub font: Option<String>,
+    pub shadow: Option<Shadow>,
+    pub on_click: Option<Action>,
+    pub z: i32,
+}
+
+impl Default for Avatar {
+    fn default() -> Self {
+        Self {
+            output: None,
+            mode: Only::default(),
+            when: Only::default(),
+            at: Place::default(),
+            size: 60.0,
+            border: 0.0,
+            border_color: Gradient::solid(Color::new(255, 255, 255, 255)),
+            font: None,
+            shadow: None,
+            on_click: None,
+            z: 0,
+        }
+    }
+}
+
+/// Everybody side by side while somebody is chosen, and otherwise only who is, in the middle.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Users {
+    pub output: Option<String>,
+    pub mode: Only<Mode>,
+    pub when: Only<Stage>,
+    pub at: Place,
+    /// Of the pictures
+    pub size: f32,
+    /// From one to the next
+    pub step: f32,
+    /// How many are shown at once, if there is room for them. The others come when the selection gets there
+    pub columns: usize,
+    /// Around the selected one
+    pub selected_color: Color,
+    /// Around the one under the pointer, and behind the arrows to those that aren't shown
+    pub hover_color: Color,
+    /// Of the mark on who is logged in
+    pub mark_color: Color,
+    pub font: Option<String>,
+    pub font_size: f32,
+    pub weight: u16,
+    pub color: Color,
+    pub shadow: Option<Shadow>,
+    pub z: i32,
+}
+
+impl Default for Users {
+    fn default() -> Self {
+        Self {
+            output: None,
+            mode: Only::default(),
+            when: Only::default(),
+            at: Place::default(),
+            size: 72.0,
+            step: 124.0,
+            columns: 7,
+            selected_color: Color::new(255, 255, 255, 230),
+            hover_color: Color::new(255, 255, 255, 90),
+            mark_color: Color::new(255, 149, 0, 255),
+            font: None,
+            font_size: 18.0,
+            weight: 600,
+            color: Color::new(255, 255, 255, 255),
+            shadow: None,
+            z: 0,
+        }
+    }
+}
+
+/// An icon in a circle.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Button {
+    pub output: Option<String>,
+    pub mode: Only<Mode>,
+    pub when: Only<Stage>,
+    pub at: Place,
+    pub size: f32,
+    pub icon: Icon,
+    /// Of the icon
+    pub icon_color: Color,
+    pub color: Color,
+    /// Under the pointer
+    pub hover_color: Color,
+    pub on_click: Option<Action>,
+    pub z: i32,
+}
+
+impl Default for Button {
+    fn default() -> Self {
+        Self {
+            output: None,
+            mode: Only::default(),
+            when: Only::default(),
+            at: Place::default(),
+            size: 44.0,
+            icon: Icon::PowerOff,
+            icon_color: Color::new(255, 255, 255, 255),
+            color: Color::new(255, 255, 255, 51),
+            hover_color: Color::new(255, 255, 255, 102),
+            on_click: None,
+            z: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Label {
     pub output: Option<String>,
-    pub mode: Option<Mode>,
+    pub mode: Only<Mode>,
+    pub when: Only<Stage>,
     pub at: Place,
     /// With variables, see `crate::template`
     pub text: String,
@@ -515,7 +755,8 @@ impl Default for Label {
     fn default() -> Self {
         Self {
             output: None,
-            mode: None,
+            mode: Only::default(),
+            when: Only::default(),
             at: Place::default(),
             text: String::new(),
             command: Vec::new(),
@@ -536,7 +777,8 @@ impl Default for Label {
 #[serde(deny_unknown_fields, default)]
 pub struct Input {
     pub output: Option<String>,
-    pub mode: Option<Mode>,
+    pub mode: Only<Mode>,
+    pub when: Only<Stage>,
     pub at: Place,
     pub width: Length,
     pub height: Length,
@@ -563,6 +805,14 @@ pub struct Input {
     pub dot_spacing: f32,
     /// Don't show how many characters were typed: the border changes its color instead
     pub hide_length: bool,
+    /// Where the text and the dots are: in the middle, or from the left
+    pub align: Align,
+    /// A button at the right end, once there is something to submit. While it is checked, something turns there
+    pub submit: bool,
+    /// An icon while caps lock is on
+    pub caps_icon: bool,
+    /// How far the field moves to the sides after a wrong password
+    pub shake: f32,
     pub shadow: Option<Shadow>,
     pub z: i32,
 }
@@ -571,7 +821,8 @@ impl Default for Input {
     fn default() -> Self {
         Self {
             output: None,
-            mode: None,
+            mode: Only::default(),
+            when: Only::default(),
             at: Place::default(),
             width: Length::Units(400.0),
             height: Length::Units(60.0),
@@ -593,6 +844,10 @@ impl Default for Input {
             dot_size: 0.22,
             dot_spacing: 0.35,
             hide_length: false,
+            align: Align::Center,
+            submit: false,
+            caps_icon: false,
+            shake: 0.0,
             shadow: None,
             z: 0,
         }
@@ -607,6 +862,18 @@ pub enum Action {
     PreviousUser,
     NextSession,
     PreviousSession,
+    /// Opens the list of users
+    ChooseUser,
+    /// Opens the field
+    Ask,
+    /// What Enter does
+    Submit,
+    /// One of the list, by their number
+    #[serde(skip)]
+    User(usize),
+    /// Only selects them, so that others get into view
+    #[serde(skip)]
+    Look(usize),
     Suspend,
     Reboot,
     PowerOff,
@@ -614,7 +881,16 @@ pub enum Action {
 
 impl Config {
     pub fn parse(text: &str, path: &Path) -> Result<Self, Error> {
-        toml::from_str(text).map_err(|e| Error::Parse {
+        // By itself first: only then errors can say the line
+        let own: Self = read(text, path)?;
+        let Some(name) = own.general.theme else {
+            return Ok(own);
+        };
+        let (theme, theme_path) = theme(&name, path)?;
+        read::<Self>(&theme, &theme_path)?;
+        let mut all = read(&theme, &theme_path)?;
+        merge(&mut all, read(text, path)?);
+        all.try_into().map_err(|e: toml::de::Error| Error::Parse {
             path: path.into(),
             message: e.to_string(),
         })
@@ -644,6 +920,13 @@ impl Config {
         })
     }
 
+    /// If it isn't one of greetlock's own.
+    #[must_use]
+    pub fn theme_file(&self) -> Option<&Path> {
+        let theme = Path::new(self.general.theme.as_ref()?);
+        theme.is_absolute().then_some(theme)
+    }
+
     /// Images that aren't there.
     #[must_use]
     pub fn missing_files(&self) -> Vec<&str> {
@@ -656,6 +939,50 @@ impl Config {
             .filter(|path| !path.contains("{user}") && !path.starts_with("~/"))
             .filter(|path| !Path::new(path).exists())
             .collect()
+    }
+}
+
+fn read<T: serde::de::DeserializeOwned>(text: &str, path: &Path) -> Result<T, Error> {
+    toml::from_str(text).map_err(|e| Error::Parse {
+        path: path.into(),
+        message: e.to_string(),
+    })
+}
+
+/// Its text and where that is from.
+fn theme(name: &str, config: &Path) -> Result<(String, PathBuf), Error> {
+    if let Some((_, text)) = THEMES.iter().find(|(known, _)| *known == name) {
+        return Ok(((*text).into(), format!("the theme {name:?}").into()));
+    }
+    // From where it was started doesn't matter, nor whose home it is
+    let path = Path::new(name);
+    if !path.is_absolute() {
+        return Err(Error::Theme {
+            path: config.into(),
+            name: name.into(),
+        });
+    }
+    let text = std::fs::read_to_string(path).map_err(|source| Error::Read {
+        path: path.into(),
+        source,
+    })?;
+    Ok((text, path.into()))
+}
+
+/// Widgets come on top of those of the theme, everything else replaces what it has.
+fn merge(theme: &mut toml::Table, config: toml::Table) {
+    for (key, value) in config {
+        match (theme.get_mut(&key), value) {
+            (Some(toml::Value::Table(theme)), toml::Value::Table(own)) => merge(theme, own),
+            (Some(toml::Value::Array(theme)), toml::Value::Array(own))
+                if own.first().is_some_and(toml::Value::is_table) =>
+            {
+                theme.extend(own);
+            }
+            (_, value) => {
+                theme.insert(key, value);
+            }
+        }
     }
 }
 
@@ -676,10 +1003,67 @@ mod tests {
                 config
                     .input
                     .iter()
-                    .any(|i| i.output.is_none() && i.mode.is_none_or(|m| m == mode)),
+                    .any(|i| i.output.is_none() && i.mode.includes(&mode)),
                 "a password field in {mode:?}"
             );
         }
+    }
+
+    #[test]
+    fn all_themes_can_be_typed_into() {
+        for (name, text) in THEMES {
+            let config = parse(text).unwrap();
+            for mode in [Mode::Lock, Mode::Greeter, Mode::Splash] {
+                let mut fields = config.input.iter();
+                assert!(
+                    fields.any(|i| i.output.is_none()
+                        && i.mode.includes(&mode)
+                        && i.when.includes(&Stage::Asking)),
+                    "a password field of {name} in {mode:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_config_adds_to_its_theme() {
+        let theme = parse("[general]\ntheme = \"mac\"").unwrap();
+        let config = "[general]\ntheme = \"mac\"\nfont = \"Mono\"\n[animation]\ndots = { ms = 1 }\n\
+                      [[background]]\npath = \"/a\"\n[[label]]\ntext = \"x\"";
+        let config = parse(config).unwrap();
+        assert_eq!(config.general.font, "Mono");
+        assert_eq!(config.general.hide_cursor, theme.general.hide_cursor);
+        assert_eq!(config.animation.dots.ms, 1);
+        assert_eq!(config.animation.fade_in, theme.animation.fade_in);
+        assert_eq!(config.background.len(), theme.background.len() + 1);
+        let last = config.background.last().unwrap();
+        assert_eq!(last.path.as_deref(), Some("/a"));
+        assert_eq!(config.label.len(), theme.label.len() + 1);
+        assert_eq!(config.input.len(), theme.input.len());
+
+        for unknown in ["mca", "theme.toml", "../mac"] {
+            let error = parse(&format!("[general]\ntheme = {unknown:?}")).unwrap_err();
+            assert!(error.contains("no theme"), "{error}");
+        }
+        let error = parse("[general]\ntheme = \"/nonexistent.toml\"").unwrap_err();
+        assert!(error.contains("/nonexistent.toml"), "{error}");
+        let error = parse("[general]\ntheme = \"mac\"\n[[label]]\ncolour = 1").unwrap_err();
+        assert!(error.contains("line 4"), "{error}");
+    }
+
+    #[test]
+    fn stages() {
+        let when =
+            |text: &str| parse(&format!("[[label]]\n{text}")).map(|c| c.label[0].when.clone());
+        let always = when("").unwrap();
+        assert!(always.includes(&Stage::Idle) && always.includes(&Stage::Choosing));
+        let one = when("when = \"idle\"").unwrap();
+        assert!(one.includes(&Stage::Idle) && !one.includes(&Stage::Asking));
+        let two = when("when = [\"idle\", \"choosing\"]").unwrap();
+        assert!(two.includes(&Stage::Choosing) && !two.includes(&Stage::Asking));
+        let error = when("when = \"never\"").unwrap_err();
+        assert!(error.contains("choosing"), "{error}");
+        assert!(when("when = 1").is_err());
     }
 
     #[test]
@@ -708,7 +1092,18 @@ mod tests {
         assert!((shape.width.resolve(1000.0, 2.0) - 500.0).abs() < f32::EPSILON);
         assert!((shape.height.resolve(1000.0, 2.0) - 40.0).abs() < f32::EPSILON);
         assert_eq!(shape.at.y, Length::Percent(-5.0));
-        assert!(parse("[[shape]]\nwidth = \"50\"").is_err());
+        for (text, length) in [
+            ("5% + 20", Length::Sum(5.0, 20.0)),
+            ("5%-2.5", Length::Sum(5.0, -2.5)),
+        ] {
+            let config = parse(&format!("[[shape]]\nwidth = \"{text}\"")).unwrap();
+            assert_eq!(config.shape[0].width, length);
+        }
+        assert!((Length::Sum(5.0, 20.0).resolve(1000.0, 2.0) - 90.0).abs() < f32::EPSILON);
+        for wrong in ["50", "50% 20", "50% +", "20 + 50%", "50% + 1%"] {
+            let error = parse(&format!("[[shape]]\nwidth = \"{wrong}\""));
+            assert!(error.is_err(), "{wrong}");
+        }
         assert!(parse("[[shape]]\nwidth = \"NaN%\"").is_err());
     }
 

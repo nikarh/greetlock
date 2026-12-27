@@ -1,7 +1,8 @@
 //! Variables in texts: `{name}`, `{time:%H:%M}`, `{prompt:%s…}`.
 //!
 //! What comes after the colon is the format: strftime's for the time, a text around `%s` for all others. A variable
-//! that is empty right now leaves nothing behind, not even the text of its format. `{{` and `}}` are braces.
+//! that is empty right now leaves nothing behind, not even the text of its format. Of several, as in
+//! `{error|info|"Hello"}`, it is the first one that isn't empty. `{{` and `}}` are braces.
 
 use std::time::Duration;
 
@@ -35,7 +36,22 @@ pub struct Variables {
 }
 
 impl Variables {
-    fn get(&self, name: &str) -> Option<&str> {
+    fn get<'a>(&'a self, names: &'a str) -> Option<&'a str> {
+        let mut found = "";
+        for name in names.split('|') {
+            let value = match name.strip_prefix('"').and_then(|n| n.strip_suffix('"')) {
+                Some(text) => text,
+                // A typo is one also behind another that has a value now
+                None => self.one(name)?,
+            };
+            if found.is_empty() {
+                found = value;
+            }
+        }
+        Some(found)
+    }
+
+    fn one(&self, name: &str) -> Option<&str> {
         Some(match name {
             "user" => &self.user,
             "name" => &self.name,
@@ -153,6 +169,11 @@ mod tests {
             ("{time:%A, %-d %B}", "Saturday, 26 December"),
             ("Hi {name}!", "Hi Alice!"),
             ("{prompt:<%s>}{error:<%s>}", "<Code:>"),
+            ("{error|name}", "Alice"),
+            ("{error|info}", ""),
+            ("{name|\"nobody\"}", "Alice"),
+            ("{error|\"All fine\"}", "All fine"),
+            ("{name|eror}", "{name|eror}"),
             ("{{name}}", "{name}"),
             ("{nmae}", "{nmae}"),
             ("{name", "{name"),

@@ -14,12 +14,24 @@ ROOT = HERE.parent
 MAGENTA = (255, 0, 255)
 # The desktop of each user
 COLORS = {"alice": MAGENTA, "bob": (0, 255, 255), "carol": (255, 255, 0)}
-# From dist/config.toml: the border of the field after a wrong password
+# From dist/themes/default.toml: the border of the field after a wrong password
 FAILED = (0xFF, 0x55, 0x55)
 BACKGROUND = (0x1E, 0x1F, 0x29)
 
 # The tests know where things are. With this the config's sizes are pixels, instead of fifths of a millimeter
 SCALE = '\n[general.scale]\n"Virtual-1" = 1.0\n"Virtual-2" = 1.0\n'
+
+
+def config(theme=None):
+    """The one that greetlock comes with. Without a theme the default one is written out in it, so that tests can change
+    what it says."""
+    text = (ROOT / "dist/config.toml").read_text()
+    if theme:
+        text = text.replace('theme = "default"', f'theme = "{theme}"')
+    else:
+        text = text.replace('theme = "default"\n', "") + (ROOT / "dist/themes/default.toml").read_text()
+    return text + SCALE
+
 
 ENVIRONMENT = "env WLR_RENDERER_ALLOW_SOFTWARE=1 LIBGL_ALWAYS_SOFTWARE=1 RUST_LOG=debug"
 START = "/opt/e2e/start.sh"
@@ -89,11 +101,11 @@ def install(vm, binary):
         "greetlock.rules": "/usr/share/polkit-1/rules.d/50-greetlock.rules",
         "greetlock.tmpfiles": "/usr/lib/tmpfiles.d/greetlock.conf",
         "greetlock-standby.service": "/usr/lib/systemd/user/greetlock-standby.service",
-        "config.toml": "/etc/greetlock/config.toml",
     }.items():
         vm.put(ROOT / "dist" / name, path, "644")
     for name in ["sway.conf", "hyprland.lua", "labwc/rc.xml", "labwc/autostart"]:
         vm.put(ROOT / "dist/greeter" / name, f"/usr/share/greetlock/greeter/{name}", "644")
+    vm.write("/etc/greetlock/config.toml", config())
     vm.put(HERE / "agent.py", "/opt/e2e/agent.py", "644")
     vm.write(START, START_SCRIPT, "755")
     vm.write("/opt/e2e/niri-in-sway.conf", NIRI_IN_SWAY)
@@ -149,6 +161,7 @@ class Desktop:
         self.vm, self.compositor, self.user = vm, compositor, user
         # More variables for the compositor
         self.environment = ""
+        self.config = config()
 
     def configure(self, user=None):
         user = user or self.user
@@ -174,8 +187,8 @@ DesktopNames=e2e
 exec {self.command()} > /tmp/{self.compositor}-$USER.log 2>&1
 """, "755")
         # The user the tests connect as isn't one of them
-        config = (ROOT / "dist/config.toml").read_text().replace("[general]", '[general]\nhidden_users = ["arch"]')
-        self.vm.write("/etc/greetlock/config.toml", '[greeter]\nsessions = ["/opt/e2e/sessions"]\n\n' + config + SCALE)
+        text = self.config.replace("[general]", '[general]\nhidden_users = ["arch"]')
+        self.vm.write("/etc/greetlock/config.toml", '[greeter]\nsessions = ["/opt/e2e/sessions"]\n\n' + text)
         return f"{ENVIRONMENT} {GREETERS[compositor]} > /tmp/greeter.log 2>&1"
 
     def start(self, login=True):

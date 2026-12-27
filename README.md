@@ -11,6 +11,7 @@ A lock screen and a login screen for Wayland, and a boot splash in front of them
 - **One picture** from the splash to the login screen, and from the desktop to the shutdown: nothing turns black or
   flickers in between.
 - **Several users**: switch to another one right from the lock screen. Your session stays locked.
+- **Themes**: `default`, `mac` with everybody's pictures and all of it with the mouse, or your own.
 - Password, fingerprint (fprintd), and whatever else PAM asks for, such as one-time codes.
 - Drawn with OpenGL ES, or without a GPU when that doesn't work.
 
@@ -34,7 +35,7 @@ On Hyprland set `misc:allow_session_lock_restore = true`. Without it a lock scre
 |---|---|
 | Enter | check the password, or switch to the selected user |
 | Up, Down | another user |
-| Left, Right | another session, on the login screen |
+| Left, Right | another session, on the login screen. In a row of users another user |
 | Escape, Ctrl+U, Ctrl+Backspace | delete everything |
 | Escape on an empty field | back to your own lock screen or session |
 
@@ -48,7 +49,7 @@ libdbus, libinput, PAM, udev, Wayland and libxkbcommon. The binary goes to `/usr
 
 | File | Goes to | For |
 |---|---|---|
-| `config.toml` | `/etc/greetlock/` | the look |
+| `config.toml` | `/etc/greetlock/` | the look. The themes are in the binary |
 | `greetlock.pam` | `/etc/pam.d/greetlock` | how the lock screen checks the password |
 | `greetlock-standby.service` | `/usr/lib/systemd/user/` | locking without a delay |
 | `greetlock.tmpfiles` | `/usr/lib/tmpfiles.d/greetlock.conf` | remembering the last user and session |
@@ -115,7 +116,8 @@ systemd's own prompt is there, on the text console. How it works is in [docs/boo
 ## Switch the user
 
 Up and Down on the lock screen select somebody else, Enter goes there: to their locked session, or to a login screen if
-they have none. Escape on that one goes back. Passwords are only ever typed into a program of the user they belong to,
+they have none. Escape on that one goes back. With the theme `mac` a click on the picture shows everybody, and
+a click on somebody goes there. Passwords are only ever typed into a program of the user they belong to,
 or into the login screen: your lock screen never sees the ones of others.
 
 It works by starting a second greetd on another virtual terminal, with the config of the first one. Set
@@ -138,11 +140,38 @@ the compositor, or draw something that looks like a lock screen. See [docs/desig
 
 ## Config
 
-`/etc/greetlock/config.toml`, both for the lock and the login screen. [dist/config.toml](dist/config.toml) is the
-default and a good start. With a broken file greetlock logs the error and uses the default.
+`/etc/greetlock/config.toml`, for the lock screen, the login screen and the boot splash. [dist/config.toml](dist/config.toml)
+is the default. With a broken file greetlock logs the error and uses the default.
+
+### Themes
+
+```toml
+[general]
+theme = "mac"
+
+[[background]]
+path = "/usr/share/backgrounds/wallpaper.png"
+```
+
+A theme is a config like this one, and yours comes on top of it: your widgets are drawn over those of the theme, and all
+other keys replace what it says. So a wallpaper takes a few lines. To change more, copy a theme from
+[dist/themes](dist/themes) and name its path: `theme = "/etc/greetlock/theme.toml"`. Without `theme` there is only what the
+config itself has.
+
+- `default`: a clock and a field in the middle, for the keyboard.
+- `mac`: the picture and the name of who locked the screen. The field appears with the first key or a click, and a
+  click on the picture shows everybody side by side, with a mark on who is logged in. More than seven, or than fit on
+  the screen, scroll with the wheel, the keys or the arrows at the ends. The login screen starts with them, and has
+  buttons to suspend, restart and turn off. It looks best with the font Inter (`inter-font` on Arch); without it the
+  default font takes its place.
+
+Pictures come from `/var/lib/AccountsService/icons/`, where the settings of GNOME and KDE put them, and your own on your
+lock screen also from `~/.face`. Who has none gets the first letters of their names.
+
+### Sizes and colors
 
 Sizes are fifths of a millimeter, so that `size = 20` is a text of 4 mm and a `width` of 500 is 10 cm on every display,
-whatever resolution it has and whatever scale your desktop has for it. Or they are parts of the screen like `"12%"`.
+whatever resolution it has and whatever scale your desktop has for it. Or they are parts of the screen like `"12%"`, or both: `"12% + 40"`.
 Colors are `"#rrggbb"` or `"#rrggbbaa"`. A border color can be a gradient: `{ colors = ["#bd93f9", "#ff79c6"], angle =
 45 }`.
 
@@ -150,10 +179,12 @@ Colors are `"#rrggbb"` or `"#rrggbbaa"`. A border color can be a gradient: `{ co
 
 | Key | Default | |
 |---|---|---|
+| `theme` | none | see above |
 | `font` | `"sans-serif"` | of all texts without one |
 | `hide_cursor` | `true` | show the pointer only over what can be clicked |
 | `ignore_empty` | `true` | Enter does nothing on an empty field |
 | `hidden_users` | `[]` | not offered on the login screen or for switching |
+| `avatars` | `["/var/lib/AccountsService/icons/{user}", "~/.face"]` | where the pictures of the users are: the first one that is there. `~/` only counts for who locked the screen |
 | `fail_timeout` | `3000` | how long an error shows, in milliseconds |
 | `renderer` | `"auto"` | `"gl"`, `"cpu"`, or the GPU if it works |
 | `scale` | by the size of the display | pixels for each fifth of a millimeter, for some outputs, such as `{ "HDMI-A-1" = 2.0 }`. For a television far away, or a display that says a wrong size |
@@ -183,37 +214,49 @@ Colors are `"#rrggbb"` or `"#rrggbbaa"`. A border color can be a gradient: `{ co
 
 ### `[animation]`
 
-`fade_in`, `fade_out`, `greeter_fade_in`, `dots` and `colors`, each `{ ms = 200, curve = [0.25, 0.1, 0.25, 1.0] }`. The
+`fade_in`, `fade_out`, `greeter_fade_in`, `dots`, `colors`, `stages` (see `when` below) and `shake`, each `{ ms = 200, curve = [0.25, 0.1, 0.25, 1.0] }`. The
 curve is a cubic Bézier as in CSS.
 
 ### Widgets
 
-`[[background]]`, `[[shape]]`, `[[image]]`, `[[label]]`, `[[bar]]` and `[[input]]`, as many as you like. All of them have:
+`[[background]]`, `[[shape]]`, `[[image]]`, `[[avatar]]`, `[[users]]`, `[[button]]`, `[[label]]`, `[[bar]]` and `[[input]]`,
+as many as you like. All of them have:
 
 | Key | |
 |---|---|
 | `output` | only there: the name, or the start of the description |
-| `mode` | only on the `"lock"`, `"greeter"` or `"splash"` screen |
+| `mode` | only on the `"lock"`, `"greeter"` or `"splash"` screen, or on some of them: `["lock", "greeter"]` |
 | `z` | what is in front, higher is closer |
+| `when` | only while nobody does anything (`"idle"`), the password is asked for (`"asking"`) or everybody is shown (`"choosing"`), or some of them: `["idle", "asking"]`. Not for the background and the bar |
+
+There is an idle stage only if the `[[input]]` isn't shown then, and one to choose only if there is a `[[users]]` for `"choosing"`.
 
 All but the background have `at = { anchor = "bottom", x = 0, y = "12%" }`: the distance from an edge (`top`, `bottom`,
-`left`, `right`), a corner (`top-left`, …) or the `center`. And all but the background and the input can have `on_click`:
-`next-user`, `previous-user`, `next-session`, `previous-session`, `suspend`, `reboot`, `power-off`.
+`left`, `right`), a corner (`top-left`, …) or the `center`. Shapes, images, avatars, buttons and labels can have
+`on_click`: `next-user`, `previous-user`, `choose-user` (shows everybody), `ask` (shows the field), `submit`, `next-session`,
+`previous-session`, `suspend`, `reboot`, `power-off`.
 
-- **background**: `color`, `path` (PNG, JPEG or WebP, or `"screenshot"` for the desktop), `blur = { passes, size, noise,
+- **background**: `color`, also a gradient, `glow = [{ x, y, size, color }]`, lights on it with places and sizes in percent, `path` (PNG, JPEG or WebP, or `"screenshot"` for the desktop), `blur = { passes, size, noise,
   contrast, brightness, vibrancy, vibrancy_darkness }`.
 - **shape**: `width`, `height`, `color`, `radius` (or `"round"`), `border`, `border_color`, `shadow = { size, color, x, y }`.
 - **image**: `path` (`{user}` is the login name), `size` of the shorter side, `radius`, `border`, `border_color`, `shadow`.
+- **avatar**: the picture of the selected user in a circle. `size`, `border`, `border_color`, `font`, `shadow`.
+- **users**: who logs in, and everybody side by side while that is chosen. `size` of the pictures, `step` from one to
+  the next, `columns` (how many are shown at once, at most), `selected_color`, `hover_color`, `mark_color` (who is logged
+  in), `font`, `font_size`, `weight`, `color`, `shadow`.
+- **button**: `icon` (`power-off`, `reboot`, `suspend`, `submit`, `caps-lock`, `check`, `previous`, `next`) in a circle, `size`, `icon_color`,
+  `color`, `hover_color`.
 - **label**: `text`, or `command = ["program", "argument"]` every `interval` seconds, `font`, `size`, `weight`, `color`,
   `align`, `shadow`.
 - **bar**: `width`, `height`, `radius`, `color`, `done_color`. How far the boot or an update is, only on the splash.
 - **input**: `width`, `height`, `radius`, `border`, `color`, `border_color`, `check_color`, `fail_color`, `caps_color`,
   `text_color`, `font`, `font_size`, `weight`, `placeholder`, `check_text`, `fail_text`, `switch_text`, `dot_size`,
-  `dot_spacing`, `hide_length`, `shadow`.
+  `dot_spacing`, `hide_length`, `align`, `submit` (a button once something was typed), `caps_icon`, `shake` (how far it
+  moves after a wrong password), `shadow`.
 
 Texts can have variables: `{time:%H:%M}`, `{user}`, `{name}`, `{session}`, `{layout}`, `{other_layout}` (empty for the
 first one), `{prompt}`, `{error}`, `{info}`, `{fingerprint}`, `{attempts}`, `{back}`, and on the splash `{step}`, `{left}` and `{failures}`. `{error:Sorry: %s}` shows the text
-around `%s` only if there is an error.
+around `%s` only if there is an error, and `{error|info|"Hello"}` the first of them that isn't empty.
 
 ## License
 

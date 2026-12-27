@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use greetlock_display::Devices;
 use greetlock_keys::Layout;
-use greetlock_scene::config::{self, Config, Mode, SCREENSHOT};
+use greetlock_scene::config::{self, Config, Mode, Only, SCREENSHOT};
 use greetlock_scene::manifest::{self, Font, Manifest};
 
 use crate::keymap::{self, variable};
@@ -75,6 +75,9 @@ pub fn write(config_file: &Path, directory: &Path) -> Result<(), Error> {
             source,
         })?;
         image.write(config::PATH, &text)?;
+        if let Some(theme) = config.theme_file() {
+            image.copy(theme)?;
+        }
         config
     } else {
         Config::built_in()
@@ -128,14 +131,14 @@ pub fn write(config_file: &Path, directory: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn shown(mode: Option<Mode>) -> bool {
-    mode.is_none_or(|mode| mode == Mode::Splash)
+fn shown(mode: &Only<Mode>) -> bool {
+    mode.includes(&Mode::Splash)
 }
 
 fn pictures(config: &Config) -> BTreeSet<String> {
-    let backgrounds = config.background.iter().filter(|b| shown(b.mode));
+    let backgrounds = config.background.iter().filter(|b| shown(&b.mode));
     let backgrounds = backgrounds.filter_map(|b| b.path.clone());
-    let images = config.image.iter().filter(|i| shown(i.mode));
+    let images = config.image.iter().filter(|i| shown(&i.mode));
     let images = images.map(|i| i.path.clone());
     backgrounds
         .chain(images)
@@ -145,9 +148,9 @@ fn pictures(config: &Config) -> BTreeSet<String> {
 }
 
 fn fonts(config: &Config) -> BTreeSet<(String, u16)> {
-    let labels = config.label.iter().filter(|l| shown(l.mode));
+    let labels = config.label.iter().filter(|l| shown(&l.mode));
     let labels = labels.map(|l| (&l.font, l.weight));
-    let inputs = config.input.iter().filter(|i| shown(i.mode));
+    let inputs = config.input.iter().filter(|i| shown(&i.mode));
     let inputs = inputs.map(|i| (&i.font, i.weight));
     labels
         .chain(inputs)

@@ -10,9 +10,9 @@ use greetlock_bus as bus;
 use greetlock_keys::{Key, Keys};
 use greetlock_os::LocalTime;
 use greetlock_render::text::Fonts;
-use greetlock_scene::config::{Action, Config, Fade, Mode, SCREENSHOT};
+use greetlock_scene::config::{Action, Config, Fade, Mode, SCREENSHOT, Stage};
 use greetlock_scene::images::{Decoded, Images};
-use greetlock_scene::scene::{self, Field, Scene, State, Status};
+use greetlock_scene::scene::{self, Field, Person, Scene, State, Status};
 use greetlock_scene::template::Variables;
 use greetlock_secret::Secret;
 
@@ -57,6 +57,26 @@ pub enum Auth {
     Greetd(Greetd),
 }
 
+/// What the theme has besides the field.
+#[derive(Debug, Clone, Copy)]
+struct Stages {
+    /// The field isn't there before somebody wants to type
+    idle: bool,
+    /// A list of all users
+    choosing: bool,
+}
+
+impl Stages {
+    fn new(config: &Config, mode: Mode) -> Self {
+        let mut fields = config.input.iter().filter(|i| i.mode.includes(&mode));
+        let mut lists = config.users.iter().filter(|u| u.mode.includes(&mode));
+        Self {
+            idle: fields.all(|i| !i.when.includes(&Stage::Idle)),
+            choosing: lists.any(|u| u.when.includes(&Stage::Choosing)),
+        }
+    }
+}
+
 /// Whom to log in as.
 pub struct People {
     pub users: Vec<User>,
@@ -70,6 +90,8 @@ pub struct People {
     pub from: Option<String>,
     /// PAM or greetd is waiting for an answer
     pub asked: bool,
+    /// The selected one was chosen from the list, and not only looked at
+    pub chosen: bool,
 }
 
 impl People {
@@ -79,6 +101,28 @@ impl People {
 
     pub fn is_other(&self) -> bool {
         self.own.is_some() && self.user().map(|u| &u.name) != self.own.as_ref()
+    }
+
+    /// The place of whose lock screen it is.
+    fn own_place(&self) -> Option<usize> {
+        let own = self.own.as_ref()?;
+        self.users.iter().position(|u| u.name == *own)
+    }
+
+    /// For the pictures and the list.
+    fn on_screen(&self, pictures: &[String]) -> Vec<Person> {
+        let person = |user: &User| {
+            let own = self.own.as_ref() == Some(&user.name);
+            // The home is the one of whose lock screen it is
+            let pictures = pictures.iter().filter(|p| own || !p.starts_with("~/"));
+            Person {
+                pictures: pictures.map(|p| p.replace("{user}", &user.name)).collect(),
+                user: user.name.clone(),
+                name: user.full_name.clone(),
+                present: own,
+            }
+        };
+        self.users.iter().map(person).collect()
     }
 }
 
@@ -104,6 +148,7 @@ pub struct Core {
     /// Or since when there is a login screen
     pub locked_at: Option<Instant>,
     pub said_shown: bool,
+    stages: Stages,
     splash: Option<Splash>,
     fail_until: Option<Instant>,
     /// What the fingerprint reader says
@@ -128,6 +173,14 @@ impl Core {
     ) -> Self {
         let sender = mailbox.clone();
         let images = Images::new(move |decoded| sender.send(Message::Image(decoded)));
+        let stages = Stages::new(&config, mode);
+        // Who came from somebody's session has said who they are
+        let choosing = mode == Mode::Greeter && people.from.is_none() && people.users.len() > 1;
+        let stage = match stages {
+            Stages { choosing: true, .. } if choosing => Stage::Choosing,
+            Stages { idle: true, .. } if mode == Mode::Lock => Stage::Idle,
+            _ => Stage::Asking,
+        };
         Self {
             mode,
             fade: Fade::None,
@@ -143,6 +196,9 @@ impl Core {
                 variables: Variables::default(),
                 commands: vec![String::new(); config.label.len()],
                 field: Field::default(),
+                stage,
+                people: people.on_screen(&config.general.avatars),
+                selected: people.selected,
                 progress: None,
                 time: LocalTime::now(),
             },
@@ -154,6 +210,7 @@ impl Core {
             shown: None,
             locked_at: None,
             said_shown: false,
+            stages,
             splash: (mode == Mode::Greeter).then(Splash::find).flatten(),
             fail_until: None,
             reader: String::new(),
@@ -248,12 +305,20 @@ impl Core {
         self.redraw();
     }
 
-    /// Somebody clicked on it.
-    pub fn act(&mut self, action: Action) {
+    /// Somebody clicked, on something that does this.
+    pub fn click(&mut self, action: Option<Action>) {
         if self.phase != Phase::Locked || self.state.field.status == Status::Checking {
             return;
         }
+        let Some(action) = action else {
+            return self.click_beside();
+        };
         let power = match action {
+            Action::ChooseUser => return self.choose(),
+            Action::Ask => return self.ask(),
+            Action::Submit => return self.submit(),
+            Action::User(index) => return self.pick(index),
+            Action::Look(index) => return self.look_at(index),
             Action::NextUser => return self.move_user(true),
             Action::PreviousUser => return self.move_user(false),
             Action::NextSession => return self.move_session(true),
@@ -265,6 +330,98 @@ impl Core {
         std::thread::spawn(move || {
             if let Err(error) = login1::power(power) {
                 tracing::error!("{power:?}: {error}");
+            }
+        });
+    }
+
+    /// Next to everything: closes the list, or opens the field.
+    fn click_beside(&mut self) {
+        match self.state.stage {
+            Stage::Choosing if self.is_lock() => self.rest(),
+            Stage::Idle => self.ask(),
+            _ => {}
+        }
+    }
+
+    fn go_to(&mut self, stage: Stage) {
+        if self.state.stage != stage {
+            self.state.stage = stage;
+            self.redraw();
+        }
+    }
+
+    /// Shows everybody, if there is a list and anybody else.
+    fn choose(&mut self) {
+        if self.stages.choosing && self.people.users.len() > 1 && !self.people.asked {
+            self.secret.clear();
+            self.state.field.typed = 0;
+            self.look_for_sessions();
+            self.go_to(Stage::Choosing);
+        }
+    }
+
+    /// Shows the field.
+    fn ask(&mut self) {
+        self.go_to(Stage::Asking);
+    }
+
+    /// Nobody does anything any more, or somebody else may come.
+    fn rest(&mut self) {
+        self.people.chosen = false;
+        if self.is_lock() {
+            if let Some(own) = self.people.own_place() {
+                self.select_user(own);
+            }
+            if self.stages.idle {
+                self.go_to(Stage::Idle);
+            }
+        } else {
+            self.choose();
+        }
+    }
+
+    /// The wheel or two fingers, while everybody is shown: so many further, but not around.
+    pub fn scroll(&mut self, by: isize) {
+        if self.phase == Phase::Locked && self.state.stage == Stage::Choosing {
+            let last = self.people.users.len().saturating_sub(1);
+            self.look_at(self.people.selected.saturating_add_signed(by).min(last));
+        }
+    }
+
+    fn look_at(&mut self, index: usize) {
+        if index < self.people.users.len() && index != self.people.selected && !self.people.asked {
+            self.select_user(index);
+        }
+    }
+
+    /// One of the list: their password is asked for here, or by their own session or login screen.
+    fn pick(&mut self, index: usize) {
+        if index >= self.people.users.len() {
+            return;
+        }
+        // Not again who is there already: whether their session is locked may be known by now
+        if index != self.people.selected {
+            self.select_user(index);
+        }
+        self.people.chosen = true;
+        if self.state.field.status == Status::Switch {
+            self.submit();
+        } else {
+            self.ask();
+        }
+    }
+
+    /// Who has one, for the marks in the list.
+    pub fn look_for_sessions(&self) {
+        if !self.stages.choosing {
+            return;
+        }
+        let names: Vec<_> = self.people.users.iter().map(|u| u.name.clone()).collect();
+        let mailbox = self.mailbox.clone();
+        std::thread::spawn(move || {
+            for name in names {
+                let presence = login1::presence(&name);
+                mailbox.send(Message::Presence(name, presence));
             }
         });
     }
@@ -284,11 +441,15 @@ impl Core {
             let path = image.path.replace("{user}", &self.state.variables.user);
             self.images.get(&path);
         }
+        if !config.avatar.is_empty() || !config.users.is_empty() {
+            for person in &self.state.people {
+                self.images.portrait(&person.pictures, 1);
+            }
+        }
     }
 
     pub fn wants_desktop(&self) -> bool {
-        let shown =
-            |b: &greetlock_scene::config::Background| b.mode.is_none_or(|m| m == Mode::Lock);
+        let shown = |b: &greetlock_scene::config::Background| b.mode.includes(&Mode::Lock);
         let screenshot =
             |b: &greetlock_scene::config::Background| b.path.as_deref() == Some(SCREENSHOT);
         self.fade == Fade::Capture
@@ -301,7 +462,7 @@ impl Core {
 
     pub fn start_commands(&self) {
         for (index, label) in self.config.label.iter().enumerate() {
-            let shown = label.mode.is_none_or(|m| m == self.mode);
+            let shown = label.mode.includes(&self.mode);
             let Some((program, arguments)) = label.command.split_first().filter(|_| shown) else {
                 continue;
             };
@@ -347,8 +508,8 @@ impl Core {
     pub fn fade_in(&self, elapsed: Duration) -> f32 {
         let animation = match self.mode {
             Mode::Lock if self.fade == Fade::None => return 1.0,
-            // The same picture is there already
-            Mode::Greeter if self.splash.is_some() => return 1.0,
+            // The same picture is there already, or was until a moment ago on the lock screen
+            Mode::Greeter if self.splash.is_some() || self.people.from.is_some() => return 1.0,
             Mode::Lock => self.config.animation.fade_in,
             Mode::Greeter | Mode::Splash => self.config.animation.greeter_fade_in,
         };
@@ -458,6 +619,22 @@ impl Core {
         {
             return;
         }
+        match (self.state.stage, key) {
+            (Stage::Choosing, Key::Enter) => return self.pick(self.people.selected),
+            (Stage::Choosing, Key::Escape) if self.is_lock() => return self.rest(),
+            // Nobody has seen yet who it would be for
+            (Stage::Idle, Key::Enter) => return self.ask(),
+            // They are side by side
+            (Stage::Choosing, Key::Left) => return self.move_user(false),
+            (Stage::Choosing, Key::Right) => return self.move_user(true),
+            (Stage::Idle | Stage::Asking, Key::Up | Key::Down) => self.choose(),
+            (Stage::Idle | Stage::Choosing, Key::Character(_))
+                if self.state.field.status != Status::Switch =>
+            {
+                self.ask();
+            }
+            _ => {}
+        }
         match key {
             Key::Enter => return self.submit(),
             Key::Escape if self.secret.is_empty() && !self.people.asked => return self.back(),
@@ -506,6 +683,8 @@ impl Core {
 
     pub fn select_user(&mut self, index: usize) {
         self.people.selected = index;
+        self.state.selected = index;
+        self.people.chosen = false;
         self.secret.clear();
         self.state.field.typed = 0;
         let Some(user) = self.people.user().cloned() else {
@@ -554,22 +733,28 @@ impl Core {
 
     /// On the login screen: a session that is locked asks for the password itself.
     pub fn presence(&mut self, user: &str, presence: Presence) {
+        for person in self.state.people.iter_mut().filter(|p| p.user == user) {
+            person.present = presence != Presence::No || self.people.own.as_deref() == Some(user);
+        }
         let selected = self.people.user().is_some_and(|u| u.name == user);
-        if selected && presence == Presence::Locked && self.state.field.status == Status::Ready {
+        let ready = !self.is_lock() && !self.people.asked;
+        let ready = ready && self.state.field.status == Status::Ready;
+        if selected && ready && presence == Presence::Locked {
             self.secret.clear();
             self.state.field.typed = 0;
             self.state.field.status = Status::Switch;
+            if self.people.chosen {
+                self.submit();
+            }
         }
     }
 
     /// Escape, when there is nothing to delete.
     pub fn back(&mut self) {
-        if self.is_lock() {
-            if self.people.is_other() {
-                self.select_user(0);
-            }
-        } else if let Some(from) = self.people.from.clone() {
+        if let Some(from) = self.people.from.clone() {
             self.switch(move || login1::show_locked_session(&from));
+        } else {
+            self.rest();
         }
     }
 
@@ -591,13 +776,10 @@ impl Core {
             // This one was only there for the visit
             Ok(()) if self.people.from.is_some() => self.exit = Some(Exit::Done),
             // Whoever comes back finds it as it was
+            Ok(()) if self.is_lock() => self.rest(),
             Ok(()) => {
-                let own = if self.is_lock() {
-                    0
-                } else {
-                    self.people.selected
-                };
-                self.select_user(own);
+                self.select_user(self.people.selected);
+                self.rest();
             }
             Err(error) => self.failed(error),
         }
@@ -675,6 +857,7 @@ impl Core {
         match event {
             Event::Prompt(question) => {
                 self.people.asked = true;
+                self.ask();
                 self.state.variables.prompt = question;
                 self.state.field.typed = 0;
                 self.state.field.status = Status::Ready;
@@ -721,6 +904,7 @@ impl Core {
         self.state.variables.error = error;
         self.state.field.typed = self.secret.count();
         self.state.field.status = Status::Failed;
+        self.state.field.failures += 1;
         self.fail_until =
             Some(Instant::now() + Duration::from_millis(self.config.general.fail_timeout));
         self.redraw();

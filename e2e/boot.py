@@ -20,7 +20,7 @@ import time
 import traceback
 from pathlib import Path
 
-from desktop import SCALE
+from desktop import config
 from vm import STATE, VM, Failed, field, log, millimeters
 
 ROOT = Path(__file__).parent.parent
@@ -39,7 +39,7 @@ def install(vm):
         if file.is_file():
             vm.put(file, f"/opt/e2e/splash/{file.relative_to(ROOT / 'dist/splash')}")
     vm.root("/opt/e2e/splash/install.sh")
-    vm.write("/etc/greetlock/config.toml", (ROOT / "dist/config.toml").read_text() + SCALE)
+    vm.write("/etc/greetlock/config.toml", config())
     vm.root(f"sed -i 's/console=tty0 console=ttyS0,115200/{CMDLINE}/' /boot/grub/grub.cfg")
     vm.write("/usr/lib/initcpio/install/e2e", """build() {
   local file
@@ -98,7 +98,7 @@ DONE, CLOCK = (0xBD, 0x93, 0xF9), (0xF8, 0xF8, 0xF2)
 
 
 def is_splash(screen):
-    """The background of dist/config.toml."""
+    """The background of the default theme."""
     return (screen.width, screen.height) == (1280, 800) and screen.at(0.02, 0.5) == BACKGROUND
 
 
@@ -319,6 +319,37 @@ def nothing_flickers_until_the_login_screen(vm, film):
     kernel = vm.root("dmesg")
     assert kernel.count("enabling [CRTC") == 1, "the screen was set up again"
     assert "disabling [CRTC" not in kernel, "the screen was turned off"
+
+
+@test(disks=1)
+def the_theme_mac(vm, film):
+    """Its background is the same from the splash to the login screen, pixel by pixel."""
+    vm.write("/etc/greetlock/config.toml", config("mac"))
+    encrypt(vm, [PASSWORD])
+    build_image(vm)
+
+    def background(screen):
+        return [screen.at(x / 100, y / 100) for x in (2, 20, 98) for y in range(20, 60, 5)]
+
+    def is_mac(screen):
+        """Blue in one corner, orange in the other."""
+        first, last = screen.at(0.01, 0.01), screen.at(0.99, 0.99)
+        return first[2] > 2 * first[0] and last[0] > 1.5 * last[2]
+
+    film.restart()
+    # The field is brighter than what is around it
+    film.question(lambda s: is_mac(s) and sum(s.at(0.64, 0.863)) > 1.15 * sum(s.at(0.64, 0.80)))
+    vm.png(vm.dir / "mac-splash.png")
+    vm.type(PASSWORD)
+    film.still()
+    vm.png(vm.dir / "mac-splash-typed.png")
+    vm.press("ret")
+    handed_over(vm)
+    film.during(2)
+    vm.png(vm.dir / "mac-login.png")
+    pictures = film.after(is_mac)
+    seen = {tuple(background(screen)) for screen in pictures}
+    assert len(pictures) > 2 and len(seen) == 1, f"{len(seen)} backgrounds in {len(pictures)} pictures"
 
 
 @test(disks=1)

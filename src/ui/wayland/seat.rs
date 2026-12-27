@@ -17,6 +17,7 @@ use wayland_protocols::wp::cursor_shape::v1::client::{
 };
 
 use super::App;
+use crate::ui::Scroll;
 
 const LEFT_BUTTON: u32 = 0x110;
 
@@ -42,6 +43,9 @@ struct Pointer {
     /// The surface it is over and where, in logical pixels
     at: Option<(WlSurface, f64, f64)>,
     shape: Option<Shape>,
+    /// With fingers, a wheel says how many notches
+    scroll: Scroll,
+    wheel: bool,
 }
 
 /// A key that is held down.
@@ -154,6 +158,7 @@ impl App {
         let Some((surface, x, y)) = self.pointer(seat).and_then(|p| p.at.clone()) else {
             return;
         };
+        self.point(&surface, Some((x, y)));
         let clickable = self.action_at(&surface, x, y).is_some();
         let Some(pointer) = self.pointer(seat) else {
             return;
@@ -217,6 +222,8 @@ impl Dispatch<WlSeat, u32> for App {
                     serial: 0,
                     at: None,
                     shape: None,
+                    scroll: Scroll::default(),
+                    wheel: false,
                 });
             }
         } else if let Some(pointer) = seat.pointer.take() {
@@ -327,7 +334,8 @@ impl Dispatch<WlPointer, u32> for App {
                     app.show_pointer(*seat);
                 }
             }
-            wl_pointer::Event::Leave { .. } => {
+            wl_pointer::Event::Leave { surface, .. } => {
+                app.point(&surface, None);
                 if let Some(pointer) = app.pointer(*seat) {
                     pointer.at = None;
                     pointer.shape = None;
@@ -351,6 +359,22 @@ impl Dispatch<WlPointer, u32> for App {
                 if let Some((surface, x, y)) = app.pointer(*seat).and_then(|p| p.at.clone()) {
                     app.click(&surface, x, y);
                 }
+            }
+            wl_pointer::Event::AxisSource {
+                axis_source: WEnum::Value(source),
+            } => {
+                if let Some(pointer) = app.pointer(*seat) {
+                    pointer.wheel = source == wl_pointer::AxisSource::Wheel;
+                }
+            }
+            wl_pointer::Event::Axis { value, .. } => {
+                if let Some(pointer) = app.pointer(*seat).filter(|p| !p.wheel) {
+                    let steps = pointer.scroll.add(value, Scroll::FINGERS);
+                    app.core.scroll(steps);
+                }
+            }
+            wl_pointer::Event::AxisDiscrete { discrete, .. } => {
+                app.core.scroll(discrete as isize);
             }
             _ => {}
         }

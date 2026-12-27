@@ -4,10 +4,62 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use greetlock_render::{Bitmap, Pixels};
+use greetlock_render::style::Color;
+use greetlock_render::{Bitmap, Pixels, icon::Icon};
+
+/// Pictures of users are kept as squares with no more pixels than this at a side.
+const PORTRAIT: u32 = 512;
 
 /// Says that a file was read, or that it can't be.
-pub type Decoded = (String, Option<Pixels>);
+pub struct Decoded {
+    path: String,
+    portrait: bool,
+    pixels: Option<Pixels>,
+}
+
+/// What to read.
+struct Wanted {
+    file: PathBuf,
+    path: String,
+    portrait: bool,
+}
+
+impl Wanted {
+    fn read(self) -> Decoded {
+        let pixels = match Pixels::open(&self.file) {
+            Ok(pixels) if self.portrait => Some(pixels.square(PORTRAIT)),
+            Ok(pixels) => Some(pixels),
+            // Not everybody has a picture
+            Err(error) if self.portrait => {
+                tracing::debug!("{error}");
+                None
+            }
+            Err(error) => {
+                tracing::warn!("{error}");
+                None
+            }
+        };
+        Decoded {
+            path: self.path,
+            portrait: self.portrait,
+            pixels,
+        }
+    }
+}
+
+/// The picture of a user.
+pub enum Portrait {
+    Loading,
+    Ready(Rc<Bitmap>),
+    None,
+}
+
+enum Face {
+    Loading,
+    /// As it was read, and in the size it was drawn in last
+    Ready(Pixels, Option<Rc<Bitmap>>),
+    Broken,
+}
 
 enum Image {
     Loading,
@@ -17,8 +69,10 @@ enum Image {
 
 pub struct Images {
     images: HashMap<String, Image>,
+    faces: HashMap<String, Face>,
+    icons: Vec<(Icon, u32, Color, Rc<Bitmap>)>,
     /// Hands it over right away, or later
-    deliver: Box<dyn Fn(PathBuf, String) -> Option<Decoded>>,
+    deliver: Box<dyn Fn(Wanted) -> Option<Decoded>>,
 }
 
 impl Images {
@@ -26,18 +80,18 @@ impl Images {
     where
         F: Fn(Decoded) + Clone + Send + 'static,
     {
-        let deliver = move |file: PathBuf, path: String| {
+        Self::with(move |wanted: Wanted| {
             let deliver = deliver.clone();
-            std::thread::spawn(move || {
-                let pixels = Pixels::open(&file)
-                    .inspect_err(|error| tracing::warn!("{error}"))
-                    .ok();
-                deliver((path, pixels));
-            });
+            std::thread::spawn(move || deliver(wanted.read()));
             None
-        };
+        })
+    }
+
+    fn with(deliver: impl Fn(Wanted) -> Option<Decoded> + 'static) -> Self {
         Self {
             images: HashMap::new(),
+            faces: HashMap::new(),
+            icons: Vec::new(),
             deliver: Box::new(deliver),
         }
     }
@@ -45,23 +99,16 @@ impl Images {
     /// Reads them when they are first needed, for where the files are in memory anyway.
     #[must_use]
     pub fn waiting() -> Self {
-        let deliver = |file: PathBuf, path: String| {
+        Self::with(|wanted: Wanted| {
+            let (path, portrait) = (wanted.path.clone(), wanted.portrait);
             // A decoder that panics only ends its thread
-            let thread = std::thread::spawn(move || Pixels::open(&file));
-            let pixels = match thread.join() {
-                Ok(Ok(pixels)) => Some(pixels),
-                Ok(Err(error)) => {
-                    tracing::warn!("{error}");
-                    None
-                }
-                Err(_) => None,
-            };
-            Some((path, pixels))
-        };
-        Self {
-            images: HashMap::new(),
-            deliver: Box::new(deliver),
-        }
+            let thread = std::thread::spawn(move || wanted.read());
+            Some(thread.join().unwrap_or(Decoded {
+                path,
+                portrait,
+                pixels: None,
+            }))
+        })
     }
 
     /// None until it is there. Starts reading it the first time.
@@ -71,8 +118,7 @@ impl Images {
             Some(Image::Loading | Image::Broken) => None,
             None => {
                 self.images.insert(path.into(), Image::Loading);
-                let decoded = (self.deliver)(expand_home(path), path.into())?;
-                self.loaded(decoded);
+                self.read(path, false);
                 match self.images.get(path) {
                     Some(Image::Ready(bitmap)) => Some(bitmap.clone()),
                     _ => None,
@@ -81,25 +127,77 @@ impl Images {
         }
     }
 
-    pub fn loaded(&mut self, (path, pixels): Decoded) {
-        let image = pixels.map_or(Image::Broken, |pixels| {
-            Image::Ready(Rc::new(Bitmap::from(pixels).scaled()))
+    /// The first of these that there is, in this size.
+    pub fn portrait(&mut self, paths: &[String], size: u32) -> Portrait {
+        for path in paths {
+            if !self.faces.contains_key(path) {
+                self.faces.insert(path.clone(), Face::Loading);
+                self.read(path, true);
+            }
+            match self.faces.get_mut(path) {
+                Some(Face::Ready(pixels, drawn)) => {
+                    let wanted = size.min(pixels.width);
+                    drawn.take_if(|drawn| drawn.width() != wanted);
+                    let new = || Rc::new(Bitmap::from(pixels.square(wanted)).scaled());
+                    return Portrait::Ready(drawn.get_or_insert_with(new).clone());
+                }
+                Some(Face::Loading) => return Portrait::Loading,
+                Some(Face::Broken) | None => {}
+            }
+        }
+        Portrait::None
+    }
+
+    pub fn icon(&mut self, icon: Icon, size: u32, color: Color) -> Rc<Bitmap> {
+        let same = |known: &&(Icon, u32, Color, Rc<Bitmap>)| {
+            known.0 == icon && known.1 == size && known.2 == color
+        };
+        if let Some((.., bitmap)) = self.icons.iter().find(same) {
+            return bitmap.clone();
+        }
+        let bitmap = Rc::new(icon.draw(size, color));
+        self.icons.push((icon, size, color, bitmap.clone()));
+        bitmap
+    }
+
+    fn read(&mut self, path: &str, portrait: bool) {
+        let decoded = (self.deliver)(Wanted {
+            file: expand_home(path),
+            path: path.into(),
+            portrait,
         });
-        self.images.insert(path, image);
+        if let Some(decoded) = decoded {
+            self.loaded(decoded);
+        }
+    }
+
+    pub fn loaded(&mut self, decoded: Decoded) {
+        let Decoded {
+            path,
+            portrait,
+            pixels,
+        } = decoded;
+        if portrait {
+            let face = pixels.map_or(Face::Broken, |pixels| Face::Ready(pixels, None));
+            self.faces.insert(path, face);
+        } else {
+            let image = pixels.map_or(Image::Broken, |pixels| {
+                Image::Ready(Rc::new(Bitmap::from(pixels).scaled()))
+            });
+            self.images.insert(path, image);
+        }
     }
 
     #[must_use]
     pub fn are_loading(&self) -> bool {
         self.images.values().any(|i| matches!(i, Image::Loading))
+            || self.faces.values().any(|f| matches!(f, Face::Loading))
     }
 
     #[cfg(test)]
     #[must_use]
     pub fn for_tests() -> Self {
-        Self {
-            images: HashMap::new(),
-            deliver: Box::new(|_, _| None),
-        }
+        Self::with(|_| None)
     }
 }
 

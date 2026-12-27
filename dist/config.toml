@@ -1,11 +1,10 @@
 # greetlock: the lock screen and the login screen. Goes to /etc/greetlock/config.toml
 # Every key is explained in README.md. Check changes with: greetlock check
-#
-# Sizes are fifths of a millimeter, the same on every display, or parts of the screen like "12%". Colors are "#rrggbb" or "#rrggbbaa".
 
 [general]
-font = "sans-serif"
-hide_cursor = true
+# "default", "mac", or the path of a file. What is in this file here comes on top of it
+theme = "default"
+# font = "sans-serif"
 ignore_empty = true
 renderer = "auto"
 
@@ -15,125 +14,8 @@ fingerprint = false
 switch_user = true
 fade = "capture"
 
-[animation]
-fade_in = { ms = 200, curve = [0.2, 0.8, 0.4, 1.0] }
-fade_out = { ms = 200 }
-greeter_fade_in = { ms = 600 }
+# A wallpaper instead of the background of the theme
 
-[[background]]
-color = "#1e1f29"
+# [[background]]
 # path = "/usr/share/backgrounds/wallpaper.png"
 # blur = { passes = 2, size = 6 }
-
-# The date and the time
-
-[[label]]
-text = "{time:%A, %-d %B}"
-at = { anchor = "top", y = "5%" }
-size = 40
-weight = 700
-color = "#f8f8f2b3"
-
-[[label]]
-text = "{time:%H:%M}"
-at = { anchor = "top", y = "7%" }
-size = 200
-weight = 800
-color = "#f8f8f2d9"
-
-# Who logs in. Up and Down change it, and so does a click
-
-[[label]]
-text = "{name}"
-at = { anchor = "bottom", y = "23.5%" }
-size = 26
-weight = 600
-color = "#f8f8f2d9"
-on_click = "next-user"
-
-[[input]]
-at = { anchor = "bottom", y = "12%" }
-width = 500
-height = 84
-radius = "round"
-border = 3
-color = "#282a36cc"
-border_color = "#f8f8f233"
-check_color = "#bd93f9"
-fail_color = "#ff5555"
-caps_color = "#ffb86c"
-text_color = "#f8f8f2d9"
-font_size = 21
-placeholder = "Password"
-fail_text = "{error}"
-switch_text = "Enter to switch to {name}"
-
-# The keyboard layout, when it isn't the first one
-
-[[label]]
-text = "{other_layout}"
-at = { anchor = "bottom", y = "20.5%" }
-size = 19
-color = "#ffb86ce6"
-
-[[label]]
-mode = "lock"
-text = "{fingerprint}"
-at = { anchor = "bottom", y = "8.5%" }
-size = 19
-color = "#f8f8f2b3"
-
-[[label]]
-mode = "greeter"
-text = "{back}"
-at = { anchor = "bottom", y = "8.5%" }
-size = 19
-color = "#f8f8f2b3"
-
-# What the boot is doing and how far it is, in the place of the field while no password is asked for
-
-[[bar]]
-at = { anchor = "bottom", y = "17%" }
-width = 500
-height = 6
-color = "#f8f8f233"
-done_color = "#bd93f9"
-
-[[label]]
-mode = "splash"
-text = "{step}"
-at = { anchor = "bottom", y = "8.5%" }
-size = 19
-color = "#f8f8f2b3"
-
-[[label]]
-mode = "splash"
-text = "{left}"
-at = { anchor = "bottom", y = "13%" }
-size = 19
-color = "#f8f8f2b3"
-
-[[label]]
-mode = "splash"
-text = "{failures}"
-at = { anchor = "bottom", y = "2%" }
-size = 19
-color = "#ff5555"
-
-# What PAM says, such as that the password expires soon
-
-[[label]]
-text = "{info}"
-at = { anchor = "bottom", y = "5%" }
-size = 19
-color = "#f8f8f2b3"
-
-# Left and Right change the session
-
-[[label]]
-mode = "greeter"
-text = "{session}"
-at = { anchor = "bottom-left", x = "2%", y = "3%" }
-size = 21
-color = "#f8f8f2b3"
-on_click = "next-session"

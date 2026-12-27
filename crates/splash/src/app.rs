@@ -15,7 +15,7 @@ use greetlock_keys::{Key, Keys};
 use greetlock_os::LocalTime;
 use greetlock_render::cpu::Painter;
 use greetlock_render::text::Fonts;
-use greetlock_scene::config::{self, Config, Mode};
+use greetlock_scene::config::{self, Config, Mode, Stage};
 use greetlock_scene::images::Images;
 use greetlock_scene::manifest::{self, Manifest};
 use greetlock_scene::scene::{Field, OutputName, Scene, State, Status, Tools};
@@ -145,6 +145,9 @@ impl App {
                     hidden: true,
                     ..Field::default()
                 },
+                stage: Stage::Asking,
+                people: Vec::new(),
+                selected: 0,
                 progress: None,
                 time: LocalTime::now(),
             },

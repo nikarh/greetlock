@@ -10,6 +10,7 @@
 
 pub mod cpu;
 mod decode;
+pub mod icon;
 pub mod style;
 pub mod text;
 
@@ -17,7 +18,7 @@ use std::cell::{Ref, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::style::{Blur, Color, Gradient};
+use crate::style::{Blur, Color, Glow, Gradient};
 
 /// In physical pixels, from the top left corner.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -130,6 +131,147 @@ pub struct Pixels {
     pub width: u32,
     pub height: u32,
     pub data: Vec<u8>,
+}
+
+impl Pixels {
+    /// The square in the middle, no larger than this.
+    #[must_use]
+    pub fn square(&self, most: u32) -> Self {
+        let side = self.width.min(self.height);
+        let (left, top) = ((self.width - side) / 2, (self.height - side) / 2);
+        let size = side.min(most);
+        let step = f64::from(side) / f64::from(size.max(1));
+        // Which pixels go into one of the new ones, and how much of each
+        let parts = |i: u32, offset: u32| {
+            let (from, to) = (f64::from(i) * step, f64::from(i + 1) * step);
+            let last = (to.ceil() as u32).min(side);
+            (from as u32..last).map(move |at| {
+                let part = to.min(f64::from(at) + 1.0) - from.max(f64::from(at));
+                ((at + offset) as usize, (part / step) as f32)
+            })
+        };
+        let mut data = Vec::with_capacity(size as usize * size as usize * 4);
+        for y in 0..size {
+            for x in 0..size {
+                let mut sum = [0.0_f32; 4];
+                for (row, high) in parts(y, top) {
+                    for (column, wide) in parts(x, left) {
+                        let at = (row * self.width as usize + column) * 4;
+                        let pixel = self.data.get(at..at + 4).unwrap_or_default();
+                        for (sum, channel) in sum.iter_mut().zip(pixel) {
+                            *sum += f32::from(*channel) * high * wide;
+                        }
+                    }
+                }
+                data.extend(sum.map(|c| c.round().min(255.0) as u8));
+            }
+        }
+        Self {
+            width: size,
+            height: size,
+            data,
+        }
+    }
+
+    /// Colors that run over all of it, and lights on them. With so few steps between the colors that they would show as
+    /// stripes, so each pixel is a bit off.
+    #[must_use]
+    pub fn gradient((width, height): (u32, u32), gradient: &Gradient, glow: &[Glow]) -> Self {
+        /// It is worked out for every so many pixels, and even in between
+        const CELL: u32 = 8;
+        /// In an order that the eye doesn't find
+        const OFF: [[f32; 4]; 4] = [
+            [0.0, 8.0, 2.0, 10.0],
+            [12.0, 4.0, 14.0, 6.0],
+            [3.0, 11.0, 1.0, 9.0],
+            [15.0, 7.0, 13.0, 5.0],
+        ];
+        let colors = Colors::new(gradient, glow, height as f32 / width.max(1) as f32);
+        let line = |row: u32| -> Vec<[f32; 3]> {
+            let y = (row * CELL) as f32 / height as f32;
+            let columns = 0..=width.div_ceil(CELL);
+            let at = |column| colors.at((column * CELL) as f32 / width as f32, y);
+            columns.map(at).collect()
+        };
+        let mix = |a: [f32; 3], b: [f32; 3], t: f32| {
+            let ([r, g, b], [r2, g2, b2]) = (a, b);
+            [r + (r2 - r) * t, g + (g2 - g) * t, b + (b2 - b) * t]
+        };
+        let part = |i: u32| (i as f32 + 0.5) / CELL as f32;
+        let mut data = Vec::with_capacity(width as usize * height as usize * 4);
+        let mut off = OFF.iter().cycle();
+        let (mut above, mut left) = (line(0), width);
+        for row in 1..=height.div_ceil(CELL) {
+            let below = line(row);
+            for y in 0..CELL.min(height - (row - 1) * CELL) {
+                let across = above.iter().zip(&below);
+                let across: Vec<_> = across.map(|(a, b)| mix(*a, *b, part(y))).collect();
+                let mut off = off.next().into_iter().flatten().cycle();
+                left = width;
+                for (from, to) in across.iter().zip(across.iter().skip(1)) {
+                    for (x, off) in (0..CELL.min(left)).zip(&mut off) {
+                        let color = mix(*from, *to, part(x));
+                        let [r, g, b] = color.map(|c| (c + (off + 0.5) / 16.0) as u8);
+                        data.extend([r, g, b, 255]);
+                    }
+                    left = left.saturating_sub(CELL);
+                }
+            }
+            above = below;
+        }
+        debug_assert_eq!(left, 0);
+        Self {
+            width,
+            height,
+            data,
+        }
+    }
+}
+
+/// What color is where in `Pixels::gradient`. Places are parts of the width and height.
+struct Colors<'a> {
+    stops: Vec<[f32; 4]>,
+    sin: f32,
+    cos: f32,
+    glow: Vec<(&'a Glow, [f32; 4])>,
+    /// The height in parts of the width
+    height: f32,
+}
+
+impl<'a> Colors<'a> {
+    fn new(gradient: &Gradient, glow: &'a [Glow], height: f32) -> Self {
+        let (sin, cos) = gradient.angle.to_radians().sin_cos();
+        Self {
+            stops: gradient.colors().iter().map(|c| to_oklab(*c)).collect(),
+            sin,
+            cos,
+            glow: glow.iter().map(|g| (g, to_oklab(g.color))).collect(),
+            height,
+        }
+    }
+
+    fn at(&self, x: f32, y: f32) -> [f32; 3] {
+        let mix = |[l, a, b, _]: [f32; 4], [l2, a2, b2, _]: [f32; 4], t: f32| {
+            [l + (l2 - l) * t, a + (a2 - a) * t, b + (b2 - b) * t, 1.0]
+        };
+        let along = (x - 0.5) * self.cos + (y - 0.5) * self.sin;
+        let position = along / (self.cos.abs() + self.sin.abs()) + 0.5;
+        let position = position.clamp(0.0, 1.0) * self.stops.len().saturating_sub(1) as f32;
+        let stop = |i: usize| {
+            let stop = self.stops.get(i).or(self.stops.last());
+            stop.copied().unwrap_or_default()
+        };
+        let first = position as usize;
+        let mut color = mix(stop(first), stop(first + 1), position.fract());
+        for (glow, light) in &self.glow {
+            let (dx, dy) = (x - glow.x / 100.0, (y - glow.y / 100.0) * self.height);
+            let distance = dx.hypot(dy) / (glow.size / 100.0).max(0.001);
+            let inside = (1.0 - distance * distance).max(0.0);
+            color = mix(color, *light, inside * inside * glow.color.a);
+        }
+        let color = from_oklab(color);
+        [color.r * 255.0, color.g * 255.0, color.b * 255.0]
+    }
 }
 
 impl From<Pixels> for Bitmap {
@@ -259,6 +401,51 @@ impl Op {
         }
     }
 
+    /// Lets what is behind it through. Not for `Blurred`, which is what is behind.
+    #[must_use]
+    pub fn faded(self, by: f32) -> Self {
+        match self {
+            Self::Image {
+                bitmap,
+                rect,
+                radius,
+                opacity,
+                clip,
+            } => Self::Image {
+                bitmap,
+                rect,
+                radius,
+                opacity: opacity * by,
+                clip,
+            },
+            Self::Box {
+                rect,
+                radius,
+                color,
+                border,
+                border_color,
+            } => Self::Box {
+                rect,
+                radius,
+                color: color.fade(by),
+                border,
+                border_color: border_color.fade(by),
+            },
+            Self::Shadow {
+                rect,
+                radius,
+                color,
+                size,
+            } => Self::Shadow {
+                rect,
+                radius,
+                color: color.fade(by),
+                size,
+            },
+            Self::Blurred { .. } => self,
+        }
+    }
+
     #[must_use]
     pub fn fill(rect: Rect, color: Color) -> Self {
         Self::Box {
@@ -331,6 +518,68 @@ fn from_oklab([l, a, b, alpha]: [f32; 4]) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn squares() {
+        // Two rows of a white, two gray and a black pixel
+        let row = [[255; 4], [100; 4], [200; 4], [0; 4]].concat();
+        let pixels = Pixels {
+            width: 4,
+            height: 2,
+            data: [row.clone(), row].concat(),
+        };
+        let small = pixels.square(1);
+        assert_eq!((small.width, small.height), (1, 1));
+        assert_eq!(small.data, [150; 4]);
+        let same = pixels.square(100);
+        assert_eq!((same.width, same.height), (2, 2));
+        assert_eq!(same.data[..8], [[100; 4], [200; 4]].concat());
+        let third = Pixels {
+            width: 3,
+            height: 3,
+            data: vec![90; 36],
+        };
+        assert_eq!(third.square(2).data, [90; 16]);
+    }
+
+    #[test]
+    fn a_gradient_goes_from_one_to_the_other() {
+        let (black, white) = (Color::new(0, 0, 0, 255), Color::new(255, 255, 255, 255));
+        let mut gradient = Gradient::solid(black).mix(&Gradient::solid(white), 0.0);
+        assert!(
+            Pixels::gradient((3, 3), &gradient, &[])
+                .data
+                .chunks(4)
+                .all(|p| p == [0, 0, 0, 255])
+        );
+        gradient = Gradient::new([black, white], 90.0);
+        let Pixels { data, .. } = Pixels::gradient((8, 200), &gradient, &[]);
+        assert_eq!(data.len(), 8 * 200 * 4);
+        let row = |y: usize| data[y * 32];
+        assert!(row(0) < 10 && row(199) > 245);
+        assert!((0..190).step_by(10).all(|y| row(y) <= row(y + 10)));
+    }
+
+    #[test]
+    fn a_light_is_brightest_in_the_middle_and_ends() {
+        let black = Gradient::solid(Color::new(0, 0, 0, 255));
+        let glow = Glow {
+            color: Color::new(255, 0, 0, 255),
+            x: 50.0,
+            y: 50.0,
+            size: 25.0,
+        };
+        let Pixels { data, .. } = Pixels::gradient((101, 203), &black, &[glow]);
+        assert_eq!(data.len(), 101 * 203 * 4);
+        let red = |x: usize, y: usize| data[(y * 101 + x) * 4];
+        assert!(red(50, 101) > 220, "{}", red(50, 101));
+        assert!(red(62, 101) < red(56, 101) && red(56, 101) < red(50, 101));
+        // As far down as to the side
+        assert!(red(50, 113).abs_diff(red(62, 101)) < 12);
+        for (x, y) in [(10, 101), (90, 101), (50, 60), (50, 140), (0, 0)] {
+            assert_eq!(red(x, y), 0, "{x} {y}");
+        }
+    }
 
     #[test]
     fn covers() {

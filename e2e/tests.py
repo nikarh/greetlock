@@ -6,7 +6,7 @@ import struct
 import time
 import zlib
 
-from desktop import BACKGROUND, COLORS, COMPOSITORS, GREETERS, SCALE, Failed, Reader, install_module
+from desktop import BACKGROUND, COLORS, COMPOSITORS, GREETERS, SCALE, Failed, Reader, config, install_module
 from vm import field, millimeters
 
 ALL = []
@@ -804,6 +804,19 @@ def switches_there_and_back(d):
 
 
 @test("users", keeps_clean=False)
+def the_login_screen_does_not_fade_in(d):
+    """Black is only what greetd shows before it, and then the picture of the lock screen is back at once."""
+    d.lock()
+    d.vm.press("down")
+    d.vm.press("ret")
+    seen, end = set(), time.monotonic() + 5
+    while time.monotonic() < end:
+        seen.add(d.vm.screen().at(0.02, 0.5))
+    expect(BACKGROUND in seen, "there is no login screen")
+    expect(seen <= {BACKGROUND, (0, 0, 0)}, f"there is something in between: {seen}")
+
+
+@test("users", keeps_clean=False)
 def escape_goes_back(d):
     d.lock()
     d.vm.press("down")
@@ -870,3 +883,176 @@ def only_that_unit_may_be_started(d):
     code = d.vm.root("runuser -u bob -- systemctl --no-ask-password start greetlock-greeter@4:bob.service; echo $?",
                      check=False)
     expect(code.splitlines()[-1] != "0", "somebody who isn't at the machine can start it")
+
+
+# The theme "mac", where the mouse can do everything
+
+PICTURE = (0.5, 0.765)
+HINT = (0.5, 0.889)
+SUBMIT = (0.572, 0.89)
+BESIDE = (0.2, 0.5)
+# Three users side by side. The one whose lock screen it is comes first
+FACES = [(0.392, 0.765), (0.5, 0.765), (0.608, 0.765)]
+
+
+def asks(screen):
+    """The field is there: brighter than the background."""
+    return screen.count((0x47, 0x47, 0x50), 2) > 4000
+
+
+def lists(screen):
+    """There are faces to the left and right of the one in the middle."""
+    colors = [screen.at(x, y - 0.03) for x, y in (FACES[0], FACES[2])]
+    return all(sum(color) > 250 for color in colors)
+
+
+def rests(screen):
+    return not asks(screen) and not lists(screen)
+
+
+def says_why(screen):
+    """There is a text at the bottom."""
+    places = ((x / 200, y / 100) for x in range(70, 130) for y in (92.8, 93.2, 93.6, 94, 94.4))
+    return sum(sum(screen.at(x, y)) > 500 for x, y in places) > 5
+
+
+def mac(login=True):
+    def prepare(d):
+        # The background of the tests goes over the one of the theme
+        d.config = config("mac") + '\n[[background]]\ncolor = "#1e1f29"\n'
+        d.start(login)
+
+    return prepare
+
+
+@test("mac", keeps_clean=False, prepare=mac())
+def unlocks_with_the_mouse(d):
+    d.lock()
+    d.wait(rests, 5, "there is more than the picture and the name")
+    d.vm.click(*PICTURE)
+    d.wait(lists, 5, "there is no list")
+    d.vm.png(d.vm.dir / "mac-list.png")
+    d.vm.click(*BESIDE)
+    d.wait(rests, 5, "the list is still there")
+    d.vm.click(*HINT)
+    d.wait(asks, 5, "there is no field")
+    d.vm.click(*SUBMIT)
+    d.vm.type("alice-pass")
+    d.vm.click(*SUBMIT)
+    d.wait_for_desktop()
+
+
+@test("mac", keeps_clean=False, prepare=mac())
+def the_first_key_counts(d):
+    d.lock()
+    d.enter("wrong")
+    d.wait(says_why, 10, "it doesn't say that it was wrong")
+    d.assert_locked()
+    # Escape empties the field, and then closes it
+    d.vm.type("alice")
+    d.vm.press("esc")
+    d.wait(asks, 5, "the field is gone")
+    d.vm.press("esc")
+    d.wait(rests, 5, "the field is still there")
+    d.vm.press("ret")
+    d.wait(asks, 5, "there is no field")
+    d.vm.press("esc")
+    d.unlock()
+
+
+@test("mac", keeps_clean=False, prepare=mac())
+def switches_with_two_clicks(d):
+    d.lock()
+    # What was typed for one isn't for the other
+    d.vm.type("alice-pass")
+    d.vm.click(*PICTURE)
+    d.wait(lists, 5, "there is no list")
+    d.vm.click(*FACES[1])
+    wait_for_switch(d, away=True)
+    d.wait(asks, 20, "the login screen doesn't ask")
+    d.assert_locked()
+    d.unlock("bob")
+    d.wait_for_agent("bob")
+
+    d.run("greetlock", user="bob")
+    d.assert_locked()
+    d.vm.click(*PICTURE)
+    d.wait(lists, 5, "there is no list")
+    d.vm.click(*FACES[1])
+    wait_for_switch(d, away=False)
+    d.wait(rests, 5, "alice's lock screen isn't as it was")
+    d.assert_locked()
+    d.unlock()
+
+
+@test("mac", keeps_clean=False, prepare=mac())
+def the_list_leads_back_to_a_locked_session(d):
+    d.lock()
+    d.vm.press("down")
+    d.wait(lists, 5, "there is no list")
+    d.vm.press("ret")
+    wait_for_switch(d, away=True)
+    d.wait(asks, 20, "the login screen doesn't ask")
+    d.vm.click(*PICTURE)
+    d.wait(lists, 5, "there is no list")
+    d.vm.click(*FACES[0])
+    wait_for_switch(d, away=False)
+    d.assert_locked()
+    d.unlock()
+
+
+@test("mac", keeps_clean=False, prepare=mac())
+def a_finger_without_the_field(d):
+    with_fingerprint(d)
+    with Reader(d.vm) as reader:
+        d.lock()
+        reader.wait_for("VerifyStart")
+        reader.say("signal 0 verify-no-match")
+        d.wait(says_why, 5, "it doesn't say that the finger was wrong")
+        d.assert_locked()
+        reader.wait_for("VerifyStart", 2)
+        reader.say("signal 0 verify-match")
+        d.wait_for_desktop()
+
+
+@test("mac", keeps_clean=False, prepare=mac(login=False))
+def logs_in_with_the_mouse(d):
+    d.wait(lists, 5, "the login screen doesn't show who there is")
+    d.vm.click(*FACES[1])
+    d.wait(asks, 5, "there is no field for bob")
+    d.enter("alice-pass")
+    d.wait(says_why, 10, "it doesn't say that it was wrong")
+    d.vm.press("esc")
+    d.wait(lists, 5, "Escape doesn't go back to the list")
+    d.vm.press("down")
+    d.vm.press("ret")
+    d.wait(asks, 5, "there is no field for carol")
+    d.vm.type("carol-pass")
+    d.vm.click(*SUBMIT)
+    d.wait_for_desktop("carol")
+    expect('user = "carol"' in d.vm.root("cat /var/lib/greetlock/state.toml"), "carol isn't remembered")
+
+
+@test("mac", keeps_clean=False, prepare=lambda d: None)
+def more_users_than_fit(d):
+    names = [f"guest{i}" for i in range(1, 12)]
+    d.vm.root("; ".join(f"useradd -m {name}; echo {name}:{name}-pass | chpasswd" for name in names))
+    try:
+        mac(login=False)(d)
+        d.wait(lists, 5, "the login screen doesn't show who there is")
+        d.vm.png(d.vm.dir / "mac-many.png")
+        first = d.vm.screen().at(*FACES[0])
+        # Seven are shown. The arrow at the right end shows the next seven, and the wheel the last ones, but not around
+        d.vm.click(0.5 + 3.5 * 0.108 + 0.0145, 0.765)
+        d.vm.scroll(20)
+        d.wait(lambda screen: screen.at(*FACES[0]) != first, 5, "it shows the same users")
+        time.sleep(0.5)
+        d.vm.png(d.vm.dir / "mac-many-last.png")
+        d.vm.press("ret")
+        d.wait(asks, 5, "there is no field")
+        d.vm.type(f"{names[-1]}-pass")
+        d.vm.click(*SUBMIT)
+        d.vm.wait_for(f"loginctl list-users | grep -q {names[-1]}")
+    finally:
+        d.vm.root("systemctl stop greetd", check=False)
+        d.vm.root("; ".join(f"loginctl kill-user -s KILL {name}; userdel -rf {name}" for name in names), check=False)
