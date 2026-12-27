@@ -193,6 +193,8 @@ A still screen draws nothing.
 - The background is mixed on the graphics card. Without one it is worked out once per size, on several cores.
 - Without a graphics card only what differs from the last picture in the same buffer is drawn again, row by row.
 - The first picture of a display that is plugged in while the screen is locked is prepared before the compositor asks for it.
+- A picture that was not read in time, as the disk was slow, goes to the graphics card part by part, is made ready for one
+  display after the other, and only then it is shown.
 
 `mise run bench` measures all of this with the same code as the lock screen, the login screen and the splash have, and fails
 if a frame takes longer. The other end of the lock screen's connection is a part of a compositor

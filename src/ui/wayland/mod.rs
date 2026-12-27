@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use greetlock_gl::Gl;
 use greetlock_os::LocalTime;
@@ -59,6 +59,9 @@ use greetlock_scene::scene::{OutputName, Scene, Size};
 const CAPTURE_TIMEOUT: Duration = Duration::from_millis(300);
 /// After the lock and the fade, for outputs that don't show anything.
 const SHOWN_TIMEOUT: Duration = Duration::from_millis(1500);
+/// To say whether a file has changed, which takes no time unless its disk hangs.
+const FILES_TIMEOUT: Duration = Duration::from_millis(100);
+
 /// For the compositor to draw a frame with the transparent pixels.
 const PRELOCK_TIMEOUT: Duration = Duration::from_millis(50);
 
@@ -191,7 +194,7 @@ pub struct Ui {
     queue: EventQueue<App>,
     inbox: Inbox<Message>,
     listener: Option<UnixListener>,
-    files: Vec<(PathBuf, Option<SystemTime>)>,
+    files: Option<Watched>,
     app: App,
 }
 
@@ -275,16 +278,14 @@ impl Ui {
         if let Some(listener) = &listener {
             listener.set_nonblocking(true)?;
         }
-        let files = options.files.into_iter().map(|file| {
-            let modified = modified(&file);
-            (file, modified)
-        });
+        // Who locks right away has just read them
+        let files = options.waits.then(|| Watched::new(options.files));
         let mut ui = Self {
             connection,
             queue,
             inbox,
             listener,
-            files: files.collect(),
+            files,
             app,
         };
         ui.app.core.start_commands();
@@ -315,11 +316,7 @@ impl Ui {
             let deadline = self.app.deadline(Instant::now());
             self.wait(deadline)?;
             if self.app.core.phase == Phase::Standby && self.is_asked() {
-                if self
-                    .files
-                    .iter()
-                    .any(|(file, then)| modified(file) != *then)
-                {
+                if self.files.as_ref().is_some_and(Watched::have_changed) {
                     return Ok(Exit::LockAgain);
                 }
                 self.begin()?;
@@ -558,8 +555,37 @@ impl Ui {
     }
 }
 
-fn modified(file: &PathBuf) -> Option<SystemTime> {
-    std::fs::metadata(file).ok()?.modified().ok()
+/// The files that a lock screen in standby was made from. A thread looks at them: one may be on a disk that doesn't answer,
+/// and that must not keep the screen from locking.
+struct Watched {
+    ask: mpsc::Sender<()>,
+    changed: mpsc::Receiver<bool>,
+}
+
+impl Watched {
+    fn new(files: Vec<PathBuf>) -> Self {
+        let (ask, asked) = mpsc::channel();
+        let (answer, changed) = mpsc::channel();
+        std::thread::spawn(move || {
+            let modified = |file: &PathBuf| std::fs::metadata(file).ok()?.modified().ok();
+            let times = || files.iter().map(modified).collect::<Vec<_>>();
+            let then = times();
+            for () in asked {
+                let _ = answer.send(times() != then);
+            }
+        });
+        Self { ask, changed }
+    }
+
+    fn have_changed(&self) -> bool {
+        let _ = self.ask.send(());
+        self.changed
+            .recv_timeout(FILES_TIMEOUT)
+            .unwrap_or_else(|_| {
+                tracing::warn!("a disk doesn't answer: locking with what was read before");
+                false
+            })
+    }
 }
 
 impl App {

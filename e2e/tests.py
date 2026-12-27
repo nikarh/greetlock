@@ -1628,9 +1628,15 @@ sys.stdout.buffer.write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.pack("
 """
 
 
+def hang(d):
+    """Nothing of the disk is in memory any more, and it doesn't answer."""
+    d.vm.root("umount /mnt/slow; mount /dev/mapper/slow /mnt/slow; dmsetup suspend --noflush --nolockfs slow")
+
+
 def on_a_disk_that_hangs(d):
     d.vm.write("/opt/e2e/large.py", LARGE_PICTURE)
     d.vm.root("""set -e
+        ! mountpoint -q /mnt/slow || exit 0
         truncate -s 32M /var/tmp/slow.img; mkfs.ext4 -q /var/tmp/slow.img
         echo "0 65536 linear $(losetup -f --show /var/tmp/slow.img) 0" | dmsetup create slow
         mkdir -p /mnt/slow; mount /dev/mapper/slow /mnt/slow
@@ -1639,10 +1645,10 @@ def on_a_disk_that_hangs(d):
     d.start()
 
 
-@test("robust", keeps_clean=False, prepare=on_a_disk_that_hangs)
+@test("disk", keeps_clean=False, prepare=on_a_disk_that_hangs)
 def a_picture_that_is_late(d):
     """It is shown once it can be read. Until then the screen is locked without it."""
-    d.vm.root("umount /mnt/slow; mount /dev/mapper/slow /mnt/slow; dmsetup suspend --noflush --nolockfs slow")
+    hang(d)
     try:
         d.lock()
         d.assert_locked()
@@ -1658,6 +1664,24 @@ def a_picture_that_is_late(d):
     expect(is_green(screen.at(0.05, 0.55)) and is_green(screen.at(0.05, 0.98)), "a part of the picture is missing")
     d.assert_locked()
     d.unlock()
+
+
+@test("disk", keeps_clean=False, prepare=on_a_disk_that_hangs)
+def standby_locks_while_a_disk_hangs(d):
+    """It has the picture already, and doesn't wait to hear whether there is a new one."""
+    d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
+    d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
+    time.sleep(1.5)
+    hang(d)
+    try:
+        d.lock()
+        d.assert_locked()
+        color = d.vm.screen().at(0.05, 0.45)
+        expect(color[0] > 150 and color[1] < 60, f"{color} isn't of the picture")
+    finally:
+        d.vm.root("dmsetup resume slow")
+    d.unlock()
+    d.vm.root("pkill -x greetlock")
 
 
 def shader(background, theme="faces", source=CLOCK):
