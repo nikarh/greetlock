@@ -62,6 +62,11 @@ libdbus, libinput, PAM, udev, Wayland and libxkbcommon. The binary goes to `/usr
 | `greetlock-greeter@.service` | `/usr/lib/systemd/system/` | switching the user |
 | `greetlock.rules` | `/usr/share/polkit-1/rules.d/50-greetlock.rules` | switching the user |
 
+`greetlock.pam` includes `system-auth`, which is there on Arch Linux and Fedora. On Debian and Ubuntu write `common-auth`
+instead. Don't include `login`: it also has the rules for new sessions, and while those aren't allowed (`/etc/nologin`, or
+the last minutes before a planned shutdown) nobody could unlock the one they have open. An update leaves a
+`/etc/pam.d/greetlock` that you changed as it is, so look there if yours still includes `login`.
+
 Never install the polkit rule without the unit. The boot splash is separate, see [below](#boot-splash).
 
 ## Log in

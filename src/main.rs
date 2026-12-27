@@ -19,7 +19,7 @@ use std::process::ExitCode;
 
 use greetlock_os::process;
 
-use crate::supervisor::{Supervisor, Watcher};
+use crate::supervisor::{Standby, Supervisor, Watcher};
 use greetlock_scene::config::{self, Config};
 
 const HELP: &str = "\
@@ -154,23 +154,29 @@ fn lock(config: PathBuf, foreground: bool) -> Result<(), Error> {
         standby: None,
         waiting: None,
         watcher: None,
+        compositor: None,
     };
     Ok(supervisor.run()?)
 }
 
 fn standby(config: PathBuf) -> Result<(), Error> {
     process::close_memory()?;
-    let path = supervisor::socket_path()
-        .ok_or_else(|| std::io::Error::other("XDG_RUNTIME_DIR isn't set"))?;
+    let path = supervisor::socket_path().ok_or_else(|| {
+        std::io::Error::other(
+            "needs XDG_RUNTIME_DIR, and WAYLAND_DISPLAY instead of WAYLAND_SOCKET",
+        )
+    })?;
+    // It listens to logind from now on, also while another one has the socket
+    let mut watcher = Watcher::new(path.clone());
+    watcher.check();
     let supervisor = Supervisor {
         config,
-        standby: Some(supervisor::listen(&path)?),
+        standby: Some(Standby::listen(&path)?),
         waiting: None,
-        watcher: Some(Watcher::new(path.clone())),
+        watcher: Some(watcher),
+        compositor: None,
     };
-    let result = supervisor.run();
-    let _ = std::fs::remove_file(path);
-    Ok(result?)
+    Ok(supervisor.run()?)
 }
 
 fn greeter(config: &std::path::Path) -> Result<(), Error> {

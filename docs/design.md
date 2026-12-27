@@ -10,8 +10,9 @@ greetlock ── supervisor ─┬─ lock screen ── PAM
 - **greetlock** returns once the screen is locked.
 - **The supervisor** does nothing but start lock screens. When one dies while the screen is locked, the compositor keeps
   it locked but nothing is left to unlock it with, so the next one takes the lock over: at once, then without the GPU,
-  then without the config, unless they last a minute. It never gives up on a screen that was locked, and only believes
-  that it was unlocked when the lock screen says so: an exit code can also come from some library.
+  then without the config, unless they last a minute. It never gives up on a screen that was locked, also not when the
+  compositor can't be reached or refuses, until the compositor's process has ended. It only believes that the screen was
+  locked or unlocked when the lock screen says so: an exit code can also come from some library.
 - **The watcher** waits for the `Lock` signal of logind and then asks for the lock over the socket like everybody else.
   It is there all the time, so no request is lost while one lock screen ends and the next one starts.
 - **The lock screen** is the Wayland client. One thread around one loop, other threads only for what may block.
@@ -25,7 +26,13 @@ starts over.
 `greetlock standby` is a supervisor whose lock screen has everything ready (fonts, images on the GPU, blurs) and waits for
 a connection to `$XDG_RUNTIME_DIR/greetlock-<display>.sock`. `greetlock` connects, gets
 an `A` when the request arrived and an `L` when the screen is locked. Without one of them in time it locks by itself. The
-supervisor owns the socket, so that requests wait while a lock screen is replaced.
+supervisor owns the socket, so that requests wait while a lock screen is replaced. `<display>` is `WAYLAND_DISPLAY` in
+systemd's escaping, with the whole path if the compositor's socket is somewhere else, so two compositors never share one.
+
+When the service is stopped or its supervisor dies while the screen is locked, the lock screen stays, and goes on taking
+requests over the socket. A new supervisor waits for its end (a file lock that ends with the last process of the old one)
+and then takes the socket over. Its watcher listens to logind from the start. If logind says that the screen is still
+locked then, the old lock screen didn't end by unlocking, and the new one locks at once.
 
 ## Locking
 

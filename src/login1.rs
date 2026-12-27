@@ -154,6 +154,20 @@ fn may_open(sessions: &[Session], from: &str) -> bool {
     from.is_some_and(|from| !sessions.iter().any(|s| s.is_greeter(&from.seat)))
 }
 
+/// Whether the last lock screen of this session ended without unlocking it.
+pub fn is_locked() -> bool {
+    let ask = || {
+        let hint = (SESSION, "LockedHint");
+        let reply = Bus::connect()?.call(SERVICE, OWN_SESSION, PROPERTIES, "Get", hint)?;
+        let Variant(locked): Variant<bool> = reply.read1()?;
+        Result::Ok(locked)
+    };
+    ask().unwrap_or_else(|error| {
+        tracing::warn!("can't tell whether the screen is locked: {error}");
+        false
+    })
+}
+
 /// From the lock screen: shows the locked session of another user, or a login screen for them.
 pub fn switch_to(user: &str) -> Result<()> {
     let mut bus = Bus::connect()?;
@@ -185,7 +199,7 @@ pub fn switch_to(user: &str) -> Result<()> {
 }
 
 /// systemd's escaping of the name of an instance.
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     use std::fmt::Write;
     let mut escaped = String::new();
     for (i, byte) in text.bytes().enumerate() {

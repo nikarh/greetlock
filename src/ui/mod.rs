@@ -64,6 +64,8 @@ pub enum Exit {
 /// What the lock screen tells who started it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Progress {
+    /// To the compositor, this process
+    Connected(rustix::process::Pid),
     /// Somebody wants the screen to be locked: from here on it has to be, whatever happens
     Asked,
     /// Nothing of the desktop can be seen or used any more

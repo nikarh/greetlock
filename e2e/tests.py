@@ -114,6 +114,143 @@ def standby_locks_fast_and_again(d):
     d.vm.wait_for("! pgrep -x greetlock", 5)
 
 
+# Whatever happens to the processes, a locked screen can be unlocked again
+
+
+def start_service(d):
+    """The unit of dist/, as a desktop with systemd has it."""
+    d.run("systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP LIBGL_ALWAYS_SOFTWARE; "
+          "systemctl --user start greetlock-standby")
+    d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
+    time.sleep(1.5)
+
+
+def lock_by_logind(d):
+    d.run("loginctl lock-session")
+    d.wait_for_color(BACKGROUND)
+    d.assert_locked()
+
+
+@test("service", keeps_clean=False)
+def a_restarted_service_goes_on_locking(d):
+    config = d.vm.root("cat /etc/greetlock/config.toml")
+    d.vm.write("/etc/greetlock/config.toml", config.replace("fade_out = { ms = 200 }", "fade_out = { ms = 1500 }"))
+    start_service(d)
+    lock_by_logind(d)
+    d.run("systemctl --user restart greetlock-standby")
+    # For longer than systemd starts one again that gives up at once
+    time.sleep(8)
+    d.assert_locked()
+    d.unlock()
+    lock_by_logind(d)
+    # The same without anybody asking for it
+    supervisor = d.run("systemctl --user show greetlock-standby -P MainPID")
+    d.vm.root(f"kill -KILL {supervisor}")
+    time.sleep(8)
+    d.assert_locked()
+    # While the old lock screen fades out nobody has the socket of the new one yet
+    said = "journalctl -b -t greetlock -o cat | grep -c ' unlocked$'"
+    before = int(d.vm.root(said))
+    d.enter("alice-pass")
+    d.vm.wait_for(f"test $({said}) -gt {before}", 10, 0.05)
+    d.run("loginctl lock-session")
+    time.sleep(3)
+    d.assert_locked()
+    d.wait_for_color(BACKGROUND)
+    d.unlock()
+
+
+@test("service", keeps_clean=False)
+def a_restarted_service_takes_over(d):
+    """What the old one left on the screen dies, and only the new one can put something there that takes the password."""
+    start_service(d)
+    lock_by_logind(d)
+    old = d.processes()
+    d.run("systemctl --user restart greetlock-standby")
+    time.sleep(3)
+    left = [pid for pid in d.processes() if pid in old]
+    d.vm.root(f"kill -KILL {' '.join(map(str, left))}")
+    time.sleep(2)
+    d.assert_locked()
+    d.wait_for_color(BACKGROUND)
+    d.unlock()
+
+
+@test("process", keeps_clean=False)
+def an_unreachable_compositor_is_tried_again(d):
+    """The screen stays locked meanwhile, so somebody has to be there afterwards who can unlock it."""
+    d.lock()
+    d.vm.root("mv /run/user/1001/wayland-1 /run/user/1001/away")
+    d.vm.root(f"kill -KILL {d.processes()[1]}")
+    time.sleep(5)
+    d.vm.root("mv /run/user/1001/away /run/user/1001/wayland-1")
+    expect(d.processes(), "nobody is left who could unlock it")
+    d.wait_for_color(BACKGROUND)
+    d.assert_locked()
+    d.unlock()
+
+
+@test("process", keeps_clean=False)
+def nothing_stays_when_the_compositor_dies(d):
+    for command in ["greetlock", "setsid greetlock standby > /tmp/lock.log 2>&1 & sleep 2; greetlock"]:
+        d.start()
+        d.lock(command)
+        d.vm.root("pkill -KILL -u alice -x sway")
+        d.vm.wait_for("! pgrep -u alice -x greetlock", 10)
+
+
+# Ends the lock screen as if all was well, before it locked. Only it asks who it is for, not who started it
+ENDS_EARLY = r"""
+#include <fcntl.h>
+#include <stdlib.h>
+#include <pwd.h>
+#include <unistd.h>
+int getpwuid_r(uid_t uid, struct passwd *entry, char *buffer, size_t length, struct passwd **found) {
+    int (*list)(struct passwd *, char *, size_t, struct passwd **) = getpwent_r;
+    const char *once = getenv("E2E_ONCE");
+    if (!once || open(once, O_CREAT | O_EXCL, 0600) >= 0) exit(0);
+    setpwent();
+    int error;
+    while ((error = list(entry, buffer, length, found)) == 0 && entry->pw_uid != uid) {}
+    endpwent();
+    return error;
+}
+"""
+
+
+@test("process", keeps_clean=False)
+def says_that_it_locked_only_if_it_did(d):
+    """A library, such as a graphics driver, can end the process with the code that means success."""
+    d.vm.put_library("ends_early", ENDS_EARLY)
+    preload = "LD_PRELOAD=/opt/e2e/ends_early.so"
+    for foreground in ["", " --foreground"]:
+        code = d.run(f"{preload} greetlock{foreground} > /dev/null 2>&1; echo $?")
+        seen = d.vm.screen().count(COLORS["alice"])
+        expect(seen, "it did lock, so this shows nothing")
+        expect(code != "0", f"`greetlock{foreground}` says that the screen was locked")
+    # One time is no reason not to lock
+    d.lock(f"E2E_ONCE=/tmp/once {preload} greetlock")
+    d.unlock()
+
+
+@test("process", keeps_clean=False)
+def locks_the_compositor_it_was_started_in(d):
+    """Another one can have a socket of the same name somewhere else."""
+    d.run("mkdir -m 700 /tmp/other; setsid env -u WAYLAND_DISPLAY -u DISPLAY -u SWAYSOCK XDG_RUNTIME_DIR=/tmp/other "
+          "WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway --config /dev/null > /tmp/other.log 2>&1 &")
+    d.vm.wait_for("test -S /tmp/other/wayland-1")
+    d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
+    d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
+    time.sleep(1.5)
+    d.run("WAYLAND_DISPLAY=/tmp/other/wayland-1 greetlock")
+    seen = d.vm.screen()
+    expect(seen.count(COLORS["alice"]) > seen.width * seen.height / 2, "it locked the other compositor")
+    # That one lets nobody else lock it now
+    code = d.run("WAYLAND_DISPLAY=/tmp/other/wayland-1 greetlock > /dev/null 2>&1; echo $?")
+    expect(code != "0", "it isn't locked")
+    d.vm.root("pkill -KILL -u alice -x greetlock")
+
+
 # Security
 
 
@@ -521,6 +658,21 @@ def pam_asks_for_a_code(d):
         d.wait_for_desktop()
     finally:
         d.vm.write("/etc/pam.d/greetlock", good + "\n")
+
+
+@test("auth")
+def unlocks_while_nobody_may_log_in(d):
+    """As in the last minutes before a planned shutdown: that is about new sessions, not about the one that is open."""
+    d.lock()
+    d.vm.write("/run/nologin", "The system is going down\n")
+    try:
+        d.enter("wrong")
+        d.wait_for_failure()
+        d.assert_locked()
+        time.sleep(0.5)
+        d.unlock()
+    finally:
+        d.vm.root("rm /run/nologin")
 
 
 @test("auth")

@@ -210,6 +210,9 @@ impl Ui {
             connection.roundtrip()?;
             Ok::<_, Error>(connection)
         })?;
+        if let Ok(compositor) = process::peer_pid(connection.as_fd()) {
+            (options.progress)(Progress::Connected(compositor));
+        }
         let mut queue = connection.new_event_queue();
         let qh = queue.handle();
         let _registry = connection.display().get_registry(&qh, ());

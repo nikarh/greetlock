@@ -1,4 +1,7 @@
 #%PAM-1.0
-# Goes to /etc/pam.d/greetlock. The lock screen only asks who is there, it doesn't open a session
+# Goes to /etc/pam.d/greetlock. The lock screen only asks who is there, it doesn't open a session. So not the rules for
+# logging in (login, system-login): with pam_nologin nobody gets back into their session while new ones aren't allowed,
+# as before a planned shutdown
 
-auth     include  login
+# On Debian: common-auth
+auth     include  system-auth
