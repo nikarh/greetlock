@@ -336,9 +336,12 @@ def the_theme_mac(vm, film):
         first, last = screen.at(0.01, 0.01), screen.at(0.99, 0.99)
         return first[2] > 2 * first[0] and last[0] > 1.5 * last[2]
 
+    def is_field(screen):
+        """Both ends are brighter than what is next to them, where the field of the login screen ends too."""
+        return all(sum(screen.at(inside, 0.89)) > 1.15 * sum(screen.at(beside, 0.89)) for inside, beside in [(0.42, 0.40), (0.57, 0.60)])
+
     film.restart()
-    # The field is brighter than what is around it
-    film.question(lambda s: is_mac(s) and sum(s.at(0.64, 0.863)) > 1.15 * sum(s.at(0.64, 0.80)))
+    film.question(lambda s: is_mac(s) and is_field(s))
     vm.png(vm.dir / "mac-splash.png")
     vm.type(PASSWORD)
     film.still()
