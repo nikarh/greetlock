@@ -37,6 +37,8 @@ pub struct Gl {
     blur_finish: Program,
     colors: Program,
     textures: HashMap<u64, Texture>,
+    /// How many rows of the last one are there already
+    uploading: Option<(Texture, u32)>,
     blurred: HashMap<(u64, u32, u32), BlurredImage>,
     /// By where the colors are in memory, and the size
     mixed: HashMap<(*const Colors, u32, u32), MixedColors>,
@@ -157,6 +159,9 @@ impl Drop for Window {
     }
 }
 
+/// How much of a large image is uploaded at once, in bytes.
+const PART: usize = 8 << 20;
+
 struct Texture {
     of: Weak<Bitmap>,
     texture: glow::Texture,
@@ -218,6 +223,7 @@ const FUNCTIONS: &[&str] = &[
     "Scissor",
     "ShaderSource",
     "TexImage2D",
+    "TexSubImage2D",
     "TexParameteri",
     "Uniform1f",
     "Uniform1i",
@@ -327,6 +333,7 @@ impl Gl {
                 display: Rc::new(display),
                 gl,
                 textures: HashMap::new(),
+                uploading: None,
                 blurred: HashMap::new(),
                 mixed: HashMap::new(),
                 shaders: Vec::new(),
@@ -445,6 +452,77 @@ impl Gl {
         }
         self.flush();
         Ok(())
+    }
+
+    /// Uploads a part of an image, for one that is large and there only now. Whether that was the last one.
+    pub fn upload(&mut self, bitmap: &Rc<Bitmap>) -> Result<bool, Error> {
+        let (width, height) = (bitmap.width(), bitmap.height());
+        let known = self.textures.contains_key(&bitmap.id());
+        if known || width.max(height) > self.max_texture || bitmap.pixels().is_empty() {
+            return Ok(true);
+        }
+        self.display.current(None)?;
+        let this = |(texture, _): &(Texture, u32)| texture.of.as_ptr() == Rc::as_ptr(bitmap);
+        let (texture, row) = if let Some(started) = self.uploading.take().filter(this) {
+            started
+        } else {
+            // SAFETY: the context is current.
+            let texture = unsafe { self.new_texture((width, height), None)? };
+            let of = Rc::downgrade(bitmap);
+            (Texture { of, texture }, 0)
+        };
+        let row_length = width as usize * 4;
+        let rows = (PART / row_length.max(1)).max(1) as u32;
+        let rows = rows.min(height - row);
+        if rows > 0 {
+            let start = row as usize * row_length;
+            let pixels = bitmap.pixels();
+            let part = pixels.get(start..start + rows as usize * row_length);
+            let part = part.ok_or_else(|| Error("an image without its pixels".into()))?;
+            // SAFETY: the context is current, and the part has as many bytes as its size says.
+            unsafe {
+                self.gl
+                    .bind_texture(glow::TEXTURE_2D, Some(texture.texture));
+                self.gl.tex_sub_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    0,
+                    row.cast_signed(),
+                    width.cast_signed(),
+                    rows.cast_signed(),
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(Some(part)),
+                );
+            }
+            self.flush();
+            self.uploading = Some((texture, row + rows));
+            return Ok(false);
+        }
+        // SAFETY: the context is current.
+        unsafe {
+            self.gl
+                .bind_texture(glow::TEXTURE_2D, Some(texture.texture));
+            self.uploaded(bitmap);
+        }
+        self.flush();
+        self.textures.insert(bitmap.id(), texture);
+        Ok(true)
+    }
+
+    /// Once the bound texture has all pixels of the image.
+    unsafe fn uploaded(&self, bitmap: &Bitmap) {
+        // Otherwise a large wallpaper flickers and looks jagged on a small screen
+        if bitmap.is_scaled() {
+            let filter = glow::LINEAR_MIPMAP_LINEAR.cast_signed();
+            // SAFETY: the context is current, says the caller.
+            unsafe {
+                self.gl.generate_mipmap(glow::TEXTURE_2D);
+                self.gl
+                    .tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, filter);
+            }
+        }
+        bitmap.forget_pixels();
     }
 
     fn forget_unused(&mut self) {
@@ -731,14 +809,9 @@ impl Gl {
             } else {
                 self.new_texture((width, height), Some(&bitmap.pixels()))?
             };
-            // Otherwise a large wallpaper flickers and looks jagged on a small screen
-            if bitmap.is_scaled() {
-                self.gl.generate_mipmap(glow::TEXTURE_2D);
-                set(glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR);
-            }
+            self.uploaded(bitmap);
             texture
         };
-        bitmap.forget_pixels();
         self.textures.insert(
             bitmap.id(),
             Texture {

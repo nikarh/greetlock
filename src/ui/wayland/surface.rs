@@ -353,19 +353,52 @@ impl App {
             return Ok(());
         };
         let size = output.size(None, &self.core.config);
-        let (Some(size), Some(view), Painter::Gl(gl)) = (size, &mut output.view, &mut self.painter)
-        else {
+        let (Some(size), Some(view)) = (size, &mut output.view) else {
             return Ok(());
         };
         let mut tools = Tools {
             fonts: &mut self.core.fonts,
             images: &mut self.core.images,
             desktop: output.desktop.as_ref(),
-            shaders: true,
+            shaders: matches!(self.painter, Painter::Gl(_)),
             now,
         };
         let ops = view.scene.draw(&self.core.state, size, &mut tools);
-        gl.prepare((size.width, size.height), &ops)
+        let pixels = (size.width, size.height);
+        match &mut self.painter {
+            Painter::Gl(gl) => gl.prepare(pixels, &ops),
+            Painter::Cpu(painter) => {
+                painter.prepare(pixels, &ops);
+                Ok(())
+            }
+        }
+    }
+
+    /// A picture that is there only now, while the screen is locked: goes to the GPU part by part, is made ready for each
+    /// display, and only then it is shown. Each time one step, so that no frame has to wait for all of it.
+    pub fn take_in(&mut self, now: Instant) -> Result<(), Error> {
+        let Some(arriving) = &mut self.arriving else {
+            return Ok(());
+        };
+        if let Some(bitmap) = arriving.pictures.last() {
+            let uploaded = match &mut self.painter {
+                Painter::Gl(gl) => gl.upload(bitmap)?,
+                Painter::Cpu(_) => true,
+            };
+            if uploaded {
+                arriving.pictures.pop();
+            }
+        } else if let Some(id) = arriving.displays.pop() {
+            self.core.images.show_arriving(true);
+            let result = self.prepare_view(id, now);
+            self.core.images.show_arriving(false);
+            result?;
+        } else {
+            self.arriving = None;
+            self.core.images.arrived();
+            self.core.redraw();
+        }
+        Ok(())
     }
 
     pub fn finish_drawing(&self) {

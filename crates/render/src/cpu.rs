@@ -69,6 +69,15 @@ impl Painter {
         self.paint(target, &changed, ops);
     }
 
+    /// Does what is slow about these ahead of time: scales the images that fill a target of this size, and blurs them.
+    pub fn prepare(&mut self, (width, height): (u32, u32), ops: &[Op]) {
+        for op in ops {
+            for _ in 0..Fitted::OFTEN {
+                self.fit(op, (width as usize, height as usize), true);
+            }
+        }
+    }
+
     fn paint(&mut self, target: &mut Target, rows: &[Range<usize>], ops: &[Op]) {
         self.fitted.retain(|_, image| image.of.strong_count() > 0);
         self.colors.retain(|_, colors| colors.of.strong_count() > 0);

@@ -50,6 +50,7 @@ use crate::auth::fingerprint;
 use crate::login1;
 use crate::mailbox::{Inbox, Mailbox};
 use greetlock_scene::config::{Action, Config, Fade, Mode, Renderer};
+use greetlock_scene::images::Decoded;
 use greetlock_scene::physical;
 use greetlock_scene::scene::{OutputName, Scene, Size};
 
@@ -62,6 +63,15 @@ const PRELOCK_TIMEOUT: Duration = Duration::from_millis(50);
 enum Painter {
     Gl(Box<Gl>),
     Cpu(cpu::Painter),
+}
+
+/// What has to be done before pictures can be shown that weren't there in time.
+#[derive(Default)]
+struct Arriving {
+    /// Still to be uploaded
+    pictures: Vec<Rc<Bitmap>>,
+    /// To make them ready for
+    displays: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -167,6 +177,7 @@ pub struct App {
     /// Of a login screen that is a window
     window_size: (u32, u32),
     painter: Painter,
+    arriving: Option<Arriving>,
     repeat: Option<Repeat>,
     /// Tells logind whether the session is locked
     hint: Option<(mpsc::Sender<bool>, JoinHandle<()>)>,
@@ -247,6 +258,7 @@ impl Ui {
             lock: None,
             window_size: (0, 0),
             painter: Painter::Cpu(cpu::Painter::default()),
+            arriving: None,
             repeat: None,
             hint: None,
             qh,
@@ -316,6 +328,7 @@ impl Ui {
                 return self.end(exit);
             }
             if self.app.core.phase != Phase::Standby {
+                self.app.take_in(now)?;
                 self.app.render(now, &self.queue.handle())?;
             }
         }
@@ -522,7 +535,10 @@ impl Ui {
         while let Some(message) = self.inbox.next() {
             let warms_up =
                 self.app.core.phase == Phase::Standby && matches!(message, Message::Image(_));
-            self.app.core.message(message);
+            match message {
+                Message::Image(decoded) if self.app.is_shown() => self.app.arrives(decoded),
+                message => self.app.core.message(message),
+            }
             if warms_up && let Err(error) = self.app.warm_up(Instant::now()) {
                 tracing::warn!("{error}");
             }
@@ -614,8 +630,23 @@ impl App {
         let repeat = self.repeat.as_ref().map(|r| r.next);
         let views = self.outputs.iter().filter_map(|o| o.view.as_ref());
         let background = views.filter_map(View::next_background).min();
-        let times = [self.core.deadline(), shown, repeat, background];
+        let arriving = self.arriving.as_ref().map(|_| now);
+        let times = [self.core.deadline(), shown, repeat, background, arriving];
         times.into_iter().flatten().min()
+    }
+
+    fn is_shown(&self) -> bool {
+        self.outputs.iter().any(|o| o.view.is_some())
+    }
+
+    fn arrives(&mut self, decoded: Decoded) {
+        let Some(bitmap) = self.core.images.arrives(decoded) else {
+            self.core.redraw();
+            return;
+        };
+        let arriving = self.arriving.get_or_insert_default();
+        arriving.pictures.push(bitmap);
+        arriving.displays = self.outputs.iter().map(|o| o.id).collect();
     }
 
     fn tick(&mut self, now: Instant) {

@@ -89,6 +89,8 @@ enum Face {
 
 enum Image {
     Loading,
+    /// Read, but not shown yet: it takes a while until it can be drawn
+    Arriving(Rc<Bitmap>),
     Ready(Rc<Bitmap>),
     Broken,
 }
@@ -99,6 +101,7 @@ pub struct Images {
     icons: Vec<(Icon, u32, Color, Rc<Bitmap>)>,
     /// Of the pixels of a picture and of a portrait in bytes
     limits: (usize, usize),
+    shows_arriving: bool,
     /// Hands it over right away, or later
     deliver: Box<dyn Fn(Wanted) -> Option<Decoded>>,
 }
@@ -160,6 +163,7 @@ impl Images {
             faces: HashMap::new(),
             icons: Vec::new(),
             limits: (config.picture_limit(), config.avatar_limit()),
+            shows_arriving: false,
             deliver: Box::new(deliver),
         }
     }
@@ -168,6 +172,7 @@ impl Images {
     pub fn get(&mut self, path: &str) -> Option<Rc<Bitmap>> {
         match self.images.get(path) {
             Some(Image::Ready(bitmap)) => Some(bitmap.clone()),
+            Some(Image::Arriving(bitmap)) => self.shows_arriving.then(|| bitmap.clone()),
             Some(Image::Loading | Image::Broken) => None,
             None => {
                 self.images.insert(path.into(), Image::Loading);
@@ -247,9 +252,37 @@ impl Images {
         }
     }
 
+    /// As `loaded`, but nothing shows it before `arrived`. None if there is nothing to do before that.
+    pub fn arrives(&mut self, decoded: Decoded) -> Option<Rc<Bitmap>> {
+        let path = decoded.path.clone();
+        let portrait = decoded.portrait;
+        self.loaded(decoded);
+        let image = self.images.get_mut(&path).filter(|_| !portrait)?;
+        let Image::Ready(bitmap) = image else {
+            return None;
+        };
+        let bitmap = bitmap.clone();
+        *image = Image::Arriving(bitmap.clone());
+        Some(bitmap)
+    }
+
+    /// For who gets them ready: whether they are there already.
+    pub fn show_arriving(&mut self, shown: bool) {
+        self.shows_arriving = shown;
+    }
+
+    pub fn arrived(&mut self) {
+        for image in self.images.values_mut() {
+            if let Image::Arriving(bitmap) = image {
+                *image = Image::Ready(bitmap.clone());
+            }
+        }
+    }
+
     #[must_use]
     pub fn are_loading(&self) -> bool {
-        self.images.values().any(|i| matches!(i, Image::Loading))
+        let is_shown = |i: &Image| !matches!(i, Image::Loading | Image::Arriving(_));
+        !self.images.values().all(is_shown)
             || self.faces.values().any(|f| matches!(f, Face::Loading))
     }
 
@@ -294,6 +327,31 @@ mod tests {
             images.loaded(wanted.read_with(|_, _| panic!("a picture it can't cope with")));
             assert!(!images.are_loading());
         }
+    }
+
+    #[test]
+    fn one_that_arrives_is_shown_once_it_is_ready() {
+        let mut images = Images::for_tests();
+        assert!(images.get("/picture").is_none());
+        let picture = || {
+            wanted(Path::new("/picture"), false).read_with(|_, _| {
+                Ok(Pixels {
+                    width: 1,
+                    height: 1,
+                    data: vec![255; 4],
+                })
+            })
+        };
+        let bitmap = images.arrives(picture()).unwrap();
+        assert!(images.get("/picture").is_none());
+        assert!(images.are_loading());
+        images.show_arriving(true);
+        assert_eq!(images.get("/picture").unwrap().id(), bitmap.id());
+        images.show_arriving(false);
+        assert!(images.get("/picture").is_none());
+        images.arrived();
+        assert_eq!(images.get("/picture").unwrap().id(), bitmap.id());
+        assert!(!images.are_loading());
     }
 
     #[test]
