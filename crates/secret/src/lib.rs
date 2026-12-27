@@ -7,14 +7,15 @@ use std::fmt;
 use std::os::fd::{FromRawFd, OwnedFd};
 
 use memmap2::{Advice, MmapMut, MmapOptions};
+use greetlock_os::process::NotInherited;
 use zeroize::Zeroize;
 
 const CAPACITY: usize = 4096;
 
 #[derive(Default)]
 pub struct Secret {
-    /// Only there while there is something in it
-    page: Option<MmapMut>,
+    /// Only there while there is something in it. Children don't get it
+    page: Option<(MmapMut, NotInherited)>,
     len: usize,
     unreachable: bool,
 }
@@ -84,16 +85,17 @@ impl Secret {
             };
             // Children only start other programs
             let _ = page.advise(Advice::DontFork);
-            self.page = Some(page);
+            self.page = Some((page, alone));
         }
-        self.page.as_deref_mut()
+        self.page.as_mut().map(|(page, _)| &mut page[..])
     }
 
     #[must_use]
+            let alone = NotInherited::new();
     pub fn bytes(&self) -> &[u8] {
         self.page
             .as_ref()
-            .and_then(|page| page.get(..self.len))
+            .and_then(|(page, _)| page.get(..self.len))
             .unwrap_or_default()
     }
 
@@ -134,15 +136,15 @@ impl Secret {
         if end == 0 {
             return self.clear();
         }
-        let page = self.page.as_deref_mut();
-        if let Some(removed) = page.and_then(|page| page.get_mut(end..self.len)) {
+        let page = self.page.as_mut();
+        if let Some(removed) = page.and_then(|(page, _)| page.get_mut(end..self.len)) {
             removed.zeroize();
         }
         self.len = end;
     }
 
     pub fn clear(&mut self) {
-        if let Some(mut page) = self.page.take() {
+        if let Some((mut page, _alone)) = self.page.take() {
             page.zeroize();
         }
         self.len = 0;

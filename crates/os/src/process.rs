@@ -4,6 +4,7 @@ use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rustix::process::{DumpableBehavior, Resource, Rlimit};
 
@@ -66,8 +67,30 @@ pub enum Fork {
     Parent(rustix::process::Pid),
 }
 
+static NOT_INHERITED: AtomicUsize = AtomicUsize::new(0);
+
+/// Goes with memory that a child doesn't get. There is no `fork` as long as there is one of these: something else could
+/// be in that place in the child, which would take it for its own.
+#[derive(Debug)]
+pub struct NotInherited(());
+
+impl NotInherited {
+    #[must_use]
+    #[allow(clippy::new_without_default)] // It does something
+    pub fn new() -> Self {
+        NOT_INHERITED.fetch_add(1, Ordering::Relaxed);
+        Self(())
+    }
+}
+
+impl Drop for NotInherited {
+    fn drop(&mut self) {
+        NOT_INHERITED.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Fails when there is more than one thread: the child has only that one, and whatever another held locked would
-/// stay locked in it.
+/// stay locked in it. Fails also when there is memory that the child wouldn't have, see `NotInherited`.
 pub fn fork() -> io::Result<Fork> {
     let threads = std::fs::read_dir("/proc/self/task")?.count();
     if threads != 1 {
@@ -75,7 +98,10 @@ pub fn fork() -> io::Result<Fork> {
             "can't fork with {threads} threads"
         )));
     }
-    // SAFETY: single-threaded, see above.
+    if NOT_INHERITED.load(Ordering::Relaxed) != 0 {
+        return Err(io::Error::other("can't fork with a password in memory"));
+    }
+    // SAFETY: single-threaded, and the child has all memory that anything here points to, see above.
     match unsafe { libc::fork() } {
         -1 => Err(io::Error::last_os_error()),
         0 => Ok(Fork::Child),
