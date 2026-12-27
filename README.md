@@ -15,6 +15,11 @@ A lock screen and a login screen for Wayland, and a boot splash in front of them
 - Password, fingerprint (fprintd), and whatever else PAM asks for, such as one-time codes.
 - Drawn with OpenGL ES, or without a GPU when that doesn't work.
 
+<p align="center"><img src="docs/media/lock.webp" width="800" alt="Super+L locks a sway desktop: it fades into the lock screen with the clock, and the picture and name of Alice. A wrong password is refused, the right one brings the desktop back."></p>
+
+<sub>The theme `mac`. All pictures here are recorded in virtual machines, by [e2e/demo](e2e/demo), from what is in this
+repository.</sub>
+
 It is young: there is no release yet, and it was mostly run in the virtual machines of its tests. Keep a way in that
 doesn't need it, such as another virtual terminal or SSH, while you try it.
 
@@ -91,7 +96,11 @@ machine can use the key bindings of that compositor before they log in. labwc ev
 
 The sessions are the ones in `/usr/share/wayland-sessions`.
 
+<p align="center"><img src="docs/media/login.webp" width="800" alt="The login screen in the theme mac: the clock on top, below it Alice, Bob and Carol side by side with their pictures, the session in the corner on the left, and buttons to suspend, restart and turn off on the right."></p>
+
 ## Boot splash
+
+<p align="center"><img src="docs/media/boot.webp" width="800" alt="A boot: the splash asks for the passphrase of a disk, a bar shows how long it still takes and what is starting, and then the pictures of the users appear on the same background. A click on Alice and her password lead to her desktop."></p>
 
 `greetlock-splash` takes the place of Plymouth, which has to be uninstalled. It needs an initramfs with systemd. Put both
 programs into `/usr/bin`, run `dist/splash/install.sh`, and then:
@@ -119,6 +128,8 @@ Up and Down on the lock screen select somebody else, Enter goes there: to their 
 they have none. Escape on that one goes back. With the theme `mac` a click on the picture shows everybody, and
 a click on somebody goes there. Passwords are only ever typed into a program of the user they belong to,
 or into the login screen: your lock screen never sees the ones of others.
+
+<p align="center"><img src="docs/media/switch.webp" width="800" alt="On the lock screen of Alice a click on her picture shows everybody side by side. A click on Bob leads to a login screen that asks for his password, and that to his own desktop."></p>
 
 It works by starting a second greetd on another virtual terminal, with the config of the first one. Set
 `switch_user = false` in `[lock]` to turn it off, and leave the unit and the polkit rule out.
@@ -164,6 +175,10 @@ config itself has.
   the screen, scroll with the wheel, the keys or the arrows at the ends. The login screen starts with them, and has
   buttons to suspend, restart and turn off. It looks best with the font Inter (`inter-font` on Arch); without it the
   default font takes its place.
+
+| `default` | `mac`, with more users than fit |
+|---|---|
+| <img src="docs/media/default.webp" width="400" alt="The lock screen in the theme default: a dark background, a large clock on top, the name of the user below and a field with five dots for what was typed."> | <img src="docs/media/users.webp" width="400" alt="The login screen in the theme mac with fourteen users: seven side by side, those without a picture with the first letter of their name, and an arrow at both ends."> |
 
 Pictures of the users are PNG, JPEG or WebP files in `/var/lib/AccountsService/icons/`, by the login name and without an
 extension. The settings of GNOME and KDE put them there, or you do:
