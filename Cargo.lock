@@ -290,6 +290,7 @@ dependencies = [
 name = "greetlock"
 version = "0.1.0"
 dependencies = [
+ "greetlock-bench",
  "greetlock-bus",
  "greetlock-display",
  "greetlock-fontconfig",
@@ -313,6 +314,19 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-wlr",
  "zeroize",
+]
+
+[[package]]
+name = "greetlock-bench"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "rustix",
+ "tracing-subscriber",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
 ]
 
 [[package]]
@@ -428,8 +442,10 @@ dependencies = [
 name = "greetlock-splash"
 version = "0.1.0"
 dependencies = [
+ "greetlock-bench",
  "greetlock-bus",
  "greetlock-display",
+ "greetlock-fontconfig",
  "greetlock-keys",
  "greetlock-os",
  "greetlock-render",

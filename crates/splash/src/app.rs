@@ -1,7 +1,7 @@
 //! The splash: one loop around the displays, the keyboards, who asks for a password, and who tells it something.
 
 mod asking;
-mod log;
+pub mod log;
 mod news;
 mod requests;
 
@@ -13,11 +13,12 @@ use std::time::{Duration, Instant};
 use greetlock_display::{Action, Cards, Devices, Event, Open, Scales, Uevents};
 use greetlock_keys::{Key, Keys};
 use greetlock_os::LocalTime;
+use greetlock_os::mailbox::{Inbox, Mailbox};
 use greetlock_os::process;
 use greetlock_render::cpu::Painter;
 use greetlock_render::text::Fonts;
-use greetlock_scene::config::{self, Config, Mode, Stage};
-use greetlock_scene::images::Images;
+use greetlock_scene::config::{self, Config, Mode, SCREENSHOT, Stage};
+use greetlock_scene::images::{Decoded, Images};
 use greetlock_scene::manifest::{self, Manifest};
 use greetlock_scene::scene::{Field, Motion, OutputName, Scene, State, Status, Tools};
 use greetlock_scene::template::Variables;
@@ -42,12 +43,23 @@ const TERMINAL: u32 = 63;
 /// How long a desktop may take to let go of the screen.
 const PATIENCE: Duration = Duration::from_secs(2);
 
+/// Without its pictures the splash is there after this, and they come later.
+const PICTURES: Duration = Duration::from_secs(1);
+
 /// What systemd takes this signal for.
 const POWER_OFF: i32 = 4;
 
 struct View {
     scene: Scene,
     drawn: Option<Instant>,
+}
+
+/// What is on a new display.
+fn view(config: &Rc<Config>) -> impl FnMut(&OutputName) -> View {
+    |output| View {
+        scene: Scene::new(config, Mode::Splash, output),
+        drawn: None,
+    }
 }
 
 pub struct App {
@@ -76,11 +88,16 @@ pub struct App {
     reveal: bool,
     /// The journal is on the screen
     log: Option<Journal>,
+    lines: log::Lines,
     state: State,
     /// When a failure has been shown long enough
     failed_until: Option<Instant>,
     fonts: Fonts,
     images: Images,
+    /// Those that were read
+    pictures: Inbox<Decoded>,
+    /// Nothing is drawn until all of them are there, but no longer than this
+    patience: Instant,
     painter: Painter,
     phase: Phase,
 }
@@ -120,8 +137,9 @@ impl App {
         let devices = Rc::new(Devices::new()?);
         let mut times = Times::default();
         times.learn(Path::new(times::FILE));
+        let (mailbox, pictures) = Mailbox::new()?;
         let mut app = Self {
-            cards: Cards::new(devices.clone(), scales),
+            cards: Cards::new(devices.clone(), scales)?,
             keyboards: Keyboards::new(devices.clone(), keys),
             uevents,
             control,
@@ -138,6 +156,7 @@ impl App {
             secret: Secret::new(),
             reveal: false,
             log: None,
+            lines: log::Lines::default(),
             state: State {
                 variables: Variables::default(),
                 commands: vec![String::new(); config.label.len()],
@@ -154,19 +173,27 @@ impl App {
             },
             failed_until: None,
             fonts: Fonts::new(manifest::find),
-            images: Images::waiting(&config.general, root.into()),
+            images: Images::within(&config.general, root.into(), move |decoded| {
+                mailbox.send(decoded);
+            }),
+            pictures,
+            patience: Instant::now() + PICTURES,
             painter: Painter::default(),
             phase: Phase::Shown,
             config,
         };
+        app.read_pictures();
         if shutdown.is_some() {
             take_screen(&devices)?;
         }
-        app.find_displays(None);
+        app.find_displays();
         app.keys_changed();
         app.next_prompt();
         if shutdown.is_some() {
             // What was on the screen until now may go once this is there
+            while app.is_waiting(Instant::now()) {
+                app.wait()?;
+            }
             app.show_news(Instant::now());
             app.draw();
         }
@@ -197,6 +224,8 @@ impl App {
             PollFd::new(&self.uevents, events),
             PollFd::new(&self.prompts, events),
             PollFd::new(&self.control, events),
+            PollFd::from_borrowed_fd(self.pictures.fd(), events),
+            PollFd::from_borrowed_fd(self.cards.answers(), events),
         ];
         fds.extend(self.systemd.poll_fds());
         let first_journal = fds.len();
@@ -249,12 +278,22 @@ impl App {
         if (first_journal..first_card).any(is_ready) {
             self.read_journals();
         }
+        if is_ready(3) {
+            while let Some(decoded) = self.pictures.next() {
+                self.images.loaded(decoded);
+                self.redraw();
+            }
+        }
+        if is_ready(4) {
+            let active = self.phase == Phase::Shown;
+            self.cards.answered(active, &mut view(&self.config));
+        }
         if is_ready(1) {
             self.next_prompt();
         }
         // Before the requests, which depend on it
-        if is_ready(3)
-            || is_ready(4)
+        if is_ready(5)
+            || is_ready(6)
             || self
                 .systemd
                 .next_wake()
@@ -282,6 +321,7 @@ impl App {
         if self.phase != Phase::Shown {
             return news;
         }
+        let waiting = self.is_waiting(now);
         let failure = self
             .failed_until
             .map(|at| at.saturating_duration_since(now));
@@ -292,6 +332,9 @@ impl App {
             let clock = screen.content.scene.next_change(time);
             let frame = screen.is_ready().then(|| {
                 let drawn = screen.content.drawn;
+                if waiting {
+                    return self.patience.saturating_duration_since(now);
+                }
                 drawn.map_or(Duration::ZERO, |at| {
                     (at + FRAME).saturating_duration_since(now)
                 })
@@ -333,8 +376,31 @@ impl App {
         }
     }
 
+    /// Starts to read all that may be needed, also later: a question must not wait for its icon.
+    fn read_pictures(&mut self) {
+        let config = self.config.clone();
+        let mode = Mode::Splash;
+        let backgrounds = config.background.iter().filter(|b| b.mode.includes(&mode));
+        for path in backgrounds.filter_map(|b| b.path.as_deref()) {
+            if path != SCREENSHOT {
+                self.images.get(path);
+            }
+        }
+        for image in config.image.iter().filter(|i| i.mode.includes(&mode)) {
+            let path = image.path.replace("{user}", &self.state.variables.user);
+            self.images.get(&path);
+        }
+    }
+
+    fn is_waiting(&self, now: Instant) -> bool {
+        now < self.patience && self.images.are_loading()
+    }
+
     fn draw(&mut self) {
         let now = Instant::now();
+        if self.is_waiting(now) {
+            return;
+        }
         for card in &mut self.cards.cards {
             for index in 0..card.screens.len() {
                 let Some(screen) = card.screens.get_mut(index) else {
@@ -352,7 +418,10 @@ impl App {
                     now,
                 };
                 let ops = match &self.log {
-                    Some(log) => log::draw(log, &self.state, screen.size, tools.fonts),
+                    Some(log) => {
+                        let lines = &mut self.lines;
+                        log::draw(log, &self.state, screen.size, tools.fonts, lines)
+                    }
                     None => screen
                         .content
                         .scene
@@ -371,17 +440,8 @@ impl App {
         }
     }
 
-    /// All of them, or one card.
-    fn find_displays(&mut self, card: Option<&str>) {
-        let config = &self.config;
-        let mut view = |output: &OutputName| View {
-            scene: Scene::new(config, Mode::Splash, output),
-            drawn: None,
-        };
-        match card {
-            Some(name) => self.cards.look(name, &mut view),
-            None => self.cards.find(&mut view),
-        }
+    fn find_displays(&mut self) {
+        self.cards.find(&mut view(&self.config));
     }
 
     fn device(&mut self, event: Event) {
@@ -391,7 +451,7 @@ impl App {
         }
         match event {
             Event::Lost => {
-                self.find_displays(None);
+                self.find_displays();
                 self.keyboards.find();
             }
             Event::Device {
@@ -400,7 +460,7 @@ impl App {
                 name,
             } => match (subsystem.as_str(), action) {
                 ("drm", Action::Remove) => self.cards.remove(&name),
-                ("drm", _) => self.find_displays(Some(&name)),
+                ("drm", _) => self.cards.ask(&name),
                 ("input", Action::Add) => self.keyboards.add(&name),
                 ("input", Action::Remove) => self.keyboards.remove(&name),
                 _ => {}
@@ -460,6 +520,7 @@ impl App {
                     Some(_) => None,
                     None => Journal::follow(),
                 };
+                self.lines = log::Lines::default();
                 return self.redraw();
             }
             Key::Tab => {

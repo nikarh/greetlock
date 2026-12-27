@@ -52,10 +52,12 @@ pub struct Inbox<T> {
 }
 
 impl<T> Inbox<T> {
+    #[must_use]
     pub fn fd(&self) -> BorrowedFd<'_> {
         self.wake.as_fd()
     }
 
+    #[must_use]
     pub fn next(&self) -> Option<T> {
         let mut count = [0; 8];
         let _ = rustix::io::read(&*self.wake, &mut count);

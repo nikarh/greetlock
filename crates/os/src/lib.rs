@@ -5,6 +5,7 @@ pub mod accounts;
 pub mod console;
 pub mod files;
 pub mod input;
+pub mod mailbox;
 pub mod power;
 pub mod process;
 pub mod screen;

@@ -11,7 +11,7 @@ use cosmic_text::{
 };
 use zeroize::Zeroize;
 
-use super::{Bitmap, Pixels};
+use super::{Bitmap, Pixels, parallel, to_byte};
 use crate::style::{Align, Color};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -292,41 +292,60 @@ impl Canvas {
         let pixels = self.pixels.as_chunks_mut::<4>().0;
         if let Some(pixel) = pixels.get_mut(y * self.width + x) {
             add_below(&mut source, *pixel);
-            *pixel = source.map(to_byte);
+            *pixel = source.map(part_to_byte);
         }
     }
 
     fn add_shadow(&mut self, shadow: Shadow) {
+        let width = self.width;
         let pixels = self.pixels.as_chunks_mut::<4>().0;
         let mut alpha = vec![0.0; pixels.len()];
+        // How far it is to the right and down. What would be outside is left out
         let (dx, dy) = (shadow.x.round() as isize, shadow.y.round() as isize);
-        for (i, pixel) in pixels.iter().enumerate() {
-            let x = (i % self.width) as isize + dx;
-            let y = (i / self.width) as isize + dy;
-            if pixel[3] > 0
-                && (0..self.width as isize).contains(&x)
-                && let Some(alpha) = usize::try_from(y)
-                    .ok()
-                    .and_then(|y| alpha.get_mut(y * self.width + x as usize))
-            {
+        let ahead = |by: isize| usize::try_from(by).unwrap_or(0);
+        let rows = pixels.chunks_exact(width).skip(ahead(-dy));
+        for (from, to) in rows.zip(alpha.chunks_exact_mut(width).skip(ahead(dy))) {
+            let from = from.iter().skip(ahead(-dx));
+            for (pixel, alpha) in from.zip(to.iter_mut().skip(ahead(dx))) {
                 *alpha = f32::from(pixel[3]) / 255.0;
             }
         }
-        // Three boxes come close to a Gaussian
         let radius = (shadow.size / 2.0).round() as usize;
-        for _ in 0..3 {
-            alpha = blur_transposed(&alpha, self.width, radius);
-            alpha = blur_transposed(&alpha, self.height, radius);
+        let mut other = vec![0.0; alpha.len()];
+        for length in [width, self.height] {
+            blur_turned(&alpha, &mut other, length, radius);
+            std::mem::swap(&mut alpha, &mut other);
         }
         let color = shadow.color;
-        for (pixel, alpha) in pixels.iter_mut().zip(alpha) {
-            let alpha = alpha * color.a;
-            let shadow = [color.r, color.g, color.b, 1.0].map(|c| to_byte(c * alpha));
-            let mut above = pixel.map(|c| f32::from(c) / 255.0);
-            add_below(&mut above, shadow);
-            *pixel = above.map(to_byte);
-        }
+        let rows = width * 16;
+        parallel::in_parts(
+            pixels,
+            rows,
+            parallel::threads_for(alpha.len() / 2),
+            |i, pixels| {
+                let alpha = alpha.iter().skip(i * rows);
+                for (pixel, alpha) in pixels.iter_mut().zip(alpha) {
+                    let alpha = alpha * color.a;
+                    let shadow = [color.r, color.g, color.b, 1.0].map(|c| part_to_byte(c * alpha));
+                    *pixel = match pixel[3] {
+                        // Most of them
+                        0 => shadow,
+                        255 => *pixel,
+                        _ => {
+                            let mut above = pixel.map(|c| f32::from(c) / 255.0);
+                            add_below(&mut above, shadow);
+                            above.map(part_to_byte)
+                        }
+                    };
+                }
+            },
+        );
     }
+}
+
+/// Of what is between 0 and 1, or a tiny bit more.
+fn part_to_byte(channel: f32) -> u8 {
+    to_byte(channel.min(1.0) * 255.0)
 }
 
 fn add_below(above: &mut [f32; 4], below: [u8; 4]) {
@@ -336,26 +355,55 @@ fn add_below(above: &mut [f32; 4], below: [u8; 4]) {
     }
 }
 
-fn to_byte(channel: f32) -> u8 {
-    (channel.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+/// Blurs up and down, and swaps rows and columns, so doing it twice blurs in both directions. In strips that are independent
+/// of each other, and small enough for the caches.
+fn blur_turned(values: &[f32], out: &mut [f32], width: usize, radius: usize) {
+    const STRIP: usize = 32;
+    let height = values.len() / width.max(1);
+    let threads = parallel::threads_for(values.len());
+    parallel::in_parts(out, height * STRIP, threads, |i, out| {
+        let first = i * STRIP;
+        let strip = out.len() / height.max(1);
+        let rows = values.chunks_exact(width.max(1));
+        let mut from: Vec<f32> = rows
+            .flat_map(|row| row.get(first..first + strip).unwrap_or_default())
+            .copied()
+            .collect();
+        let mut to = vec![0.0; from.len()];
+        // Three boxes come close to a Gaussian
+        for _ in 0..3 {
+            blur_down(&from, &mut to, strip, radius);
+            std::mem::swap(&mut from, &mut to);
+        }
+        parallel::transpose(&from, out, strip, 1);
+    });
 }
 
-fn blur_transposed(values: &[f32], width: usize, radius: usize) -> Vec<f32> {
-    let height = values.len() / width.max(1);
-    let mut out = vec![0.0; values.len()];
-    for (y, row) in values.chunks_exact(width).enumerate() {
-        let mut sum: f32 = row.iter().take(radius).sum();
-        for x in 0..width {
-            sum += row.get(x + radius).copied().unwrap_or(0.0);
-            if x > radius {
-                sum -= row.get(x - radius - 1).copied().unwrap_or(0.0);
-            }
-            if let Some(out) = out.get_mut(x * height + y) {
-                *out = sum.max(0.0) / (2 * radius + 1) as f32;
-            }
+/// Over so many rows up and down. Beyond the edges is nothing.
+fn blur_down(values: &[f32], out: &mut [f32], width: usize, radius: usize) {
+    let part = 1.0 / (2 * radius + 1) as f32;
+    let row = |y: usize| {
+        let start = y * width;
+        values.get(start..start + width).unwrap_or_default()
+    };
+    let mut sums = vec![0.0; width];
+    let add = |sums: &mut [f32], y: usize, times: f32| {
+        for (sum, value) in sums.iter_mut().zip(row(y)) {
+            *sum += value * times;
+        }
+    };
+    for y in 0..radius {
+        add(&mut sums, y, 1.0);
+    }
+    for (y, out) in out.chunks_exact_mut(width).enumerate() {
+        add(&mut sums, y + radius, 1.0);
+        if y > radius {
+            add(&mut sums, y - radius - 1, -1.0);
+        }
+        for (out, sum) in out.iter_mut().zip(&sums) {
+            *out = sum.max(0.0) * part;
         }
     }
-    out
 }
 
 impl From<Canvas> for Bitmap {

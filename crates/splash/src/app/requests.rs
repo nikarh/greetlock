@@ -120,7 +120,7 @@ impl App {
             self.control.for_all = false;
             self.news.over = None;
             self.cards.activate();
-            self.find_displays(None);
+            self.find_displays();
             self.keyboards.find();
             self.keys_changed();
             self.next_prompt();

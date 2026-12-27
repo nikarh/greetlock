@@ -9,9 +9,13 @@ use std::sync::mpsc;
 use greetlock_render::style::Color;
 use greetlock_render::{Bitmap, Pixels, decode, icon::Icon};
 
-use crate::avatars::Avatars;
+use crate::avatars::{self, Avatars};
 use crate::config::General;
 use crate::manifest;
+
+/// In how many sizes the picture of a user is kept: displays of different scales show it in different ones, and a size that
+/// changes goes through many.
+const SIZES: usize = 8;
 
 /// Says that a file was read, or that it can't be.
 pub struct Decoded {
@@ -78,13 +82,15 @@ pub enum Portrait {
 
 enum Face {
     Loading,
-    /// As it was read, and in the size it was drawn in last
-    Ready(Pixels, Option<Rc<Bitmap>>),
+    /// As it was read, and in the sizes it was drawn in last
+    Ready(Pixels, Vec<Rc<Bitmap>>),
     Broken,
 }
 
 enum Image {
     Loading,
+    /// Read, but not shown yet: it takes a while until it can be drawn
+    Arriving(Rc<Bitmap>),
     Ready(Rc<Bitmap>),
     Broken,
 }
@@ -95,6 +101,7 @@ pub struct Images {
     icons: Vec<(Icon, u32, Color, Rc<Bitmap>)>,
     /// Of the pixels of a picture and of a portrait in bytes
     limits: (usize, usize),
+    shows_arriving: bool,
     /// Hands it over right away, or later
     deliver: Box<dyn Fn(Wanted) -> Option<Decoded>>,
 }
@@ -104,16 +111,42 @@ impl Images {
     where
         F: Fn(Decoded) + Clone + Send + 'static,
     {
+        let avatars = Avatars::default();
+        let portrait = move |path: &Path, most| avatars.open(path, most);
+        Self::on_threads(config, PathBuf::from("/"), portrait, deliver)
+    }
+
+    /// Reads them in this directory, which is laid out like `/`, and keeps no copies anywhere.
+    pub fn within<F>(config: &General, root: PathBuf, deliver: F) -> Self
+    where
+        F: Fn(Decoded) + Clone + Send + 'static,
+    {
+        let portrait = |path: &Path, most| {
+            let large = Pixels::open(path, most)?;
+            Ok(large.square(avatars::SIDE))
+        };
+        Self::on_threads(config, root, portrait, deliver)
+    }
+
+    fn on_threads<F>(
+        config: &General,
+        root: PathBuf,
+        portrait: impl Fn(&Path, usize) -> Result<Pixels, decode::Error> + Send + 'static,
+        deliver: F,
+    ) -> Self
+    where
+        F: Fn(Decoded) + Clone + Send + 'static,
+    {
         // One after the other, as there can be many of them
         let (portraits, queue) = mpsc::channel::<Wanted>();
         let deliver_portrait = deliver.clone();
         std::thread::spawn(move || {
-            let avatars = Avatars::default();
             for wanted in queue {
-                deliver_portrait(wanted.read_with(|path, most| avatars.open(path, most)));
+                deliver_portrait(wanted.read_with(&portrait));
             }
         });
-        Self::with(config, move |wanted: Wanted| {
+        Self::with(config, move |mut wanted: Wanted| {
+            wanted.file = manifest::within(&root, &wanted.file);
             if wanted.portrait {
                 let _ = portraits.send(wanted);
             } else {
@@ -130,24 +163,16 @@ impl Images {
             faces: HashMap::new(),
             icons: Vec::new(),
             limits: (config.picture_limit(), config.avatar_limit()),
+            shows_arriving: false,
             deliver: Box::new(deliver),
         }
-    }
-
-    /// Reads them when they are first needed, for where the files are in memory anyway: in this directory, which is laid out
-    /// like `/`.
-    #[must_use]
-    pub fn waiting(config: &General, root: PathBuf) -> Self {
-        Self::with(config, move |mut wanted: Wanted| {
-            wanted.file = manifest::within(&root, &wanted.file);
-            Some(wanted.read())
-        })
     }
 
     /// None until it is there. Starts reading it the first time.
     pub fn get(&mut self, path: &str) -> Option<Rc<Bitmap>> {
         match self.images.get(path) {
             Some(Image::Ready(bitmap)) => Some(bitmap.clone()),
+            Some(Image::Arriving(bitmap)) => self.shows_arriving.then(|| bitmap.clone()),
             Some(Image::Loading | Image::Broken) => None,
             None => {
                 self.images.insert(path.into(), Image::Loading);
@@ -170,9 +195,13 @@ impl Images {
             match self.faces.get_mut(path) {
                 Some(Face::Ready(pixels, drawn)) => {
                     let wanted = size.min(pixels.width);
-                    drawn.take_if(|drawn| drawn.width() != wanted);
-                    let new = || Rc::new(Bitmap::from(pixels.square(wanted)).scaled());
-                    return Portrait::Ready(drawn.get_or_insert_with(new).clone());
+                    if let Some(known) = drawn.iter().find(|drawn| drawn.width() == wanted) {
+                        return Portrait::Ready(known.clone());
+                    }
+                    let new = Rc::new(Bitmap::from(pixels.square(wanted)).scaled());
+                    drawn.truncate(SIZES - 1);
+                    drawn.insert(0, new.clone());
+                    return Portrait::Ready(new);
                 }
                 Some(Face::Loading) => return Portrait::Loading,
                 Some(Face::Broken) | None => {}
@@ -213,7 +242,7 @@ impl Images {
             pixels,
         } = decoded;
         if portrait {
-            let face = pixels.map_or(Face::Broken, |pixels| Face::Ready(pixels, None));
+            let face = pixels.map_or(Face::Broken, |pixels| Face::Ready(pixels, Vec::new()));
             self.faces.insert(path, face);
         } else {
             let image = pixels.map_or(Image::Broken, |pixels| {
@@ -223,9 +252,37 @@ impl Images {
         }
     }
 
+    /// As `loaded`, but nothing shows it before `arrived`. None if there is nothing to do before that.
+    pub fn arrives(&mut self, decoded: Decoded) -> Option<Rc<Bitmap>> {
+        let path = decoded.path.clone();
+        let portrait = decoded.portrait;
+        self.loaded(decoded);
+        let image = self.images.get_mut(&path).filter(|_| !portrait)?;
+        let Image::Ready(bitmap) = image else {
+            return None;
+        };
+        let bitmap = bitmap.clone();
+        *image = Image::Arriving(bitmap.clone());
+        Some(bitmap)
+    }
+
+    /// For who gets them ready: whether they are there already.
+    pub fn show_arriving(&mut self, shown: bool) {
+        self.shows_arriving = shown;
+    }
+
+    pub fn arrived(&mut self) {
+        for image in self.images.values_mut() {
+            if let Image::Arriving(bitmap) = image {
+                *image = Image::Ready(bitmap.clone());
+            }
+        }
+    }
+
     #[must_use]
     pub fn are_loading(&self) -> bool {
-        self.images.values().any(|i| matches!(i, Image::Loading))
+        let is_shown = |i: &Image| !matches!(i, Image::Loading | Image::Arriving(_));
+        !self.images.values().all(is_shown)
             || self.faces.values().any(|f| matches!(f, Face::Loading))
     }
 
@@ -270,6 +327,31 @@ mod tests {
             images.loaded(wanted.read_with(|_, _| panic!("a picture it can't cope with")));
             assert!(!images.are_loading());
         }
+    }
+
+    #[test]
+    fn one_that_arrives_is_shown_once_it_is_ready() {
+        let mut images = Images::for_tests();
+        assert!(images.get("/picture").is_none());
+        let picture = || {
+            wanted(Path::new("/picture"), false).read_with(|_, _| {
+                Ok(Pixels {
+                    width: 1,
+                    height: 1,
+                    data: vec![255; 4],
+                })
+            })
+        };
+        let bitmap = images.arrives(picture()).unwrap();
+        assert!(images.get("/picture").is_none());
+        assert!(images.are_loading());
+        images.show_arriving(true);
+        assert_eq!(images.get("/picture").unwrap().id(), bitmap.id());
+        images.show_arriving(false);
+        assert!(images.get("/picture").is_none());
+        images.arrived();
+        assert_eq!(images.get("/picture").unwrap().id(), bitmap.id());
+        assert!(!images.are_loading());
     }
 
     #[test]

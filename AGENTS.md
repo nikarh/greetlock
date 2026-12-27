@@ -10,6 +10,8 @@ or switching users work: most of it is the way it is for security.
 - Anything that needs root, PAM, logind, greetd or a compositor is only ever run in the VMs of `e2e/`, never on the
   machine itself nor in a container on it. Unit tests are fine anywhere. `mise run e2e`, or `python3 -B e2e/run.py NAME`.
 - A change of what the lock screen does needs a VM test. One of security needs a test that fails without it.
+- A frame of all displays has 11 ms, on the thread that hears the keys: nothing waits there. `mise run bench` after changing
+  what is drawn or how, with nothing else running.
 - `unsafe` only in the crates that are there for a system interface (`os`, `secret`, `pam`, `fontconfig`, `gl`), with a
   comment that says why it is sound. What they offer is safe to call, whatever the caller does. The binary, `render` and
   `bus` forbid it.

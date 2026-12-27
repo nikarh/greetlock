@@ -20,7 +20,8 @@ What is left out on purpose is under [Not there](#not-there).
 systemd (initramfs) ── greetlock-splash.service ── greetlock-splash
 ```
 
-One process, one thread and one loop. It starts in the initramfs, goes along into the real system, and ends when the
+One process and one loop. Only reading pictures and asking for displays, which can take a while, have threads of their own.
+It starts in the initramfs, goes along into the real system, and ends when the
 login screen is there. It isn't started again from the real system: that would let go of the screen in between.
 
 - `SurviveFinalKillSignal=yes` and `IgnoreOnIsolate=yes` keep it alive when systemd changes over.

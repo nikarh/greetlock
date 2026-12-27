@@ -184,6 +184,23 @@ have, and both the kernel and Wayland's `wl_output` pass that on, so the boot sp
 get the same result. The scale of the desktop only decides how large the buffer is. It counts for a display that doesn't
 know its size, such as a virtual one.
 
+Everything that a frame needs, for all displays together, has to fit into the time that a display with 90 Hz has for one
+(11.1 ms), also after a pause, when the processor and the graphics card have slowed down. The displays are drawn one after
+the other on the thread that also hears the keys, so nothing there may wait: files are read, commands run, and
+displays, `systemd` and PAM asked on threads of their own, which put the answer into a mailbox (`crates/os/src/mailbox.rs`).
+A still screen draws nothing.
+
+- The background is mixed on the graphics card. Without one it is worked out once per size, on several cores.
+- Without a graphics card only what differs from the last picture in the same buffer is drawn again, row by row.
+- The first picture of a display that is plugged in while the screen is locked is prepared before the compositor asks for it.
+- A picture that was not read in time, as the disk was slow, goes to the graphics card part by part, is made ready for one
+  display after the other, and only then it is shown.
+
+`mise run bench` measures all of this with the same code as the lock screen, the login screen and the splash have, and fails
+if a frame takes longer. The other end of the lock screen's connection is a part of a compositor
+(`crates/bench/src/stub.rs`) that takes the pictures and shows them nowhere. CI only checks that the benchmarks run: how long
+something takes there says nothing.
+
 ## Limits
 
 Programs that run as the user are not kept out by a lock screen: they can read the desktop, replace what the lock key
@@ -213,6 +230,7 @@ The binary is the package at the root: the processes, the lock and the users. Be
 | `scene` | The config, and what is on the screen according to it | forbidden |
 | `keys` | What the keys of a keyboard mean, over xkbcommon | forbidden |
 | `bus` | Calls and signals on the system bus, over libdbus | forbidden |
+| `bench` | What the benchmarks share, only built for them | forbidden |
 | `display` | Drawing on the displays without a compositor, and finding them | forbidden |
 | `splash` | The boot splash, a program of its own: [boot-splash.md](boot-splash.md) | forbidden |
 

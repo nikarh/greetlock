@@ -1,5 +1,7 @@
 //! In front of a compositor: a Wayland client that covers all outputs, and draws with the GPU.
 
+#[cfg(test)]
+mod bench;
 mod capture;
 mod seat;
 mod shm;
@@ -12,7 +14,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use greetlock_gl::Gl;
 use greetlock_os::LocalTime;
@@ -50,18 +52,31 @@ use crate::auth::fingerprint;
 use crate::login1;
 use crate::mailbox::{Inbox, Mailbox};
 use greetlock_scene::config::{Action, Config, Fade, Mode, Renderer};
+use greetlock_scene::images::Decoded;
 use greetlock_scene::physical;
 use greetlock_scene::scene::{OutputName, Scene, Size};
 
 const CAPTURE_TIMEOUT: Duration = Duration::from_millis(300);
 /// After the lock and the fade, for outputs that don't show anything.
 const SHOWN_TIMEOUT: Duration = Duration::from_millis(1500);
+/// To say whether a file has changed, which takes no time unless its disk hangs.
+const FILES_TIMEOUT: Duration = Duration::from_millis(100);
+
 /// For the compositor to draw a frame with the transparent pixels.
 const PRELOCK_TIMEOUT: Duration = Duration::from_millis(50);
 
 enum Painter {
     Gl(Box<Gl>),
     Cpu(cpu::Painter),
+}
+
+/// What has to be done before pictures can be shown that weren't there in time.
+#[derive(Default)]
+struct Arriving {
+    /// Still to be uploaded
+    pictures: Vec<Rc<Bitmap>>,
+    /// To make them ready for
+    displays: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -167,6 +182,7 @@ pub struct App {
     /// Of a login screen that is a window
     window_size: (u32, u32),
     painter: Painter,
+    arriving: Option<Arriving>,
     repeat: Option<Repeat>,
     /// Tells logind whether the session is locked
     hint: Option<(mpsc::Sender<bool>, JoinHandle<()>)>,
@@ -178,7 +194,7 @@ pub struct Ui {
     queue: EventQueue<App>,
     inbox: Inbox<Message>,
     listener: Option<UnixListener>,
-    files: Vec<(PathBuf, Option<SystemTime>)>,
+    files: Option<Watched>,
     app: App,
 }
 
@@ -214,6 +230,17 @@ impl Ui {
         if let Ok(compositor) = process::peer_pid(connection.as_fd()) {
             (options.progress)(Progress::Connected(compositor));
         }
+        Self::on(connection, mode, options, people, auth, (mailbox, inbox))
+    }
+
+    fn on(
+        connection: Connection,
+        mode: Mode,
+        options: Options,
+        people: People,
+        auth: Auth,
+        (mailbox, inbox): (Mailbox<Message>, Inbox<Message>),
+    ) -> Result<Self, Error> {
         let mut queue = connection.new_event_queue();
         let qh = queue.handle();
         let _registry = connection.display().get_registry(&qh, ());
@@ -236,6 +263,7 @@ impl Ui {
             lock: None,
             window_size: (0, 0),
             painter: Painter::Cpu(cpu::Painter::default()),
+            arriving: None,
             repeat: None,
             hint: None,
             qh,
@@ -250,16 +278,14 @@ impl Ui {
         if let Some(listener) = &listener {
             listener.set_nonblocking(true)?;
         }
-        let files = options.files.into_iter().map(|file| {
-            let modified = modified(&file);
-            (file, modified)
-        });
+        // Who locks right away has just read them
+        let files = options.waits.then(|| Watched::new(options.files));
         let mut ui = Self {
             connection,
             queue,
             inbox,
             listener,
-            files: files.collect(),
+            files,
             app,
         };
         ui.app.core.start_commands();
@@ -290,11 +316,7 @@ impl Ui {
             let deadline = self.app.deadline(Instant::now());
             self.wait(deadline)?;
             if self.app.core.phase == Phase::Standby && self.is_asked() {
-                if self
-                    .files
-                    .iter()
-                    .any(|(file, then)| modified(file) != *then)
-                {
+                if self.files.as_ref().is_some_and(Watched::have_changed) {
                     return Ok(Exit::LockAgain);
                 }
                 self.begin()?;
@@ -305,6 +327,7 @@ impl Ui {
                 return self.end(exit);
             }
             if self.app.core.phase != Phase::Standby {
+                self.app.take_in(now)?;
                 self.app.render(now, &self.queue.handle())?;
             }
         }
@@ -511,7 +534,10 @@ impl Ui {
         while let Some(message) = self.inbox.next() {
             let warms_up =
                 self.app.core.phase == Phase::Standby && matches!(message, Message::Image(_));
-            self.app.core.message(message);
+            match message {
+                Message::Image(decoded) if self.app.is_shown() => self.app.arrives(decoded),
+                message => self.app.core.message(message),
+            }
             if warms_up && let Err(error) = self.app.warm_up(Instant::now()) {
                 tracing::warn!("{error}");
             }
@@ -529,8 +555,37 @@ impl Ui {
     }
 }
 
-fn modified(file: &PathBuf) -> Option<SystemTime> {
-    std::fs::metadata(file).ok()?.modified().ok()
+/// The files that a lock screen in standby was made from. A thread looks at them: one may be on a disk that doesn't answer,
+/// and that must not keep the screen from locking.
+struct Watched {
+    ask: mpsc::Sender<()>,
+    changed: mpsc::Receiver<bool>,
+}
+
+impl Watched {
+    fn new(files: Vec<PathBuf>) -> Self {
+        let (ask, asked) = mpsc::channel();
+        let (answer, changed) = mpsc::channel();
+        std::thread::spawn(move || {
+            let modified = |file: &PathBuf| std::fs::metadata(file).ok()?.modified().ok();
+            let times = || files.iter().map(modified).collect::<Vec<_>>();
+            let then = times();
+            for () in asked {
+                let _ = answer.send(times() != then);
+            }
+        });
+        Self { ask, changed }
+    }
+
+    fn have_changed(&self) -> bool {
+        let _ = self.ask.send(());
+        self.changed
+            .recv_timeout(FILES_TIMEOUT)
+            .unwrap_or_else(|_| {
+                tracing::warn!("a disk doesn't answer: locking with what was read before");
+                false
+            })
+    }
 }
 
 impl App {
@@ -603,8 +658,23 @@ impl App {
         let repeat = self.repeat.as_ref().map(|r| r.next);
         let views = self.outputs.iter().filter_map(|o| o.view.as_ref());
         let background = views.filter_map(View::next_background).min();
-        let times = [self.core.deadline(), shown, repeat, background];
+        let arriving = self.arriving.as_ref().map(|_| now);
+        let times = [self.core.deadline(), shown, repeat, background, arriving];
         times.into_iter().flatten().min()
+    }
+
+    fn is_shown(&self) -> bool {
+        self.outputs.iter().any(|o| o.view.is_some())
+    }
+
+    fn arrives(&mut self, decoded: Decoded) {
+        let Some(bitmap) = self.core.images.arrives(decoded) else {
+            self.core.redraw();
+            return;
+        };
+        let arriving = self.arriving.get_or_insert_default();
+        arriving.pictures.push(bitmap);
+        arriving.displays = self.outputs.iter().map(|o| o.id).collect();
     }
 
     fn tick(&mut self, now: Instant) {
@@ -771,7 +841,7 @@ impl Dispatch<WlOutput, u32> for App {
         _: &WlOutput,
         event: wl_output::Event,
         id: &u32,
-        _: &Connection,
+        connection: &Connection,
         qh: &QueueHandle<Self>,
     ) {
         let Some(output) = app.outputs.iter_mut().find(|o| o.id == *id) else {
@@ -809,6 +879,11 @@ impl Dispatch<WlOutput, u32> for App {
                 // Plugged in while locked
                 if first && app.lock.is_some() {
                     app.show_on_lock(*id, qh);
+                    // The compositor has something to do meanwhile
+                    let _ = connection.flush();
+                    if let Err(error) = app.prepare_view(*id, Instant::now()) {
+                        tracing::warn!("can't draw ahead for a new display: {error}");
+                    }
                 } else if first && !app.core.is_lock() && app.core.phase == Phase::Locked {
                     app.show_greeter(*id, qh);
                 }

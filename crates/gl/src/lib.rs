@@ -16,7 +16,7 @@ use std::rc::{Rc, Weak};
 
 use glow::HasContext;
 use greetlock_render::style::{Blur, Color, Gradient};
-use greetlock_render::{Bitmap, Error, Memory, Op, Rect, Shader, to_oklab};
+use greetlock_render::{Bitmap, Colors, Error, Memory, Op, Pixels, Rect, Shader, to_oklab};
 use khronos_egl as egl;
 
 use wayland_client::protocol::wl_surface::WlSurface;
@@ -35,8 +35,13 @@ pub struct Gl {
     blur_down: Program,
     blur_up: Program,
     blur_finish: Program,
+    colors: Program,
     textures: HashMap<u64, Texture>,
+    /// How many rows of the last one are there already
+    uploading: Option<(Texture, u32)>,
     blurred: HashMap<(u64, u32, u32), BlurredImage>,
+    /// By where the colors are in memory, and the size
+    mixed: HashMap<(*const Colors, u32, u32), MixedColors>,
     /// Of backgrounds. None: it doesn't work
     shaders: Vec<(Rc<Shader>, Option<Rc<Program>>)>,
     /// What backgrounds that aren't drawn in full resolution are drawn on, by their size
@@ -154,6 +159,9 @@ impl Drop for Window {
     }
 }
 
+/// How much of a large image is uploaded at once, in bytes.
+const PART: usize = 8 << 20;
+
 struct Texture {
     of: Weak<Bitmap>,
     texture: glow::Texture,
@@ -164,6 +172,14 @@ struct BlurredImage {
     blur: Blur,
     texture: glow::Texture,
 }
+
+struct MixedColors {
+    of: Weak<Colors>,
+    texture: glow::Texture,
+}
+
+/// How many lights a background can have, more are drawn without the GPU.
+const GLOWS: usize = 32;
 
 struct Program {
     program: glow::Program,
@@ -207,6 +223,7 @@ const FUNCTIONS: &[&str] = &[
     "Scissor",
     "ShaderSource",
     "TexImage2D",
+    "TexSubImage2D",
     "TexParameteri",
     "Uniform1f",
     "Uniform1i",
@@ -294,6 +311,21 @@ impl Gl {
                     include_str!("shaders/blur_finish.frag"),
                     &["image", "noise", "brightness"],
                 )?,
+                colors: program(
+                    &format!(
+                        "#define GLOWS {GLOWS}\n{}",
+                        include_str!("shaders/colors.frag")
+                    ),
+                    &[
+                        "gradient",
+                        "stops",
+                        "direction",
+                        "places",
+                        "lights",
+                        "count",
+                        "high",
+                    ],
+                )?,
                 max_texture: gl
                     .get_parameter_i32(glow::MAX_TEXTURE_SIZE)
                     .try_into()
@@ -301,7 +333,9 @@ impl Gl {
                 display: Rc::new(display),
                 gl,
                 textures: HashMap::new(),
+                uploading: None,
                 blurred: HashMap::new(),
+                mixed: HashMap::new(),
                 shaders: Vec::new(),
                 canvases: HashMap::new(),
             };
@@ -394,7 +428,9 @@ impl Gl {
     /// Does what is slow about these ahead of time: uploads the images and blurs them.
     pub fn prepare(&mut self, size: (u32, u32), ops: &[Op]) -> Result<(), Error> {
         self.display.current(None)?;
-        for op in ops {
+        // As in `draw`
+        let covered = ops.iter().rposition(|op| self.is_shader(op));
+        for op in ops.iter().skip(covered.unwrap_or(0)) {
             // SAFETY: the context was made current above.
             unsafe {
                 match op {
@@ -403,6 +439,9 @@ impl Gl {
                     }
                     Op::Blurred { bitmap, blur } => {
                         self.blurred(bitmap, blur, size)?;
+                    }
+                    Op::Colors(colors) => {
+                        self.mixed(colors, size)?;
                     }
                     Op::Shader { shader, .. } => {
                         self.shader(shader);
@@ -413,6 +452,77 @@ impl Gl {
         }
         self.flush();
         Ok(())
+    }
+
+    /// Uploads a part of an image, for one that is large and there only now. Whether that was the last one.
+    pub fn upload(&mut self, bitmap: &Rc<Bitmap>) -> Result<bool, Error> {
+        let (width, height) = (bitmap.width(), bitmap.height());
+        let known = self.textures.contains_key(&bitmap.id());
+        if known || width.max(height) > self.max_texture || bitmap.pixels().is_empty() {
+            return Ok(true);
+        }
+        self.display.current(None)?;
+        let this = |(texture, _): &(Texture, u32)| texture.of.as_ptr() == Rc::as_ptr(bitmap);
+        let (texture, row) = if let Some(started) = self.uploading.take().filter(this) {
+            started
+        } else {
+            // SAFETY: the context is current.
+            let texture = unsafe { self.new_texture((width, height), None)? };
+            let of = Rc::downgrade(bitmap);
+            (Texture { of, texture }, 0)
+        };
+        let row_length = width as usize * 4;
+        let rows = (PART / row_length.max(1)).max(1) as u32;
+        let rows = rows.min(height - row);
+        if rows > 0 {
+            let start = row as usize * row_length;
+            let pixels = bitmap.pixels();
+            let part = pixels.get(start..start + rows as usize * row_length);
+            let part = part.ok_or_else(|| Error("an image without its pixels".into()))?;
+            // SAFETY: the context is current, and the part has as many bytes as its size says.
+            unsafe {
+                self.gl
+                    .bind_texture(glow::TEXTURE_2D, Some(texture.texture));
+                self.gl.tex_sub_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    0,
+                    row.cast_signed(),
+                    width.cast_signed(),
+                    rows.cast_signed(),
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(Some(part)),
+                );
+            }
+            self.flush();
+            self.uploading = Some((texture, row + rows));
+            return Ok(false);
+        }
+        // SAFETY: the context is current.
+        unsafe {
+            self.gl
+                .bind_texture(glow::TEXTURE_2D, Some(texture.texture));
+            self.uploaded(bitmap);
+        }
+        self.flush();
+        self.textures.insert(bitmap.id(), texture);
+        Ok(true)
+    }
+
+    /// Once the bound texture has all pixels of the image.
+    unsafe fn uploaded(&self, bitmap: &Bitmap) {
+        // Otherwise a large wallpaper flickers and looks jagged on a small screen
+        if bitmap.is_scaled() {
+            let filter = glow::LINEAR_MIPMAP_LINEAR.cast_signed();
+            // SAFETY: the context is current, says the caller.
+            unsafe {
+                self.gl.generate_mipmap(glow::TEXTURE_2D);
+                self.gl
+                    .tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, filter);
+            }
+        }
+        bitmap.forget_pixels();
     }
 
     fn forget_unused(&mut self) {
@@ -430,6 +540,14 @@ impl Gl {
             if !used {
                 // SAFETY: as above.
                 unsafe { gl.delete_texture(image.texture) };
+            }
+            used
+        });
+        self.mixed.retain(|_, colors| {
+            let used = colors.of.strong_count() > 0;
+            if !used {
+                // SAFETY: as above.
+                unsafe { gl.delete_texture(colors.texture) };
             }
             used
         });
@@ -479,6 +597,11 @@ impl Gl {
                 } => self.draw_shader(size, shader, *seconds, *resolution)?,
                 Op::Blurred { bitmap, blur } => {
                     let texture = self.blurred(bitmap, blur, size)?;
+                    let screen = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
+                    self.draw_image(size, texture, screen, 0.0, 1.0);
+                }
+                Op::Colors(colors) => {
+                    let texture = self.mixed(colors, size)?;
                     let screen = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
                     self.draw_image(size, texture, screen, 0.0, 1.0);
                 }
@@ -686,14 +809,9 @@ impl Gl {
             } else {
                 self.new_texture((width, height), Some(&bitmap.pixels()))?
             };
-            // Otherwise a large wallpaper flickers and looks jagged on a small screen
-            if bitmap.is_scaled() {
-                self.gl.generate_mipmap(glow::TEXTURE_2D);
-                set(glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR);
-            }
+            self.uploaded(bitmap);
             texture
         };
-        bitmap.forget_pixels();
         self.textures.insert(
             bitmap.id(),
             Texture {
@@ -739,6 +857,106 @@ impl Gl {
                 glow::PixelUnpackData::Slice(pixels),
             );
             Ok(texture)
+        }
+    }
+
+    /// Mixes them once and keeps the result.
+    unsafe fn mixed(
+        &mut self,
+        colors: &Rc<Colors>,
+        size: (u32, u32),
+    ) -> Result<glow::Texture, Error> {
+        let key = (Rc::as_ptr(colors), size.0, size.1);
+        if let Some(mixed) = self.mixed.get(&key) {
+            return Ok(mixed.texture);
+        }
+        // SAFETY: the context is current.
+        let texture = unsafe {
+            if colors.glow.len() <= GLOWS {
+                let texture = self.new_texture(size, None)?;
+                self.draw_on(texture, size, || self.mix(colors, size))?;
+                texture
+            } else {
+                let pixels = Pixels::gradient(size, &colors.gradient, &colors.glow);
+                self.new_texture(size, Some(&pixels.data))?
+            }
+        };
+        let of = Rc::downgrade(colors);
+        self.mixed.insert(key, MixedColors { of, texture });
+        Ok(texture)
+    }
+
+    /// Draws with `f` on a texture of ours instead of the window.
+    unsafe fn draw_on(
+        &self,
+        texture: glow::Texture,
+        size: (u32, u32),
+        f: impl FnOnce(),
+    ) -> Result<(), Error> {
+        let gl = &self.gl;
+        // SAFETY: the context is current. The default framebuffer is bound again at the end, also after errors.
+        unsafe {
+            let framebuffer = gl
+                .create_framebuffer()
+                .map_err(|e| fail("framebuffer", e))?;
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+            gl.framebuffer_texture_2d(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(texture),
+                0,
+            );
+            let complete =
+                gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
+            if complete {
+                self.viewport(size);
+                f();
+            }
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.delete_framebuffer(framebuffer);
+            complete
+                .then_some(())
+                .ok_or_else(|| Error("can't draw into a texture".into()))
+        }
+    }
+
+    /// All of what is drawn on, as `Pixels::gradient` does.
+    unsafe fn mix(&self, colors: &Colors, size: (u32, u32)) {
+        let (gl, program) = (&self.gl, &self.colors);
+        let mut stops = [[0.0; 4]; Gradient::MAX];
+        let count = colors.gradient.colors().len().max(1);
+        for (stop, color) in stops.iter_mut().zip(colors.gradient.colors()) {
+            *stop = to_oklab(*color);
+        }
+        let (sin, cos) = colors.gradient.angle.to_radians().sin_cos();
+        let length = cos.abs() + sin.abs();
+        let places = colors.glow.iter().map(|glow| {
+            [
+                glow.x / 100.0,
+                glow.y / 100.0,
+                (glow.size / 100.0).max(0.001),
+                0.0,
+            ]
+        });
+        let places: Vec<[f32; 4]> = places.collect();
+        let lights: Vec<_> = colors
+            .glow
+            .iter()
+            .map(|glow| to_oklab(glow.color))
+            .collect();
+        // SAFETY: the context is current. The arrays are no longer than those of the program.
+        unsafe {
+            program.start(gl);
+            gl.uniform_4_f32_slice(program.at("gradient"), stops.as_flattened());
+            gl.uniform_1_i32(program.at("stops"), count as i32);
+            gl.uniform_2_f32(program.at("direction"), cos / length, sin / length);
+            gl.uniform_4_f32_slice(program.at("places"), places.as_flattened());
+            gl.uniform_4_f32_slice(program.at("lights"), lights.as_flattened());
+            gl.uniform_1_i32(program.at("count"), colors.glow.len() as i32);
+            gl.uniform_1_f32(program.at("high"), size.1 as f32 / size.0 as f32);
+            let screen = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
+            program.draw(gl, size, screen, 0.0, false);
         }
     }
 
@@ -824,8 +1042,14 @@ impl Gl {
                 return Err(Error("can't draw into a texture".into()));
             }
 
-            // Each pass halves (doubles) the part of the texture that is used
+            // Each pass halves (doubles) the part of the texture that is used. No more than that is drawn
             let passes = blur.passes.min(8);
+            let parts = used_parts(size, passes, blur.size);
+            let only = |level: u32| {
+                let (width, height) = parts.get(level as usize).copied().unwrap_or(size);
+                gl.scissor(0, 0, width as i32, height as i32);
+            };
+            gl.enable(glow::SCISSOR_TEST);
             self.blur_down.start(gl);
             gl.uniform_1_f32(self.blur_down.at("size"), blur.size);
             gl.uniform_2_f32(
@@ -839,7 +1063,8 @@ impl Gl {
                 self.blur_down.at("vibrancy_darkness"),
                 blur.vibrancy_darkness,
             );
-            for _ in 0..passes {
+            for level in 1..=passes {
+                only(level);
                 pass(&self.blur_down, front, back, screen);
                 std::mem::swap(&mut front, &mut back);
             }
@@ -850,10 +1075,12 @@ impl Gl {
                 0.25 / screen.width,
                 0.25 / screen.height,
             );
-            for _ in 0..passes {
+            for level in (0..passes).rev() {
+                only(level);
                 pass(&self.blur_up, front, back, screen);
                 std::mem::swap(&mut front, &mut back);
             }
+            gl.disable(glow::SCISSOR_TEST);
             self.blur_finish.start(gl);
             gl.uniform_1_f32(self.blur_finish.at("noise"), blur.noise);
             gl.uniform_1_f32(self.blur_finish.at("brightness"), blur.brightness);
@@ -862,6 +1089,32 @@ impl Gl {
             Ok(back)
         }
     }
+}
+
+/// How much of the textures of a blur is used, from the top left corner, before and after each of the passes that make it
+/// smaller. A pass also reads what is around the part that the next one needs, as far away as the size of the blur says.
+fn used_parts((width, height): (u32, u32), passes: u32, size: f32) -> Vec<(u32, u32)> {
+    // And one more, as each pixel that is read is between two
+    let around = |size: f32| size.max(0.0).ceil() + 2.0;
+    // On the way up it reads half as far as on the way down
+    let mut margins = vec![0.0];
+    for level in 1..=passes as usize {
+        let below: f32 = margins.get(level - 1).copied().unwrap_or(0.0);
+        margins.push((below / 2.0).ceil() + around(size / 2.0));
+    }
+    let mut needed = 0.0_f32;
+    for margin in margins.iter_mut().rev() {
+        *margin = margin.max(needed);
+        needed = *margin * 2.0 + around(size);
+    }
+    let part = |length: u32, level: usize, margin: f32| {
+        let used = (length as f32 / (1 << level) as f32).ceil() + margin;
+        (used as u32).min(length)
+    };
+    let parts = margins.iter().enumerate();
+    parts
+        .map(|(level, margin)| (part(width, level, *margin), part(height, level, *margin)))
+        .collect()
 }
 
 impl Program {
@@ -925,5 +1178,30 @@ impl Program {
             gl.uniform_1_f32(self.at("up"), if up { 1.0 } else { -1.0 });
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blur_only_draws_what_it_needs() {
+        assert_eq!(used_parts((2560, 1600), 0, 8.0), [(2560, 1600)]);
+        let parts = used_parts((2560, 1600), 3, 8.0);
+        assert_eq!(parts[0], (2560, 1600), "all of the picture");
+        for (level, (width, height)) in parts.iter().enumerate().skip(1) {
+            let (whole, high) = (2560 >> level, 1600 >> level);
+            assert!(
+                *width > whole + 8 && *width < whole + 100,
+                "{level}: {width}"
+            );
+            assert!(
+                *height > high + 8 && *height < high + 100,
+                "{level}: {height}"
+            );
+        }
+        // Never more than there is
+        assert_eq!(used_parts((10, 10), 2, 100.0), [(10, 10); 3]);
     }
 }

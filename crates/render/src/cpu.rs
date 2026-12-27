@@ -3,17 +3,20 @@
 //!
 //! The blur is simpler than the one of the GPU: it looks about the same, without vibrancy.
 
+use std::cell::Ref;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::{Rc, Weak};
 
-use super::{Bitmap, Op, Rect, distance, from_oklab, to_oklab};
-use crate::style::{Blur, Gradient};
+use super::{Bitmap, Colors, Op, Pixels, Rect, distance, from_oklab, mix, to_byte, to_oklab};
+use crate::parallel::{in_parts, threads_for, transpose};
+use crate::style::{Blur, Color, Gradient};
 
-/// Premultiplied, in parts of one.
+/// Premultiplied, from 0 to 255.
 type Pixel = [f32; 4];
 
-/// A buffer of `wl_shm`: 4 bytes per pixel, blue first.
+/// A buffer of `wl_shm`: 4 bytes per pixel, blue first. It is only written: what a graphics card gives out may be very slow
+/// to read.
 pub struct Target<'a> {
     pub data: &'a mut [u8],
     pub width: usize,
@@ -22,19 +25,35 @@ pub struct Target<'a> {
     pub pitch: usize,
 }
 
-/// Fewer pixels than this aren't worth another thread.
-const PER_THREAD: usize = 1 << 16;
-
-struct BlurredImage {
+/// One that fills the target, in the size of the target.
+struct Fitted {
     of: Weak<Bitmap>,
-    blur: Blur,
-    size: (usize, usize),
+    /// None if it is only scaled, to this place
+    blur: Option<Blur>,
+    rect: Rect,
+    /// How often all of it was drawn
+    times: u32,
+    bitmap: Option<Rc<Bitmap>>,
+}
+
+impl Fitted {
+    /// Scaling takes far longer than copying, but this is another large picture in memory. Only something that moves all
+    /// over the screen needs all of it so often: both pictures of a display have to be drawn once anyway.
+    const OFTEN: u32 = 3;
+}
+
+/// Colors in the size of the target.
+struct Mixed {
+    of: Weak<Colors>,
     bitmap: Rc<Bitmap>,
 }
 
 #[derive(Default)]
 pub struct Painter {
-    blurred: HashMap<u64, BlurredImage>,
+    /// By the image and the size of the target
+    fitted: HashMap<(u64, usize, usize), Fitted>,
+    /// By where they are in memory, and the size of the target
+    colors: HashMap<(*const Colors, usize, usize), Mixed>,
 }
 
 impl Painter {
@@ -50,96 +69,155 @@ impl Painter {
         self.paint(target, &changed, ops);
     }
 
+    /// Does what is slow about these ahead of time: scales the images that fill a target of this size, and blurs them.
+    pub fn prepare(&mut self, (width, height): (u32, u32), ops: &[Op]) {
+        for op in ops {
+            for _ in 0..Fitted::OFTEN {
+                self.fit(op, (width as usize, height as usize), true);
+            }
+        }
+    }
+
     fn paint(&mut self, target: &mut Target, rows: &[Range<usize>], ops: &[Op]) {
-        self.blurred.retain(|_, image| image.of.strong_count() > 0);
-        let (width, height) = (target.width, target.height);
+        self.fitted.retain(|_, image| image.of.strong_count() > 0);
+        self.colors.retain(|_, colors| colors.of.strong_count() > 0);
+        let size = (target.width, target.height);
+        let pixels: usize = rows.iter().map(Range::len).sum();
+        let everything = pixels == target.width * target.height;
         let ops: Vec<Op> = ops
             .iter()
-            .map(|op| match op {
-                Op::Blurred { bitmap, blur } => Op::Image {
-                    bitmap: self.blurred(bitmap, blur, width, height),
-                    rect: Rect::new(0.0, 0.0, width as f32, height as f32),
-                    radius: 0.0,
-                    opacity: 1.0,
-                    clip: None,
-                },
-                op => op.clone(),
-            })
+            .map(|op| self.fit(op, size, everything).unwrap_or_else(|| op.clone()))
             .collect();
         paint(target, rows, &ops);
     }
 
-    fn blurred(
-        &mut self,
-        bitmap: &Rc<Bitmap>,
-        blur: &Blur,
-        width: usize,
-        height: usize,
-    ) -> Rc<Bitmap> {
-        if let Some(image) = self.blurred.get(&bitmap.id)
-            && image.blur == *blur
-            && image.size == (width, height)
-        {
-            return image.bitmap.clone();
-        }
-        let blurred = Rc::new(blurred(bitmap, blur, width, height));
-        let image = BlurredImage {
-            of: Rc::downgrade(bitmap),
-            blur: *blur,
-            size: (width, height),
-            bitmap: blurred.clone(),
+    /// The same with an image that doesn't have to be scaled. None if it stays as it is.
+    fn fit(&mut self, op: &Op, (width, height): (usize, usize), everything: bool) -> Option<Op> {
+        let screen = Rect::new(0.0, 0.0, width as f32, height as f32);
+        let whole = |bitmap: Rc<Bitmap>, opacity: f32| Op::Image {
+            bitmap,
+            rect: screen,
+            radius: 0.0,
+            opacity,
+            clip: None,
         };
-        self.blurred.insert(bitmap.id, image);
-        blurred
+        let (bitmap, blur, rect, opacity) = match op {
+            Op::Colors(colors) => {
+                let new = || {
+                    let size = (width as u32, height as u32);
+                    let pixels = Pixels::gradient(size, &colors.gradient, &colors.glow);
+                    Mixed {
+                        of: Rc::downgrade(colors),
+                        bitmap: Rc::new(Bitmap::from(pixels)),
+                    }
+                };
+                let known = self.colors.entry((Rc::as_ptr(colors), width, height));
+                return Some(whole(known.or_insert_with(new).bitmap.clone(), 1.0));
+            }
+            Op::Blurred { bitmap, blur } => (bitmap, Some(*blur), screen, 1.0),
+            Op::Image {
+                bitmap,
+                rect,
+                radius: 0.0,
+                opacity,
+                clip: None,
+            } if rect.grow(0.4).intersection(screen) == screen && !is_as_it_is(bitmap, rect) => {
+                (bitmap, None, *rect, *opacity)
+            }
+            _ => return None,
+        };
+        let new = || Fitted {
+            of: Rc::downgrade(bitmap),
+            blur,
+            rect,
+            times: 0,
+            bitmap: None,
+        };
+        let known = self.fitted.entry((bitmap.id, width, height));
+        let known = known.or_insert_with(new);
+        if known.blur != blur || known.rect != rect {
+            *known = new();
+        }
+        known.times = known.times.saturating_add(u32::from(everything));
+        if known.bitmap.is_none() {
+            known.bitmap = match blur {
+                Some(blur) => Some(Rc::new(blurred(bitmap, &blur, width, height))),
+                None if known.times >= Fitted::OFTEN => {
+                    Some(Rc::new(scaled(bitmap, &rect, width, height)))
+                }
+                None => None,
+            };
+        }
+        Some(whole(known.bitmap.clone()?, opacity))
     }
 }
 
-/// An op with what is the same for all of its pixels.
+/// Whether every pixel of an image is one of the target.
+fn is_as_it_is(bitmap: &Bitmap, rect: &Rect) -> bool {
+    let whole = |x: f32| x.fract() == 0.0;
+    (rect.width, rect.height) == bitmap.size() && whole(rect.x) && whole(rect.y)
+}
+
+/// An op with what is the same for all rows.
 struct Prepared<'a> {
     op: &'a Op,
     area: Rect,
-    pixels: Option<std::cell::Ref<'a, [u8]>>,
-    gradient: Vec<Pixel>,
+    pixels: Option<Ref<'a, [u8]>>,
+    /// Between which columns of an image that isn't drawn pixel by pixel each one of the area is: the left one, and how
+    /// much of the next
+    columns: Vec<(usize, f32)>,
+    gradient: Vec<[f32; 4]>,
 }
 
 /// The same without the `Ref`, which can't go to other threads.
 struct Shared<'a> {
     op: OpData<'a>,
     area: Rect,
+    /// The columns that it is in
+    span: Range<usize>,
+}
+
+struct Picture<'a> {
+    pixels: &'a [[u8; 4]],
+    width: usize,
+    height: usize,
+    /// Empty if every pixel of it is one of the target
+    columns: &'a [(usize, f32)],
 }
 
 enum OpData<'a> {
-    Image {
-        pixels: &'a [u8],
-        width: usize,
-        height: usize,
-        rect: Rect,
-        radius: f32,
-        opacity: f32,
-    },
-    Box {
-        rect: Rect,
-        radius: f32,
-        color: Pixel,
-        border: f32,
-        gradient: &'a [Pixel],
-        angle: f32,
-    },
-    Shadow {
-        rect: Rect,
-        radius: f32,
-        color: Pixel,
-        size: f32,
-    },
+    Image(ImageData<'a>),
+    Box(BoxData<'a>),
+    Shadow(ShadowData),
 }
 
-fn premultiplied(color: crate::style::Color) -> Pixel {
-    [
-        color.r * color.a,
-        color.g * color.a,
-        color.b * color.a,
-        color.a,
-    ]
+struct ImageData<'a> {
+    picture: Picture<'a>,
+    rect: Rect,
+    radius: f32,
+    opacity: f32,
+}
+
+struct BoxData<'a> {
+    rect: Rect,
+    radius: f32,
+    color: Pixel,
+    border: f32,
+    gradient: &'a [[f32; 4]],
+    /// Of the gradient: its sine and cosine
+    direction: (f32, f32),
+}
+
+struct ShadowData {
+    rect: Rect,
+    radius: f32,
+    color: Pixel,
+    size: f32,
+}
+
+fn premultiplied(color: Color) -> Pixel {
+    let a = color.a * 255.0;
+    [color.r * a, color.g * a, color.b * a, a]
 }
 
 /// Which pixels of each row aren't the same with these ops as with those.
@@ -180,30 +258,11 @@ fn changed(before: &[Op], ops: &[Op], width: usize, height: usize) -> Vec<Range<
 }
 
 fn paint(target: &mut Target, rows: &[Range<usize>], ops: &[Op]) {
-    let prepared: Vec<Prepared> = ops
+    let prepared: Vec<Prepared> = ops.iter().map(|op| prepare(op, target.width)).collect();
+    let shared: Vec<Shared> = prepared
         .iter()
-        .map(|op| match op {
-            Op::Image { bitmap, .. } => Prepared {
-                op,
-                area: op.area().unwrap_or_default(),
-                pixels: Some(bitmap.pixels()),
-                gradient: Vec::new(),
-            },
-            Op::Box { border_color, .. } => Prepared {
-                op,
-                area: op.area().unwrap_or_default(),
-                pixels: None,
-                gradient: border_color.colors().iter().map(|c| to_oklab(*c)).collect(),
-            },
-            Op::Shadow { .. } | Op::Blurred { .. } | Op::Shader { .. } => Prepared {
-                op,
-                area: op.area().unwrap_or_default(),
-                pixels: None,
-                gradient: Vec::new(),
-            },
-        })
+        .filter_map(|prepared| share(prepared, target.width))
         .collect();
-    let shared: Vec<Shared> = prepared.iter().filter_map(share).collect();
 
     let pitch = target.pitch;
     let is_some = |row: &Range<usize>| !row.is_empty();
@@ -213,51 +272,79 @@ fn paint(target: &mut Target, rows: &[Range<usize>], ops: &[Op]) {
     ) else {
         return;
     };
-    let pixels: usize = rows.iter().map(Range::len).sum();
-    let threads = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(8)
-        .min(pixels.div_ceil(PER_THREAD));
-    let count = (last + 1 - first).div_ceil(threads);
-    let band = |top: usize, band: &mut [u8]| {
-        let mut line: Vec<Pixel> = vec![[0.0; 4]; target.width];
-        for ((y, row), bytes) in rows
-            .iter()
-            .enumerate()
-            .skip(top)
-            .zip(band.chunks_mut(pitch))
-        {
-            let Some(bytes) = bytes.get_mut(row.start * 4..row.end * 4) else {
-                continue;
-            };
-            let Some(pixels) = line.get_mut(row.clone()) else {
-                continue;
-            };
-            pixels.fill([0.0; 4]);
-            for op in &shared {
-                paint_line(op, y as f32, row.start, pixels);
-            }
-            for (bytes, [r, g, b, a]) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(pixels) {
-                *bytes = [*b, *g, *r, *a].map(|c| (c * 255.0 + 0.5) as u8);
-            }
-        }
+    let threads = threads_for(rows.iter().map(Range::len).sum());
+    let count = if threads == 1 {
+        last + 1 - first
+    } else {
+        (last + 1 - first).div_ceil(threads * 4)
     };
     let end = ((last + 1) * pitch).min(target.data.len());
     let Some(data) = target.data.get_mut(first * pitch..end) else {
         return;
     };
-    if threads == 1 {
-        return band(first, data);
-    }
-    std::thread::scope(|scope| {
-        for (i, data) in data.chunks_mut(count * pitch).enumerate() {
-            let band = &band;
-            scope.spawn(move || band(first + i * count, data));
+    in_parts(data, count * pitch, threads, |i, band| {
+        let mut desk = Desk::default();
+        let rows = rows.iter().enumerate().skip(first + i * count);
+        for ((y, row), bytes) in rows.zip(band.chunks_mut(pitch)) {
+            if let Some(bytes) = bytes.get_mut(row.start * 4..row.end * 4)
+                && !row.is_empty()
+            {
+                let line = desk.row(&shared, y as f32 + 0.5, row);
+                bytes.copy_from_slice(line.as_flattened());
+            }
         }
     });
 }
 
-fn share<'a>(prepared: &'a Prepared) -> Option<Shared<'a>> {
+fn prepare(op: &Op, width: usize) -> Prepared<'_> {
+    let area = op.area().unwrap_or_default();
+    let mut prepared = Prepared {
+        op,
+        area,
+        pixels: None,
+        columns: Vec::new(),
+        gradient: Vec::new(),
+    };
+    match op {
+        Op::Image { bitmap, rect, .. } => {
+            prepared.pixels = Some(bitmap.pixels());
+            if !is_as_it_is(bitmap, rect) {
+                let columns = columns(area, width).map(|x| {
+                    let x = x as f32 + 0.5 - rect.x;
+                    let u = x / rect.width * bitmap.width as f32 - 0.5;
+                    between(u, bitmap.width as usize)
+                });
+                prepared.columns = columns.collect();
+            }
+        }
+        Op::Box { border_color, .. } => {
+            prepared.gradient = border_color.colors().iter().map(|c| to_oklab(*c)).collect();
+        }
+        Op::Shadow { .. } | Op::Blurred { .. } | Op::Colors(_) | Op::Shader { .. } => {}
+    }
+    prepared
+}
+
+/// The columns of the target that are in an area.
+fn columns(area: Rect, width: usize) -> Range<usize> {
+    let from = area.x.round().max(0.0) as usize;
+    from..((area.x + area.width).round().max(0.0) as usize).min(width)
+}
+
+/// The pixel before a place in an image, and how much of the next one is in it. Beyond the edges is what is at the edge.
+fn between(place: f32, length: usize) -> (usize, f32) {
+    let before = place.floor();
+    let last = length.saturating_sub(1);
+    if before < 0.0 {
+        (0, 0.0)
+    } else if before as usize >= last {
+        (last, 0.0)
+    } else {
+        (before as usize, place - before)
+    }
+}
+
+fn share<'a>(prepared: &'a Prepared, width: usize) -> Option<Shared<'a>> {
     let op = match prepared.op {
         Op::Image {
             bitmap,
@@ -265,277 +352,519 @@ fn share<'a>(prepared: &'a Prepared) -> Option<Shared<'a>> {
             radius,
             opacity,
             ..
-        } => OpData::Image {
-            pixels: prepared.pixels.as_ref()?,
-            width: bitmap.width as usize,
-            height: bitmap.height as usize,
+        } => OpData::Image(ImageData {
+            picture: Picture {
+                pixels: prepared.pixels.as_ref()?.as_chunks().0,
+                width: bitmap.width as usize,
+                height: bitmap.height as usize,
+                columns: &prepared.columns,
+            },
             rect: *rect,
             radius: *radius,
             opacity: *opacity,
-        },
+        }),
         Op::Box {
             rect,
             radius,
             color,
             border,
             border_color: Gradient { angle, .. },
-        } => OpData::Box {
+        } => OpData::Box(BoxData {
             rect: *rect,
             radius: *radius,
             color: premultiplied(*color),
             border: *border,
             gradient: &prepared.gradient,
-            angle: angle.to_radians(),
-        },
+            direction: angle.to_radians().sin_cos(),
+        }),
         Op::Shadow {
             rect,
             radius,
             color,
             size,
-        } => OpData::Shadow {
+        } => OpData::Shadow(ShadowData {
             rect: *rect,
             radius: *radius,
             color: premultiplied(*color),
             size: *size,
-        },
-        Op::Blurred { .. } | Op::Shader { .. } => return None,
+        }),
+        Op::Blurred { .. } | Op::Colors(_) | Op::Shader { .. } => return None,
     };
-    Some(Shared {
+    let span = columns(prepared.area, width);
+    (!span.is_empty()).then_some(Shared {
         op,
         area: prepared.area,
+        span,
     })
 }
 
+/// What a thread works with, one row after the other.
+#[derive(Default)]
+struct Desk {
+    /// Blue first
+    line: Vec<[u8; 4]>,
+    /// Those of the ops that are in the row
+    ops: Vec<(usize, Range<usize>)>,
+    spans: Vec<Range<usize>>,
+    blended: Vec<Pixel>,
+    lens: Lens,
+}
+
+impl Desk {
+    /// `y` is the middle of the row.
+    fn row(&mut self, ops: &[Shared], y: f32, row: &Range<usize>) -> &[[u8; 4]] {
+        self.ops.clear();
+        self.ops
+            .extend(ops.iter().enumerate().filter_map(|(i, op)| {
+                let span = op.span.start.max(row.start)..op.span.end.min(row.end);
+                let inside = y >= op.area.y && y < op.area.y + op.area.height;
+                (inside && !span.is_empty()).then_some((i, span))
+            }));
+        self.line.resize(row.len(), [0; 4]);
+        // Nothing of what is behind the last one that covers all of the row can be seen
+        let mut above = 0;
+        for (at, (i, span)) in self.ops.iter().enumerate().rev() {
+            if span == row
+                && let Some(op) = ops.get(*i)
+                && op.cover(y, row, &mut self.line, &mut self.lens)
+            {
+                above = at + 1;
+                break;
+            }
+        }
+        if above == 0 {
+            self.line.fill([0; 4]);
+        }
+        let above = self.ops.get(above..).unwrap_or_default();
+
+        // Only where there is something in front of it
+        self.spans.clear();
+        self.spans
+            .extend(above.iter().map(|(_, span)| span.clone()));
+        self.spans.sort_unstable_by_key(|span| span.start);
+        self.spans.dedup_by(|next, span| {
+            let touch = next.start <= span.end;
+            if touch {
+                span.end = span.end.max(next.end);
+            }
+            touch
+        });
+        for whole in &self.spans {
+            let line = self
+                .line
+                .get_mut(whole.start - row.start..whole.end - row.start);
+            let Some(line) = line else { continue };
+            self.blended.clear();
+            self.blended.extend(
+                line.iter()
+                    .map(|[b, g, r, a]| [*r, *g, *b, *a].map(f32::from)),
+            );
+            for (i, span) in above {
+                let inside = whole.start <= span.start && span.end <= whole.end;
+                if let (true, Some(op)) = (inside, ops.get(*i))
+                    && let Some(pixels) = self
+                        .blended
+                        .get_mut(span.start - whole.start..span.end - whole.start)
+                {
+                    op.blend(y, span, pixels, &mut self.lens);
+                }
+            }
+            for (out, [r, g, b, a]) in line.iter_mut().zip(&self.blended) {
+                *out = [*b, *g, *r, *a].map(to_byte);
+            }
+        }
+        &self.line
+    }
+}
+
+/// Scales rows of images.
+#[derive(Default)]
+struct Lens {
+    mixed: Vec<Pixel>,
+    row: Vec<[u8; 4]>,
+}
+
+impl Lens {
+    /// The pixels of an image that go to these columns of a row. `first` is the first column that the image is in.
+    fn look<'a>(
+        &'a mut self,
+        picture: &Picture<'a>,
+        rect: &Rect,
+        y: f32,
+        columns: &Range<usize>,
+        first: usize,
+    ) -> &'a [[u8; 4]] {
+        let row = |y: usize| {
+            let start = y * picture.width;
+            picture
+                .pixels
+                .get(start..start + picture.width)
+                .unwrap_or_default()
+        };
+        if picture.columns.is_empty() {
+            let left = columns.start as isize - rect.x as isize;
+            let left = usize::try_from(left).unwrap_or_default();
+            let row = row((y - rect.y).max(0.0) as usize);
+            return row.get(left..left + columns.len()).unwrap_or_default();
+        }
+        let v = (y - rect.y) / rect.height * picture.height as f32 - 0.5;
+        let (upper, part) = between(v, picture.height);
+        let lower = (upper + 1).min(picture.height.saturating_sub(1));
+        let places = picture
+            .columns
+            .get(columns.start - first..columns.end - first)
+            .unwrap_or_default();
+        // First down, only what is needed of both rows, and then along the row
+        let (Some((from, _)), Some((to, _))) = (places.first(), places.last()) else {
+            return &[];
+        };
+        let needed = *from..(to + 2).min(picture.width);
+        let (upper, lower) = (row(upper).get(needed.clone()), row(lower).get(needed));
+        let (upper, lower) = (upper.unwrap_or_default(), lower.unwrap_or_default());
+        self.mixed.clear();
+        self.mixed.extend(upper.iter().zip(lower).map(|(a, b)| {
+            let (a, b) = (a.map(f32::from), b.map(f32::from));
+            mix(a, b, part)
+        }));
+        self.row.clear();
+        self.row.extend(places.iter().map(|(at, part)| {
+            let at = at - from;
+            let left = self.mixed.get(at).copied().unwrap_or_default();
+            let right = self.mixed.get(at + 1).copied().unwrap_or(left);
+            mix(left, right, *part).map(to_byte)
+        }));
+        &self.row
+    }
+}
+
+/// The distance to the edge of a rounded box.
+fn edge(rect: &Rect, radius: f32, x: f32, y: f32) -> f32 {
+    let (half_width, half_height) = (rect.width / 2.0, rect.height / 2.0);
+    distance(
+        x - rect.x - half_width,
+        y - rect.y - half_height,
+        half_width,
+        half_height,
+        radius,
+    )
+}
+
+fn middle(column: usize) -> f32 {
+    column as f32 + 0.5
+}
+
+/// Which of these columns are so far from the left and right edge of a rounded box that they are all the same, where
+/// nothing changes any more from `depth` inside of the edge on.
+fn even(rect: &Rect, radius: f32, depth: f32, columns: &Range<usize>) -> Range<usize> {
+    let away = radius.max(depth);
+    let first = (rect.x + away - 0.5).ceil().max(0.0) as usize;
+    let end = (rect.x + rect.width - away + 0.5).floor().max(0.0) as usize;
+    let first = first.clamp(columns.start, columns.end);
+    first..end.clamp(first, columns.end)
+}
+
 fn blend(pixel: &mut Pixel, source: Pixel, coverage: f32) {
-    let rest = 1.0 - source[3] * coverage;
+    let rest = 1.0 - source[3] * (coverage / 255.0);
     for (below, above) in pixel.iter_mut().zip(source) {
         *below = above * coverage + *below * rest;
     }
 }
 
-/// `line` begins at `start`.
-fn paint_line(Shared { op, area }: &Shared, y: f32, start: usize, line: &mut [Pixel]) {
-    if y + 0.5 < area.y || y + 0.5 >= area.y + area.height {
-        return;
-    }
-    let from = (area.x.round().max(0.0) as usize).max(start);
-    let to = ((area.x + area.width).round().max(0.0) as usize).min(start + line.len());
-    if from >= to {
-        return;
-    }
-    let Some(line) = line.get_mut(from - start..to - start) else {
-        return;
-    };
-    let y = y + 0.5;
-    // The distance to the edge of a rounded box
-    let edge = |rect: &Rect, radius: f32, x: f32| {
-        let (half_width, half_height) = (rect.width / 2.0, rect.height / 2.0);
-        distance(
-            x - rect.x - half_width,
-            y - rect.y - half_height,
-            half_width,
-            half_height,
-            radius,
-        )
-    };
-    let pixels = line
-        .iter_mut()
-        .enumerate()
-        .map(|(i, pixel)| ((from + i) as f32 + 0.5, pixel));
-
-    match op {
-        OpData::Image {
-            pixels: image,
-            width,
-            height,
-            rect,
-            radius,
-            opacity,
-        } => {
-            let v = (y - rect.y) / rect.height * *height as f32 - 0.5;
-            for (x, pixel) in pixels {
-                let u = (x - rect.x) / rect.width * *width as f32 - 0.5;
-                let source = sample(image, *width, *height, u, v);
-                let corner = if *radius > 0.0 {
-                    (0.5 - edge(rect, *radius, x)).clamp(0.0, 1.0)
-                } else {
-                    1.0
-                };
-                blend(pixel, source, opacity * corner);
-            }
-        }
-        OpData::Box {
-            rect,
-            radius,
-            color,
-            border,
-            gradient,
-            angle,
-        } => {
-            let (sin, cos) = angle.sin_cos();
-            for (x, pixel) in pixels {
-                let distance = edge(rect, *radius, x);
-                let outer = (0.5 - distance).clamp(0.0, 1.0);
-                let inner = if *border > 0.0 {
-                    (0.5 - distance - border).clamp(0.0, 1.0)
-                } else {
-                    outer
-                };
-                if inner > 0.0 {
-                    blend(pixel, *color, inner);
-                }
-                if outer > inner {
-                    let (u, v) = (
-                        (x - rect.x) / rect.width - 0.5,
-                        (y - rect.y) / rect.height - 0.5,
-                    );
-                    let position = (u * cos + v * sin) / (cos.abs() + sin.abs()) + 0.5;
-                    blend(
-                        pixel,
-                        premultiplied(from_oklab(gradient_at(gradient, position))),
-                        outer - inner,
-                    );
-                }
-            }
-        }
-        OpData::Shadow {
-            rect,
-            radius,
-            color,
-            size,
-        } => {
-            for (x, pixel) in pixels {
-                let t = ((edge(rect, *radius, x) + size) / (2.0 * size).max(0.001)).clamp(0.0, 1.0);
-                blend(pixel, *color, 1.0 - t * t * (3.0 - 2.0 * t));
-            }
+/// The same for many, with one color.
+fn blend_all(pixels: &mut [Pixel], source: Pixel, coverage: f32) {
+    if coverage > 0.0 && source[3] > 0.0 {
+        for pixel in pixels {
+            blend(pixel, source, coverage);
         }
     }
 }
 
-fn gradient_at(colors: &[Pixel], position: f32) -> Pixel {
+/// Goes along a row, where the columns `even` are all the same: calls `same` for all of them, with the place of one of them,
+/// and `each` for each of the others.
+fn along(
+    columns: &Range<usize>,
+    even: &Range<usize>,
+    pixels: &mut [Pixel],
+    same: impl Fn(f32, &mut [Pixel]),
+    each: impl Fn(f32, &mut Pixel),
+) {
+    let (left, rest) = pixels.split_at_mut(even.start - columns.start);
+    let (inside, right) = rest.split_at_mut(even.len());
+    for (column, pixel) in (columns.start..).zip(left) {
+        each(middle(column), pixel);
+    }
+    if !inside.is_empty() {
+        same(middle(even.start + even.len() / 2), inside);
+    }
+    for (column, pixel) in (even.end..).zip(right) {
+        each(middle(column), pixel);
+    }
+}
+
+/// Whether a row of a rounded box is at least so deep inside everywhere: if both ends are, everything between them is.
+fn is_inside(rect: &Rect, radius: f32, depth: f32, y: f32, row: &Range<usize>) -> bool {
+    let ends = [middle(row.start), middle(row.end.max(1) - 1)];
+    ends.iter().all(|x| edge(rect, radius, *x, y) <= -depth)
+}
+
+impl Shared<'_> {
+    /// Draws a row that it covers, so that nothing shows through. Returns whether it is one.
+    fn cover(&self, y: f32, row: &Range<usize>, line: &mut [[u8; 4]], lens: &mut Lens) -> bool {
+        match &self.op {
+            OpData::Image(image) => {
+                let square = image.radius <= 0.0;
+                if image.opacity < 1.0
+                    || !square && !is_inside(&image.rect, image.radius, 0.5, y, row)
+                {
+                    return false;
+                }
+                let pixels = lens.look(&image.picture, &image.rect, y, row, self.span.start);
+                let opaque = pixels.iter().fold(255, |all, pixel| all & pixel[3]) == 255;
+                if !opaque || pixels.len() != line.len() {
+                    return false;
+                }
+                for (out, [red, green, blue, alpha]) in line.iter_mut().zip(pixels) {
+                    *out = [*blue, *green, *red, *alpha];
+                }
+                true
+            }
+            OpData::Box(shape) => {
+                let depth = 0.5 + shape.border.max(0.0);
+                let covers =
+                    shape.color[3] >= 255.0 && is_inside(&shape.rect, shape.radius, depth, y, row);
+                if covers {
+                    let [red, green, blue, alpha] = shape.color.map(to_byte);
+                    line.fill([blue, green, red, alpha]);
+                }
+                covers
+            }
+            OpData::Shadow(_) => false,
+        }
+    }
+
+    /// Draws in front of what is there, `pixels` are those of the columns.
+    fn blend(&self, y: f32, columns: &Range<usize>, pixels: &mut [Pixel], lens: &mut Lens) {
+        match &self.op {
+            OpData::Image(image) => {
+                let source = lens.look(&image.picture, &image.rect, y, columns, self.span.start);
+                image.blend(y, columns, source, pixels);
+            }
+            OpData::Box(shape) => shape.blend(y, columns, pixels),
+            OpData::Shadow(shadow) => shadow.blend(y, columns, pixels),
+        }
+    }
+}
+
+impl ImageData<'_> {
+    fn blend(&self, y: f32, columns: &Range<usize>, source: &[[u8; 4]], pixels: &mut [Pixel]) {
+        let corner = |x: f32| (0.5 - edge(&self.rect, self.radius, x, y)).clamp(0.0, 1.0);
+        let (even, opacity) = if self.radius > 0.0 {
+            // Whatever is between the corners is all there
+            let even = even(&self.rect, self.radius, 0.5, columns);
+            let center = middle(even.start + even.len() / 2);
+            (even, self.opacity * corner(center))
+        } else {
+            (columns.clone(), self.opacity)
+        };
+        let all = pixels.iter_mut().zip(source).zip(columns.clone());
+        let sides = all.filter(|(_, column)| !even.contains(column));
+        for ((pixel, source), column) in sides {
+            let coverage = self.opacity * corner(middle(column));
+            blend(pixel, source.map(f32::from), coverage);
+        }
+        let inside = even.start - columns.start..even.end - columns.start;
+        let pixels = pixels.get_mut(inside.clone()).unwrap_or_default();
+        for (pixel, source) in pixels
+            .iter_mut()
+            .zip(source.get(inside).unwrap_or_default())
+        {
+            blend(pixel, source.map(f32::from), opacity);
+        }
+    }
+}
+
+impl BoxData<'_> {
+    /// How much of a pixel is in the box, and how much of it in what is inside of the border.
+    fn coverage(&self, x: f32, y: f32) -> (f32, f32) {
+        let distance = edge(&self.rect, self.radius, x, y);
+        let outer = (0.5 - distance).clamp(0.0, 1.0);
+        let inner = if self.border > 0.0 {
+            (0.5 - distance - self.border).clamp(0.0, 1.0)
+        } else {
+            outer
+        };
+        (outer, inner)
+    }
+
+    fn edge_color(&self, x: f32, y: f32) -> Pixel {
+        let (sin, cos) = self.direction;
+        let across = (x - self.rect.x) / self.rect.width - 0.5;
+        let down = (y - self.rect.y) / self.rect.height - 0.5;
+        let position = (across * cos + down * sin) / (cos.abs() + sin.abs()) + 0.5;
+        premultiplied(from_oklab(gradient_at(self.gradient, position)))
+    }
+
+    fn blend(&self, y: f32, columns: &Range<usize>, pixels: &mut [Pixel]) {
+        let depth = 0.5 + self.border.max(0.0);
+        let mut even = even(&self.rect, self.radius, depth, columns);
+        let (outer, inner) = self.coverage(middle(even.start + even.len() / 2), y);
+        if outer > inner && self.gradient.len() > 1 {
+            // The upper or lower border, with another color everywhere
+            even = columns.end..columns.end;
+        }
+        let same = |x: f32, pixels: &mut [Pixel]| {
+            blend_all(pixels, self.color, inner);
+            if outer > inner {
+                blend_all(pixels, self.edge_color(x, y), outer - inner);
+            }
+        };
+        let each = |x: f32, pixel: &mut Pixel| {
+            let (outer, inner) = self.coverage(x, y);
+            if inner > 0.0 {
+                blend(pixel, self.color, inner);
+            }
+            if outer > inner {
+                blend(pixel, self.edge_color(x, y), outer - inner);
+            }
+        };
+        along(columns, &even, pixels, same, each);
+    }
+}
+
+impl ShadowData {
+    fn coverage(&self, x: f32, y: f32) -> f32 {
+        let from_edge = edge(&self.rect, self.radius, x, y) + self.size;
+        let t = (from_edge / (2.0 * self.size).max(0.001)).clamp(0.0, 1.0);
+        1.0 - t * t * (3.0 - 2.0 * t)
+    }
+
+    fn blend(&self, y: f32, columns: &Range<usize>, pixels: &mut [Pixel]) {
+        along(
+            columns,
+            &even(&self.rect, self.radius, self.size, columns),
+            pixels,
+            |x, pixels| blend_all(pixels, self.color, self.coverage(x, y)),
+            |x, pixel| blend(pixel, self.color, self.coverage(x, y)),
+        );
+    }
+}
+
+fn gradient_at(colors: &[[f32; 4]], position: f32) -> [f32; 4] {
     let scaled = position.clamp(0.0, 1.0) * colors.len().saturating_sub(1) as f32;
     let index = scaled as usize;
     let from = colors.get(index).copied().unwrap_or_default();
     let to = colors.get(index + 1).copied().unwrap_or(from);
-    std::array::from_fn(|i| {
-        let (from, to) = (
-            from.get(i).copied().unwrap_or(0.0),
-            to.get(i).copied().unwrap_or(0.0),
-        );
-        from + (to - from) * scaled.fract()
-    })
+    mix(from, to, scaled.fract())
 }
 
-/// Between the four pixels around a place.
-fn sample(image: &[u8], width: usize, height: usize, u: f32, v: f32) -> Pixel {
-    let (x, y) = (u.floor(), v.floor());
-    let (dx, dy) = (u - x, v - y);
-    let get = |x: f32, y: f32| -> Pixel {
-        let x = (x.max(0.0) as usize).min(width.saturating_sub(1));
-        let y = (y.max(0.0) as usize).min(height.saturating_sub(1));
-        let at = (y * width + x) * 4;
-        image
-            .get(at..at + 4)
-            .and_then(|p| <[u8; 4]>::try_from(p).ok())
-            .unwrap_or_default()
-            .map(|c| f32::from(c) / 255.0)
-    };
-    if dx.abs() < 0.001 && dy.abs() < 0.001 {
-        return get(x, y);
-    }
-    let mix = |a: Pixel, b: Pixel, t: f32| {
-        let mut out = a;
-        for (a, b) in out.iter_mut().zip(b) {
-            *a += (b - *a) * t;
-        }
-        out
-    };
-    mix(
-        mix(get(x, y), get(x + 1.0, y), dx),
-        mix(get(x, y + 1.0), get(x + 1.0, y + 1.0), dx),
-        dy,
-    )
-}
-
-fn blurred(bitmap: &Bitmap, blur: &Blur, width: usize, height: usize) -> Bitmap {
-    // Nobody can tell in a blurred image, and it takes a sixteenth of the time
-    let (small_width, small_height) = (width.div_ceil(4), height.div_ceil(4));
-    let screen = Rect::new(0.0, 0.0, small_width as f32, small_height as f32);
-    let rect = screen.cover(bitmap.width as f32, bitmap.height as f32);
+/// What of an image is on a target of this size.
+fn scaled(bitmap: &Bitmap, rect: &Rect, width: usize, height: usize) -> Bitmap {
     let image = bitmap.pixels();
-    let (columns, rows) = (bitmap.width as usize, bitmap.height as usize);
-    let mut pixels = Vec::with_capacity(small_width * small_height);
-    for y in 0..small_height {
-        for x in 0..small_width {
-            let u = (x as f32 + 0.5 - rect.x) / rect.width * columns as f32 - 0.5;
-            let v = (y as f32 + 0.5 - rect.y) / rect.height * rows as f32 - 0.5;
-            pixels.push(sample(&image, columns, rows, u, v));
-        }
-    }
-
-    let gain = |c: f32| {
-        let c = c.clamp(0.0, 1.0);
-        let half = 0.5 * (2.0 * c.min(1.0 - c)).powf(blur.contrast);
-        if c < 0.5 { half } else { 1.0 - half }
+    let columns = (0..width).map(|x| {
+        let u = (middle(x) - rect.x) / rect.width * bitmap.width as f32 - 0.5;
+        between(u, bitmap.width as usize)
+    });
+    let columns: Vec<_> = columns.collect();
+    let picture = Picture {
+        pixels: image.as_chunks().0,
+        width: bitmap.width as usize,
+        height: bitmap.height as usize,
+        columns: &columns,
     };
-    for pixel in &mut pixels {
-        for channel in pixel.iter_mut().take(3) {
-            *channel = (gain(*channel) * blur.brightness).min(1.0);
+    let mut data = vec![0; width * height * 4];
+    let threads = threads_for(width * height);
+    in_parts(&mut data, width * 4 * 16, threads, |i, part| {
+        let mut lens = Lens::default();
+        for (y, row) in (i * 16..).zip(part.chunks_mut(width * 4)) {
+            let pixels = lens.look(&picture, rect, middle(y), &(0..width), 0);
+            for (to, from) in row.as_chunks_mut::<4>().0.iter_mut().zip(pixels) {
+                *to = *from;
+            }
         }
-    }
-
-    let radius = ((blur.size * (1 << blur.passes.min(8)) as f32 / 8.0) as usize).clamp(1, 200);
-    for _ in 0..3 {
-        pixels = box_blur_transposed(&pixels, small_width, radius);
-        pixels = box_blur_transposed(&pixels, small_height, radius);
-    }
-    let data = pixels
-        .iter()
-        .flat_map(|p| p.map(|c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8))
-        .collect();
-    super::Pixels {
-        width: small_width as u32,
-        height: small_height as u32,
+    });
+    Pixels {
+        width: width as u32,
+        height: height as u32,
         data,
     }
     .into()
 }
 
-/// Blurs along the rows and swaps rows and columns, so that doing it twice does both directions.
-fn box_blur_transposed(pixels: &[Pixel], width: usize, radius: usize) -> Vec<Pixel> {
-    let height = pixels.len() / width.max(1);
-    let mut out = vec![[0.0; 4]; pixels.len()];
-    let size = (2 * radius + 1) as f32;
-    for (y, row) in pixels.chunks_exact(width).enumerate() {
-        let at = |i: isize| {
-            row.get(i.clamp(0, width as isize - 1) as usize)
-                .copied()
-                .unwrap_or_default()
-        };
-        let radius = radius as isize;
-        let mut sum = [0.0; 4];
-        for i in -radius..=radius {
-            for (sum, value) in sum.iter_mut().zip(at(i)) {
-                *sum += value;
+fn blurred(bitmap: &Bitmap, blur: &Blur, width: usize, height: usize) -> Bitmap {
+    // Nobody can tell in a blurred image, and it takes a sixteenth of the time
+    let (width, height) = (width.div_ceil(4), height.div_ceil(4));
+    let screen = Rect::new(0.0, 0.0, width as f32, height as f32);
+    let rect = screen.cover(bitmap.width as f32, bitmap.height as f32);
+    let small = scaled(bitmap, &rect, width, height);
+    let small = small.pixels();
+    let small = small.as_chunks::<4>().0;
+    let gain = |c: u8| {
+        let c = f32::from(c) / 255.0;
+        let half = 0.5 * (2.0 * c.min(1.0 - c)).powf(blur.contrast);
+        let c = if c < 0.5 { half } else { 1.0 - half };
+        (c * blur.brightness).min(1.0) * 255.0
+    };
+    let gains: [f32; 256] = std::array::from_fn(|c| gain(c as u8));
+    let gain = |c: u8| gains.get(usize::from(c)).copied().unwrap_or_default();
+
+    // Each part is some work: many pixels go into one, several times over
+    let threads = threads_for(width * height * 4);
+    let mut pixels: Vec<Pixel> = small
+        .iter()
+        .map(|[r, g, b, a]| [gain(*r), gain(*g), gain(*b), f32::from(*a)])
+        .collect();
+
+    let radius = ((blur.size * (1 << blur.passes.min(8)) as f32 / 8.0) as usize).clamp(1, 200);
+    for length in [width, height] {
+        in_parts(&mut pixels, length * 16, threads, |_, part| {
+            let mut before = Vec::new();
+            for row in part.chunks_mut(length) {
+                for _ in 0..3 {
+                    before.clear();
+                    before.extend_from_slice(row);
+                    box_blur(&before, row, radius);
+                }
             }
-        }
-        for x in 0..width {
-            if let Some(out) = out.get_mut(x * height + y) {
-                *out = sum.map(|c| c / size);
-            }
-            let (enters, leaves) = (at(x as isize + radius + 1), at(x as isize - radius));
-            for ((sum, enters), leaves) in sum.iter_mut().zip(enters).zip(leaves) {
-                *sum += enters - leaves;
-            }
+        });
+        let mut turned = vec![[0.0; 4]; pixels.len()];
+        transpose(&pixels, &mut turned, length, threads);
+        pixels = turned;
+    }
+    let data = pixels
+        .iter()
+        .flat_map(|pixel| pixel.map(|c| to_byte(c.clamp(0.0, 255.0))));
+    Pixels {
+        width: width as u32,
+        height: height as u32,
+        data: data.collect(),
+    }
+    .into()
+}
+
+fn box_blur(row: &[Pixel], out: &mut [Pixel], radius: usize) {
+    let Some(last) = row.len().checked_sub(1) else {
+        return;
+    };
+    let at = |i: usize| row.get(i.min(last)).copied().unwrap_or_default();
+    let part = 1.0 / (2 * radius + 1) as f32;
+    let mut sum = at(0).map(|c| c * radius as f32);
+    for i in 0..=radius {
+        for (sum, value) in sum.iter_mut().zip(at(i)) {
+            *sum += value;
         }
     }
-    out
+    for (x, out) in out.iter_mut().enumerate() {
+        *out = sum.map(|c| c * part);
+        let (enters, leaves) = (at(x + radius + 1), at(x.saturating_sub(radius)));
+        for ((sum, enters), leaves) in sum.iter_mut().zip(enters).zip(leaves) {
+            *sum += enters - leaves;
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Pixels;
     use crate::style::Color;
 
     fn draw(ops: &[Op]) -> Vec<[u8; 4]> {

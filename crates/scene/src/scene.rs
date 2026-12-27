@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use greetlock_os::LocalTime;
 use greetlock_render::text::{self, Fonts, Style, Text};
-use greetlock_render::{Bitmap, Op, Pixels, Rect, Shader};
+use greetlock_render::{Bitmap, Colors, Op, Rect, Shader};
 use zeroize::Zeroizing;
 
 use self::field::InputView;
@@ -466,25 +466,11 @@ fn shadow_op(shadow: Shadow, rect: Rect, radius: f32, scale: f32) -> Op {
     }
 }
 
-/// A background of several colors, as it was drawn for a size.
-#[derive(Default)]
-struct Colors(Option<((u32, u32), Rc<Bitmap>)>);
-
-impl Colors {
-    fn get(&mut self, background: &Background, size: (u32, u32)) -> Rc<Bitmap> {
-        self.0.take_if(|(known, _)| *known != size);
-        let new = || {
-            let pixels = Pixels::gradient(size, &background.color, &background.glow);
-            (size, Rc::new(Bitmap::from(pixels)))
-        };
-        self.0.get_or_insert_with(new).1.clone()
-    }
-}
-
 /// What is remembered about a background.
 #[derive(Default)]
 struct Backdrop {
-    colors: Colors,
+    /// Those of the config, if there are several
+    colors: OnceCell<Rc<Colors>>,
     /// None if it could not be read
     shader: OnceCell<Option<Rc<Shader>>>,
     /// As in `Scene`
@@ -494,7 +480,7 @@ struct Backdrop {
 impl Backdrop {
     fn draw(&mut self, widget: &Background, frame: &mut Frame) {
         if widget.has_still() {
-            background(widget, &mut self.colors, frame);
+            background(widget, &self.colors, frame);
         }
         self.pace = None;
         if !frame.tools.shaders {
@@ -514,7 +500,7 @@ impl Backdrop {
     }
 }
 
-fn background(background: &Background, colors: &mut Colors, frame: &mut Frame) {
+fn background(background: &Background, colors: &OnceCell<Rc<Colors>>, frame: &mut Frame) {
     let all = frame.size.rect();
     let bitmap = match background.path.as_deref() {
         Some(SCREENSHOT) => frame.tools.desktop.cloned(),
@@ -523,14 +509,13 @@ fn background(background: &Background, colors: &mut Colors, frame: &mut Frame) {
     };
     let plain = background.color.colors().len() < 2 && background.glow.is_empty();
     if bitmap.is_none() && !plain {
-        let size = (frame.size.width, frame.size.height);
-        return frame.ops.push(Op::Image {
-            bitmap: colors.get(background, size),
-            rect: all,
-            radius: 0.0,
-            opacity: 1.0,
-            clip: None,
+        let colors = colors.get_or_init(|| {
+            Rc::new(Colors {
+                gradient: background.color,
+                glow: background.glow.clone(),
+            })
         });
+        return frame.ops.push(Op::Colors(colors.clone()));
     }
     frame.ops.push(Op::fill(all, background.color.first()));
     let Some(bitmap) = bitmap else { return };

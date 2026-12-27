@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 mod app;
+#[cfg(test)]
+mod bench;
 mod boot;
 mod client;
 mod control;

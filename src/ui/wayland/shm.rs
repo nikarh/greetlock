@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use greetlock_os::SharedMemory;
+use greetlock_render::Op;
 use wayland_client::protocol::{wl_buffer::WlBuffer, wl_shm, wl_shm::WlShm};
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
 
@@ -18,6 +19,8 @@ pub struct Buffer {
     pub height: u32,
     memory: SharedMemory,
     busy: Arc<AtomicBool>,
+    /// What was painted on it last, if that is known
+    pub ops: Option<Vec<Op>>,
 }
 
 /// Set when the compositor is done with the buffer.
@@ -58,6 +61,7 @@ impl Buffer {
             height,
             memory,
             busy,
+            ops: None,
         })
     }
 

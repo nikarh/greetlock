@@ -35,6 +35,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # rustfmt, clippy, unit tests; every action pinned to a commit and allowed (.github/allowed-actions.txt).
       - run: mise run ci
+      # Whether the benchmarks still build and run. How long anything takes here says nothing.
+      - run: mise run bench:trial
 
   deny:
     name: dependency audit

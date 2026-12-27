@@ -63,7 +63,7 @@ pub struct View {
     alpha: Option<WpAlphaModifierSurfaceV1>,
     canvas: Option<Canvas>,
     /// In logical pixels, once the compositor said it
-    size: Option<(u32, u32)>,
+    pub size: Option<(u32, u32)>,
     /// To answer along with the next frame
     configured: Option<u32>,
     /// What was drawn but not shown yet, and how large
@@ -72,7 +72,7 @@ pub struct View {
     /// When a moving background is drawn again, if nothing else is before
     background: Option<Instant>,
     /// The compositor will say when it wants the next frame
-    waiting: bool,
+    pub waiting: bool,
     /// How opaque the frame of `drawn` is over the picture of the desktop
     opacity: f32,
     /// The last frame that was handed over still shows the desktop
@@ -346,6 +346,61 @@ impl App {
         Ok(())
     }
 
+    /// Images, colors and blurs for a display that is new, while the compositor makes up its mind how large its picture is.
+    /// Together with the picture itself they can take longer than there is for a frame of the others.
+    pub fn prepare_view(&mut self, id: u32, now: Instant) -> Result<(), Error> {
+        let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) else {
+            return Ok(());
+        };
+        let size = output.size(None, &self.core.config);
+        let (Some(size), Some(view)) = (size, &mut output.view) else {
+            return Ok(());
+        };
+        let mut tools = Tools {
+            fonts: &mut self.core.fonts,
+            images: &mut self.core.images,
+            desktop: output.desktop.as_ref(),
+            shaders: matches!(self.painter, Painter::Gl(_)),
+            now,
+        };
+        let ops = view.scene.draw(&self.core.state, size, &mut tools);
+        let pixels = (size.width, size.height);
+        match &mut self.painter {
+            Painter::Gl(gl) => gl.prepare(pixels, &ops),
+            Painter::Cpu(painter) => {
+                painter.prepare(pixels, &ops);
+                Ok(())
+            }
+        }
+    }
+
+    /// A picture that is there only now, while the screen is locked: goes to the GPU part by part, is made ready for each
+    /// display, and only then it is shown. Each time one step, so that no frame has to wait for all of it.
+    pub fn take_in(&mut self, now: Instant) -> Result<(), Error> {
+        let Some(arriving) = &mut self.arriving else {
+            return Ok(());
+        };
+        if let Some(bitmap) = arriving.pictures.last() {
+            let uploaded = match &mut self.painter {
+                Painter::Gl(gl) => gl.upload(bitmap)?,
+                Painter::Cpu(_) => true,
+            };
+            if uploaded {
+                arriving.pictures.pop();
+            }
+        } else if let Some(id) = arriving.displays.pop() {
+            self.core.images.show_arriving(true);
+            let result = self.prepare_view(id, now);
+            self.core.images.show_arriving(false);
+            result?;
+        } else {
+            self.arriving = None;
+            self.core.images.arrived();
+            self.core.redraw();
+        }
+        Ok(())
+    }
+
     pub fn finish_drawing(&self) {
         if let Painter::Gl(gl) = &self.painter {
             gl.finish();
@@ -456,13 +511,19 @@ impl App {
                     Buffer::new(&shm, &self.qh, pixels, stride, wl_shm::Format::Argb8888)
                         .map_err(|e| Error(format!("shared memory: {e}")))?
                 };
+                let before = buffer.ops.take();
                 let mut target = cpu::Target {
                     data: buffer.data(),
                     width: size.width as usize,
                     height: size.height as usize,
                     pitch: size.width as usize * 4,
                 };
-                painter.draw(&mut target, &ops);
+                match before {
+                    Some(before) => painter.redraw(&mut target, &before, &ops),
+                    None => painter.draw(&mut target, &ops),
+                }
+                // A picture of what was typed would stay in memory with them
+                buffer.ops = (!ops.iter().any(Op::is_private)).then_some(ops);
                 // The last one is the one to show
                 buffers.push(buffer);
             }

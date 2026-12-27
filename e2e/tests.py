@@ -1618,6 +1618,72 @@ void mainImage(out vec4 color, in vec2 pixel) {
 """
 
 
+# Red at the top, green at the bottom
+LARGE_PICTURE = """import struct, sys, zlib
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+rows = (b"\\0" + b"\\xc8\\x14\\x14" * 3840) * 1200 + (b"\\0" + b"\\x14\\xc8\\x14" * 3840) * 1200
+sys.stdout.buffer.write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 3840, 2400, 8, 2, 0, 0, 0))
+                        + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+"""
+
+
+def hang(d):
+    """Nothing of the disk is in memory any more, and it doesn't answer."""
+    d.vm.root("umount /mnt/slow; mount /dev/mapper/slow /mnt/slow; dmsetup suspend --noflush --nolockfs slow")
+
+
+def on_a_disk_that_hangs(d):
+    d.vm.write("/opt/e2e/large.py", LARGE_PICTURE)
+    d.vm.root("""set -e
+        ! mountpoint -q /mnt/slow || exit 0
+        truncate -s 32M /var/tmp/slow.img; mkfs.ext4 -q /var/tmp/slow.img
+        echo "0 65536 linear $(losetup -f --show /var/tmp/slow.img) 0" | dmsetup create slow
+        mkdir -p /mnt/slow; mount /dev/mapper/slow /mnt/slow
+        python3 -I /opt/e2e/large.py > /mnt/slow/wall.png; chmod 644 /mnt/slow/wall.png""")
+    d.config = config() + '\n[[background]]\npath = "/mnt/slow/wall.png"\ncolor = "#1e1f29"\n'
+    d.start()
+
+
+@test("disk", keeps_clean=False, prepare=on_a_disk_that_hangs)
+def a_picture_that_is_late(d):
+    """It is shown once it can be read. Until then the screen is locked without it."""
+    hang(d)
+    try:
+        d.lock()
+        d.assert_locked()
+        time.sleep(1)
+        color = d.vm.screen().at(0.05, 0.5)
+        expect(color == (0x1E, 0x1F, 0x29), f"{color} isn't the color without the picture")
+    finally:
+        d.vm.root("dmsetup resume slow")
+    is_red = lambda color: color[0] > 150 and color[1] < 60
+    is_green = lambda color: color[1] > 150 and color[0] < 60
+    d.wait(lambda screen: is_red(screen.at(0.05, 0.02)) and is_red(screen.at(0.05, 0.45)), 10, "the picture isn't there")
+    screen = d.vm.screen()
+    expect(is_green(screen.at(0.05, 0.55)) and is_green(screen.at(0.05, 0.98)), "a part of the picture is missing")
+    d.assert_locked()
+    d.unlock()
+
+
+@test("disk", keeps_clean=False, prepare=on_a_disk_that_hangs)
+def standby_locks_while_a_disk_hangs(d):
+    """It has the picture already, and doesn't wait to hear whether there is a new one."""
+    d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
+    d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
+    time.sleep(1.5)
+    hang(d)
+    try:
+        d.lock()
+        d.assert_locked()
+        color = d.vm.screen().at(0.05, 0.45)
+        expect(color[0] > 150 and color[1] < 60, f"{color} isn't of the picture")
+    finally:
+        d.vm.root("dmsetup resume slow")
+    d.unlock()
+    d.vm.root("pkill -x greetlock")
+
+
 def shader(background, theme="faces", source=CLOCK):
     def prepare(d):
         d.vm.write("/etc/greetlock/test.frag", source)

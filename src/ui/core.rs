@@ -242,6 +242,12 @@ impl Core {
         }
     }
 
+    /// For the benchmark, which has a clock of its own.
+    #[cfg(test)]
+    pub fn next_clock_after(&mut self, time: Duration) {
+        self.next_clock = Some(Instant::now() + time);
+    }
+
     pub fn redraw(&mut self) {
         self.stale = true;
     }

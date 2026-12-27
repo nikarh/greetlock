@@ -11,7 +11,8 @@ const LINES: usize = 200;
 const LONGEST: usize = 400;
 
 pub struct Journal {
-    child: Child,
+    /// Until it has ended
+    child: Option<Child>,
     output: Option<ChildStdout>,
     rest: Vec<u8>,
     lines: VecDeque<String>,
@@ -41,6 +42,17 @@ impl Journal {
         Self::start(&["-b", "-n4", "-o", "cat", &own])
     }
 
+    /// Without `journalctl`.
+    #[cfg(test)]
+    pub fn of_lines(lines: impl Iterator<Item = String>) -> Self {
+        Self {
+            child: None,
+            output: None,
+            rest: Vec::new(),
+            lines: lines.collect(),
+        }
+    }
+
     fn start(arguments: &[&str]) -> Option<Self> {
         let started = Command::new("journalctl")
             // Not what the programs of users say: anybody in front of the machine can read this
@@ -56,7 +68,7 @@ impl Journal {
         let output = child.stdout.take()?;
         rustix::io::ioctl_fionbio(&output, true).ok()?;
         Some(Self {
-            child,
+            child: Some(child),
             output: Some(output),
             rest: Vec::new(),
             lines: VecDeque::new(),
@@ -76,7 +88,7 @@ impl Journal {
             match output.read(&mut buffer) {
                 Ok(0) => {
                     self.output = None;
-                    let _ = self.child.wait();
+                    self.reap();
                     if !self.rest.is_empty() {
                         self.rest.push(b'\n');
                     }
@@ -101,6 +113,15 @@ impl Journal {
         new
     }
 
+    /// Once it has ended, or is about to. If it waits for a disk that takes a while, and the splash doesn't.
+    fn reap(&mut self) {
+        if let Some(mut child) = self.child.take()
+            && matches!(child.try_wait(), Ok(None))
+        {
+            std::thread::spawn(move || child.wait());
+        }
+    }
+
     /// The last ones, the oldest first.
     pub fn last(&self, count: usize) -> impl Iterator<Item = &str> {
         let skipped = self.lines.len().saturating_sub(count);
@@ -110,10 +131,10 @@ impl Journal {
 
 impl Drop for Journal {
     fn drop(&mut self) {
-        if self.output.is_some() {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
         }
+        self.reap();
     }
 }
 
