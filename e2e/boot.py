@@ -132,6 +132,14 @@ def writes(screen, y):
     return any(screen.at(x, int(y * screen.height) + line) != BACKGROUND for x in range(560, 720) for line in range(12))
 
 
+def dots(screen):
+    """How many typed characters are in the field: what is bright and at least as wide as no letter is. Also in the field
+    of a panel on its side, where nothing else is that bright on the other line."""
+    lines = [[screen.at(x, 663) for x in range(400, 880)], [screen.at(1084, y) for y in range(160, 640)]]
+    runs = "".join("#" if min(color) > 0xC0 else " " for line in lines for color in [*line, BACKGROUND]).split()
+    return sum(len(run) >= 12 for run in runs)
+
+
 def is_login(screen):
     """The login screen has a session in the corner below on the left, which the splash doesn't have."""
     corner = {screen.at(x, y) for x in range(20, 120) for y in range(745, 785)}
@@ -202,16 +210,16 @@ class Film:
         self.vm.press("ret")
 
     def begin(self, text):
+        """Into an empty field. Every key has to be there as a dot."""
         # The question can be there before the driver of the keyboard, and then the first keys go nowhere
-        for _ in range(3):
-            before = self.still()
+        for _ in range(5):
             self.vm.type(text[0])
             with contextlib.suppress(Failed):
-                self.until(lambda screen: screen is not before, 2, "the first key")
+                self.until(dots, 2, "the first key")
                 break
             log(f"{self.vm.name}: the first key didn't show, typed it again")
         self.vm.type(text[1:])
-        self.shoot()
+        self.until(lambda screen: dots(screen) == len(text), 5, f"a dot for each of {len(text)} keys")
 
     def after(self, condition):
         """The pictures from the first one on for which this is true."""
@@ -535,7 +543,7 @@ def the_driver_replaces_the_firmware(vm, film):
     film.during(7)
     film.still()
     vm.type(PASSWORD[5:])
-    film.during(0.5)
+    film.until(lambda screen: dots(screen) == len(PASSWORD), 5, "all of the password")
     vm.press("ret")
     handed_over(vm)
     displays = vm.root("journalctl -b -o cat -u greetlock-splash | grep ' is '")
