@@ -109,6 +109,11 @@ def says_wrong(screen):
     return asks(screen) and screen.count(FIELD_FAILED) > 500
 
 
+def asks_for_passphrase(screen):
+    """The only text that is this long: there is some of it in the left part of the field."""
+    return asks(screen) and any(min(screen.at(x, y)) > 0x90 for x in range(425, 500) for y in range(650, 680))
+
+
 def is_checking(screen):
     """The border of the field has the color of the bar, which isn't there then."""
     return asks(screen) and screen.count(DONE, 8) > 300
@@ -328,8 +333,9 @@ def the_bar_knows_the_last_boot(vm, film):
 
 def seal(vm):
     """The disk opens with a PIN and the TPM as well."""
+    # It takes from 10 to more than 60 seconds with the emulated TPM
     vm.root("PASSWORD=%s NEWPIN=%s systemd-cryptenroll --tpm2-device=auto --tpm2-with-pin=yes --tpm2-pcrs= "
-            "/dev/disk/by-id/virtio-disk0" % (PASSWORD, PIN))
+            "/dev/disk/by-id/virtio-disk0" % (PASSWORD, PIN), timeout=240)
     vm.root("sed -i 's/x-initrd.attach/tpm2-device=auto,x-initrd.attach/' /etc/crypttab")
 
 
@@ -359,10 +365,11 @@ def after_wrong_pins_the_passphrase(vm, film):
     for _ in range(12):
         film.enter("0000")
         film.until(is_checking, 5, "the check")
-        film.until(lambda screen: not is_checking(screen), 20, "its end")
         # Only the same question again is a wrong answer
-        if not says_wrong(film.still()):
+        if asks_for_passphrase(film.until(lambda s: says_wrong(s) or asks_for_passphrase(s), 20, "its end")):
             break
+    else:
+        raise Failed("it never asked for the passphrase")
     film.enter(PASSWORD)
     film.until(is_login, 40, "the login screen")
     vm.wait_for("test -b /dev/mapper/secret0")
