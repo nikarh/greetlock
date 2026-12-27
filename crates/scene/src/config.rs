@@ -793,8 +793,10 @@ pub struct Input {
     pub font: Option<String>,
     pub font_size: f32,
     pub weight: u16,
-    /// Shown while nothing was typed. A question of PAM or greetd, such as for a one-time code, replaces it
+    /// Shown while nothing was typed
     pub placeholder: String,
+    /// Shown instead while there is a question of PAM or greetd, such as for a one-time code, or one of the boot
+    pub prompt_text: String,
     pub check_text: String,
     pub fail_text: String,
     /// Shown for a user who gets switched to instead of asked for a password here
@@ -838,6 +840,7 @@ impl Default for Input {
             font_size: 20.0,
             weight: 400,
             placeholder: "Password".into(),
+            prompt_text: "{prompt}".into(),
             check_text: String::new(),
             fail_text: "{error}".into(),
             switch_text: "Enter to switch to {name}".into(),

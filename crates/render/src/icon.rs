@@ -18,6 +18,7 @@ pub enum Icon {
     Check,
     Previous,
     Next,
+    Lock,
 }
 
 /// In a square of 24. Angles are in turns, clockwise from the right.
@@ -27,6 +28,8 @@ enum Part {
     Arc((f32, f32), f32, f32, f32),
     /// What is in the first circle, but not in the second one
     Moon((f32, f32), f32, (f32, f32), f32),
+    /// Filled, between two corners. The thickness of the lines goes around it and makes it round.
+    Block((f32, f32), (f32, f32)),
 }
 
 const SIZE: f32 = 24.0;
@@ -34,7 +37,7 @@ const SIZE: f32 = 24.0;
 impl Icon {
     /// And how thick the lines are.
     fn parts(self) -> (&'static [Part], f32) {
-        use Part::{Arc, Line, Moon};
+        use Part::{Arc, Block, Line, Moon};
         match self {
             Self::PowerOff => (
                 &[
@@ -79,6 +82,15 @@ impl Icon {
                     Line((10.2, 17.4), (18.5, 7.2)),
                 ],
                 3.2,
+            ),
+            Self::Lock => (
+                &[
+                    Arc((12.0, 7.6), 4.2, 0.5, 0.5),
+                    Line((7.8, 7.6), (7.8, 11.0)),
+                    Line((16.2, 7.6), (16.2, 11.0)),
+                    Block((6.2, 11.8), (17.8, 19.0)),
+                ],
+                2.2,
             ),
             Self::Previous => (
                 &[
@@ -149,6 +161,10 @@ impl Part {
                 let (all, cut) = ((x - ax).hypot(y - ay) - a, (x - bx).hypot(y - by) - b);
                 all.max(-cut)
             }
+            Self::Block((left, top), (right, bottom)) => {
+                let (dx, dy) = ((left - x).max(x - right), (top - y).max(y - bottom));
+                dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0)
+            }
         }
     }
 }
@@ -169,6 +185,7 @@ mod tests {
             Icon::Check,
             Icon::Previous,
             Icon::Next,
+            Icon::Lock,
         ] {
             for size in [12_usize, 24, 61] {
                 let bitmap = icon.draw(size as u32, white);
@@ -178,6 +195,20 @@ mod tests {
                 assert!(edge.clone().all(|(x, y)| alpha(x, y) < 128), "{icon:?}");
                 let full = pixels.chunks(4).filter(|p| p[3] > 100).count();
                 assert!(full > size, "{icon:?} at {size}: {full}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_lock_has_no_gaps() {
+        let white = Color::new(255, 255, 255, 255);
+        for size in 12..100_usize {
+            let bitmap = Icon::Lock.draw(size as u32, white);
+            let pixels = bitmap.pixels();
+            for y in size * 12 / 24 + 1..size * 19 / 24 {
+                for x in size * 7 / 24 + 1..size * 17 / 24 {
+                    assert_eq!(pixels[(y * size + x) * 4 + 3], 255, "{x} {y} of {size}");
+                }
             }
         }
     }

@@ -303,7 +303,7 @@ fn field_text<'a>(input: &'a Input, state: &'a State) -> &'a str {
         Status::Checking => &input.check_text,
         Status::Failed => &input.fail_text,
         Status::Switch => &input.switch_text,
-        Status::Ready if !state.variables.prompt.is_empty() => "{prompt}",
+        Status::Ready if !state.variables.prompt.is_empty() => &input.prompt_text,
         Status::Ready => &input.placeholder,
     }
 }
