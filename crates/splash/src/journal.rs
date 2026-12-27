@@ -21,7 +21,16 @@ impl Journal {
     /// All of this boot, and what comes from now on.
     pub fn follow() -> Option<Self> {
         let count = format!("-n{LINES}");
-        Self::start(&["-b", "-f", &count, "-o", "short-monotonic", "--no-hostname"])
+        let mut arguments = vec!["-b", "-f", &count, "-o", "short-monotonic", "--no-hostname"];
+        // The audit's lines say again what systemd says, only longer
+        arguments.extend([
+            "_TRANSPORT=journal",
+            "_TRANSPORT=stdout",
+            "_TRANSPORT=syslog",
+            "_TRANSPORT=kernel",
+            "_TRANSPORT=driver",
+        ]);
+        Self::start(&arguments)
     }
 
     /// The last words of a unit itself. What systemd says about it is on the screen anyway.
