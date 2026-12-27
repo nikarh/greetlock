@@ -338,6 +338,53 @@ def forged_signals_cost_nothing(d):
     d.unlock()
 
 
+DENY_HINT = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <policy context="mandatory">
+    <deny send_destination="org.freedesktop.login1" send_member="SetLockedHint"/>
+  </policy>
+</busconfig>
+"""
+
+
+@contextlib.contextmanager
+def logind_unreachable(d):
+    """For the word whether the session is locked."""
+    path, reload = "/etc/dbus-1/system.d/e2e.conf", "busctl call org.freedesktop.DBus / org.freedesktop.DBus ReloadConfig"
+    d.vm.write(path, DENY_HINT)
+    d.vm.root(reload)
+    try:
+        yield
+    finally:
+        d.vm.root(f"rm {path}; {reload}")
+
+
+@test("bus", keeps_clean=False)
+def logind_learns_it_later(d):
+    """The login screen shows a session that logind calls locked without asking for a password."""
+    session = d.run("echo $XDG_SESSION_ID")
+
+    def says(locked):
+        return f"loginctl show-session {session} -p LockedHint | grep -q {'yes' if locked else 'no'}"
+
+    with logind_unreachable(d):
+        d.lock()
+        time.sleep(1)
+        d.vm.root(says(False))
+    d.vm.wait_for(says(True), 10)
+    with logind_unreachable(d):
+        d.unlock()
+        time.sleep(1)
+        d.vm.root(says(True))
+    d.vm.wait_for(says(False), 10)
+    # Only the last word counts
+    d.lock()
+    d.vm.wait_for(says(True), 5)
+    d.unlock()
+    d.vm.wait_for(says(False), 5)
+
+
 @test("security")
 def crashes_leave_no_core(d):
     d.vm.root("ulimit -c unlimited; echo '/tmp/core.%p' > /proc/sys/kernel/core_pattern")

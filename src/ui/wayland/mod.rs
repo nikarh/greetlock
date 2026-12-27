@@ -44,6 +44,7 @@ use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::Z
 use self::seat::{Repeat, Seat};
 use self::surface::{Prelock, View};
 use super::core::{Auth, Core, IMAGES_TIMEOUT, Message, People, Phase};
+use super::hint;
 use super::{Error, Exit, Options, Progress};
 use crate::auth::fingerprint;
 use crate::login1;
@@ -629,9 +630,7 @@ impl App {
         // On one thread, so that the last word is the right one
         let (hint, hints) = mpsc::channel();
         let thread = std::thread::spawn(move || {
-            while let Ok(locked) = hints.recv() {
-                login1::set_locked(locked);
-            }
+            hint::tell(&hints, login1::set_locked);
         });
         let _ = hint.send(true);
         self.hint = Some((hint, thread));

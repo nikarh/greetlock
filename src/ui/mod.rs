@@ -6,6 +6,7 @@
 
 mod core;
 mod direct;
+mod hint;
 mod wayland;
 
 use std::io;

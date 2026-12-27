@@ -203,15 +203,9 @@ fn escape(text: &str) -> String {
 }
 
 /// Tells logind, and through it others, whether this session is locked.
-pub fn set_locked(locked: bool) {
-    let set = Bus::connect()
-        .and_then(|mut bus| bus.call(SERVICE, OWN_SESSION, SESSION, "SetLockedHint", (locked,)));
-    if let Err(error) = set {
-        tracing::warn!(
-            "can't tell logind that the session is {}locked: {error}",
-            if locked { "" } else { "un" }
-        );
-    }
+pub fn set_locked(locked: bool) -> Result<()> {
+    Bus::connect()?.call(SERVICE, OWN_SESSION, SESSION, "SetLockedHint", (locked,))?;
+    Ok(())
 }
 
 /// Calls `lock` whenever logind wants this session to lock, as with `loginctl lock-session`. Only returns when that
@@ -230,18 +224,18 @@ pub fn watch_lock_requests(lock: impl Fn()) -> Result<()> {
                 && s.member().is_some_and(|m| &*m == "Lock")
                 && s.path().is_some_and(|p| p == own)
         };
-pub enum Sleep {
-    /// Whether the machine can hibernate
-    CanHibernate(bool),
-    /// It sleeps once this is dropped, or after a few seconds
-    Soon(OwnedFd),
-    Over,
         if wanted(&signal) {
             lock();
         }
     }
 }
 
+pub enum Sleep {
+    /// Whether the machine can hibernate
+    CanHibernate(bool),
+    /// It sleeps once this is dropped, or after a few seconds
+    Soon(OwnedFd),
+    Over,
     /// Until `CanHibernate` comes again it may sleep without a word
     Unknown,
 }
@@ -296,7 +290,7 @@ fn follow_sleep(say: impl Fn(Sleep)) -> Result<()> {
 fn wait_for_sleep(bus: &mut Bus, starts: bool) -> Result<()> {
     loop {
         let signal = bus.next_signal()?;
-        if bus.is_from(&signal, SERVICE) && signal.read1::<bool>().is_ok_and(|s| s == starts) {
+        if signal.read1::<bool>().is_ok_and(|s| s == starts) {
             return Ok(());
         }
     }
@@ -378,9 +372,7 @@ impl Seat {
         let mut bus = self.bus.borrow_mut();
         let mut last = None;
         while let Some(signal) = bus.try_signal()? {
-            if signal.path().is_none_or(|path| *path != *self.session)
-                || !bus.is_from(&signal, SERVICE)
-            {
+            if signal.path().is_none_or(|path| *path != *self.session) {
                 continue;
             }
             match signal.member().as_deref() {
