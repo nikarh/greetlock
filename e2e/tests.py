@@ -150,6 +150,19 @@ def memory_is_closed_to_the_user(d):
     d.unlock()
 
 
+@test("security")
+def a_compositor_can_look_who_connects(d):
+    """From the moment of the connection on: a compositor that only lets some programs lock may look right then."""
+    d.run("timeout 5 strace -f -o /tmp/connects -e trace=prctl,connect greetlock --foreground", check=False)
+    d.assert_locked()
+    calls = d.vm.root("grep -E 'PR_SET_DUMPABLE|/wayland-' /tmp/connects").splitlines()
+    connects = [i for i, call in enumerate(calls) if "/wayland-" in call]
+    # Not even strace sees the address while the memory is closed
+    expect(connects, f"it was closed while it connected: {calls}")
+    for i in connects:
+        expect("SUID_DUMP_USER" in calls[i - 1] and "SUID_DUMP_DISABLE" in calls[i + 1], f"{calls}")
+
+
 READ_MEMORY = r"""
 import re, sys
 found = 0

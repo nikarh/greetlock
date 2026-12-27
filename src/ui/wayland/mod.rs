@@ -203,7 +203,13 @@ impl Ui {
     ) -> Result<Self, Error> {
         let (mailbox, inbox) = Mailbox::new()?;
         let auth = auth(mailbox.clone());
-        let connection = Connection::connect_to_env()?;
+        // The compositor may want to know who this is, and look as soon as somebody connects. It has done so once it
+        // answers. There is nothing secret in memory yet
+        let connection = process::with_open_proc(|| {
+            let connection = Connection::connect_to_env()?;
+            connection.roundtrip()?;
+            Ok::<_, Error>(connection)
+        })?;
         let mut queue = connection.new_event_queue();
         let qh = queue.handle();
         let _registry = connection.display().get_registry(&qh, ());
@@ -230,8 +236,7 @@ impl Ui {
             hint: None,
             qh,
         };
-        // The compositor may want to know who this is. There is nothing secret in memory yet
-        process::with_open_proc(|| queue.roundtrip(&mut app))?;
+        queue.roundtrip(&mut app)?;
         // The names, sizes and scales of the outputs
         queue.roundtrip(&mut app)?;
         app.check_globals()?;
