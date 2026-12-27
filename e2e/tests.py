@@ -6,7 +6,8 @@ import struct
 import time
 import zlib
 
-from desktop import BACKGROUND, COLORS, COMPOSITORS, GREETERS, Failed, Reader, install_module
+from desktop import BACKGROUND, COLORS, COMPOSITORS, GREETERS, SCALE, Failed, Reader, install_module
+from vm import field, millimeters
 
 ALL = []
 
@@ -327,6 +328,24 @@ def outputs_come_and_go(d):
             d.assert_locked()
     d.enter("wrong")
     d.wait_for_failure()
+    d.unlock()
+
+
+@test("robust", keeps_clean=False)
+def as_large_as_in_reality(d):
+    """The field of 500 is 10 cm wide, and stays so whatever scale the desktop has."""
+    good = d.vm.root("cat /etc/greetlock/config.toml")
+    with_config(d, good.replace(SCALE.strip(), ""))
+    d.run("swaymsg 'output Virtual-1 scale 1'")
+    d.lock()
+    d.wait_for_color(BACKGROUND)
+    expected = 100 / millimeters(d.vm) * d.vm.screen().width
+    for scale in [1, 1.4, 2, 3]:
+        d.run(f"swaymsg 'output Virtual-1 scale {scale}'")
+        time.sleep(0.5)
+        d.assert_locked()
+        found = field(d.vm.screen())
+        expect(abs(found - expected) <= 3, f"{found} pixels instead of {expected:.0f} at scale {scale}")
     d.unlock()
 
 
