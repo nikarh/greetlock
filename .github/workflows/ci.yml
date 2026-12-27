@@ -114,7 +114,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: lock, groups: lock/ }
+          - { part: lock, groups: lock/ process/ service/ }
           - { part: security, groups: security/ auth/ users/ }
           - { part: others, groups: robust/ greeter/ mac/ shader/ }
           # The boot splash has a program of its own, e2e/boot.py
