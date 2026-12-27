@@ -661,6 +661,21 @@ def pam_asks_for_a_code(d):
 
 
 @test("auth")
+def unlocks_while_nobody_may_log_in(d):
+    """As in the last minutes before a planned shutdown: that is about new sessions, not about the one that is open."""
+    d.lock()
+    d.vm.write("/run/nologin", "The system is going down\n")
+    try:
+        d.enter("wrong")
+        d.wait_for_failure()
+        d.assert_locked()
+        time.sleep(0.5)
+        d.unlock()
+    finally:
+        d.vm.root("rm /run/nologin")
+
+
+@test("auth")
 def logind_can_lock(d):
     d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
     d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
