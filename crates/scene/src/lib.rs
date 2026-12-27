@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+mod avatars;
 pub mod config;
 pub mod images;
 pub mod manifest;

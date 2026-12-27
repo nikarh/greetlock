@@ -68,6 +68,21 @@ the first picture is the same either way. In standby it was there long ago.
 What is behind a shader that works isn't drawn. The source is checked by the driver's compiler only; one that doesn't
 compile is left out.
 
+## Pictures of users
+
+Everybody can choose their own, and all lock screens and the login screen show it. So it has less memory than others
+(`avatar_memory`), and they are decoded one after the other. What is kept is a square of 512 pixels. If that is smaller
+than the picture, a copy of it stays for the next time (`crates/scene/src/avatars.rs`):
+
+- Every user has their own copies, in a directory that only they can write to, also the user of the login screen. root
+  makes none for others.
+- The name of a copy has the path of the picture, its device, inode and size, and when it was changed. The picture has to
+  be there and readable each time, only then its copy counts. The next lock screen removes copies of those that are gone or
+  have changed.
+- A copy is written to another file first and then renamed. It is read like any other picture, and one that is broken is
+  made again.
+- All of them together have up to 64 MiB. Where there is no place for them everything works, but it takes longer.
+
 ## What unlocks
 
 Only `unlock` in `src/ui/mod.rs`, which is only called on a success of PAM and a match of fprintd, and only does

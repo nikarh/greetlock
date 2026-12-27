@@ -9,11 +9,9 @@ use std::sync::mpsc;
 use greetlock_render::style::Color;
 use greetlock_render::{Bitmap, Pixels, decode, icon::Icon};
 
+use crate::avatars::Avatars;
 use crate::config::General;
 use crate::manifest;
-
-/// Pictures of users are kept as squares with no more pixels than this at a side.
-const PORTRAIT: u32 = 512;
 
 /// Says that a file was read, or that it can't be.
 pub struct Decoded {
@@ -37,14 +35,7 @@ impl Wanted {
     }
 
     fn read_with(self, open: impl Fn(&Path, usize) -> Result<Pixels, decode::Error>) -> Decoded {
-        let read = || {
-            let pixels = open(&self.file, self.most)?;
-            Ok(if self.portrait {
-                pixels.square(PORTRAIT)
-            } else {
-                pixels
-            })
-        };
+        let read = || open(&self.file, self.most);
         // Otherwise a decoder that panics would leave everybody waiting for it
         let read = catch_unwind(AssertUnwindSafe(read))
             .unwrap_or_else(|_| Err("the decoder crashed".into()));
@@ -117,8 +108,9 @@ impl Images {
         let (portraits, queue) = mpsc::channel::<Wanted>();
         let deliver_portrait = deliver.clone();
         std::thread::spawn(move || {
+            let avatars = Avatars::default();
             for wanted in queue {
-                deliver_portrait(wanted.read());
+                deliver_portrait(wanted.read_with(|path, most| avatars.open(path, most)));
             }
         });
         Self::with(config, move |wanted: Wanted| {

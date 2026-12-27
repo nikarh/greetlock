@@ -1193,6 +1193,45 @@ def portraits_need_little_memory(d):
         d.vm.root(f"rm {icons}/*")
 
 
+@test("greeter", ["direct"], keeps_clean=False, prepare=lambda d: None)
+def large_portraits_are_decoded_once(d):
+    """The login screen and the lock screen of each user keep small copies of their own."""
+    path = d.vm.dir / "large.png"
+    path.write_bytes(black_png(4000, 4000))
+    icons = "/var/lib/AccountsService/icons"
+    d.vm.root(f"mkdir -p {icons}; rm -rf /var/cache/greetlock/greetlock /home/alice/.cache/greetlock")
+    for user in COLORS:
+        d.vm.put(path, f"{icons}/{user}", "644")
+
+    def copies_of(user, cache, of=tuple(COLORS)):
+        find = f"find {cache}/greetlock/avatars -type f -user {user} -perm 600"
+        names = " && ".join(f"{find} | grep -q '%2Ficons%2F{one}$'" for one in of)
+        d.vm.wait_for(f"{names} && test $({find} | wc -l) = {len(of)}", 15)
+        return d.vm.root(f"{find} | sort")
+
+    def memory():
+        most = d.vm.root("cat $(pgrep -u greeter -x greetlock | sed 's|.*|/proc/&/status|') | awk '/VmHWM/ {print $2}'")
+        return max(map(int, most.split())) // 1024
+
+    try:
+        with greeter_showing(d, "[[avatar]]"):
+            first = copies_of("greeter", "/var/cache/greetlock"), memory()
+        with greeter_showing(d, "[[avatar]]"):
+            time.sleep(1.5)
+            second = copies_of("greeter", "/var/cache/greetlock"), memory()
+            print(f"the login screen needed {first[1]} MiB at most, and the next one {second[1]}")
+            expect(second[0] == first[0], "they were made again")
+            expect(second[1] < first[1] - 30, f"it needed {second[1]} MiB after {first[1]}")
+            d.vm.root(f"rm {icons}/bob; echo >> {icons}/carol")
+            d.unlock()
+            # Without the one that is gone
+            d.lock()
+            copies_of("alice", "/home/alice/.cache", ["alice", "carol"])
+            d.unlock()
+    finally:
+        d.vm.root(f"rm -f {icons}/*")
+
+
 @test("greeter", ["direct", "sway"], keeps_clean=False, prepare=lambda d: None)
 def a_picture_of_a_user_that_is_too_large(d):
     """Users may choose their own. It must not take the login screen from everybody."""
