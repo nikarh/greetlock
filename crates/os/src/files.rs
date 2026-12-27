@@ -84,7 +84,7 @@ impl OwnDirectory {
 
     /// All at once or not at all, and only if nobody else is writing here and there is not more than `most` in the end.
     pub fn write(&self, name: &str, content: &[u8], most: u64) -> io::Result<()> {
-        // A descriptor of its own, which lets go of the lock when it is closed
+        // A descriptor of its own, as another one of this process would share the lock
         let turn = rustix::fs::openat(
             &self.0,
             ".",
@@ -92,6 +92,13 @@ impl OwnDirectory {
             Mode::empty(),
         )?;
         rustix::fs::flock(&turn, FlockOperation::NonBlockingLockExclusive)?;
+        let written = self.write_alone(name, content, most);
+        // Closing it isn't enough: a child that was just started may still have a copy
+        rustix::fs::flock(&turn, FlockOperation::Unlock)?;
+        written
+    }
+
+    fn write_alone(&self, name: &str, content: &[u8], most: u64) -> io::Result<()> {
         // Somebody may have crashed here
         self.remove(Self::NEW)?;
         let used: u64 = self.files()?.iter().map(|(_, length)| length).sum();
@@ -251,6 +258,25 @@ mod tests {
         assert!(open().is_err(), "others can write to it");
         assert!(OwnDirectory::make(Path::new("/"), &["tmp"]).is_err());
         assert!(OwnDirectory::make(&base, &["link"]).is_ok());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn children_do_not_keep_the_directory_locked() {
+        let base = std::env::temp_dir().join(format!("greetlock-children-{}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        let directory = OwnDirectory::make(&base, &["a"]).unwrap();
+        std::thread::scope(|scope| {
+            let children = scope.spawn(|| {
+                for _ in 0..200 {
+                    let child = std::process::Command::new("true").status();
+                    assert!(child.unwrap().success());
+                }
+            });
+            while !children.is_finished() {
+                directory.write("one", b"1", 10).unwrap();
+            }
+        });
         std::fs::remove_dir_all(base).unwrap();
     }
 
