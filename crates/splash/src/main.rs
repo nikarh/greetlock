@@ -6,6 +6,7 @@ mod app;
 mod boot;
 mod client;
 mod control;
+mod copy;
 mod journal;
 mod keyboards;
 mod prompts;
@@ -15,7 +16,7 @@ mod times;
 
 use std::io::Write;
 use std::os::unix::net::UnixDatagram;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use greetlock_display::{Devices, Open};
@@ -23,10 +24,12 @@ use greetlock_display::{Devices, Open};
 const HELP: &str = "\
 The boot splash of greetlock, started by systemd in the initramfs
 
-Usage: greetlock-splash [--files DIRECTORY | --console]
+Usage: greetlock-splash [--shutdown DIRECTORY | --copy DIRECTORY | --console]
 
 Options:
-  --files DIRECTORY   What `greetlock splash-image` made, if it isn't in the image that this runs in
+  --shutdown DIRECTORY
+                      Take the screen from the desktop, with what `greetlock splash-image` made there
+  --copy DIRECTORY    Put the program and its libraries there
   --console           Make the text console draw again, after the splash
   -h, --help
   -V, --version
@@ -52,7 +55,10 @@ fn main() -> ExitCode {
     if arguments.contains("--console") {
         return console();
     }
-    let files = arguments.opt_value_from_str::<_, PathBuf>("--files");
+    if let Ok(Some(directory)) = arguments.opt_value_from_str::<_, PathBuf>("--copy") {
+        return copied(&directory);
+    }
+    let files = arguments.opt_value_from_str::<_, PathBuf>("--shutdown");
     if help || files.is_err() || version || !arguments.finish().is_empty() {
         let text = if version {
             concat!("greetlock-splash ", env!("GREETLOCK_VERSION"), "\n")
@@ -66,7 +72,7 @@ fn main() -> ExitCode {
     if let Err(error) = greetlock_os::process::close_memory() {
         tracing::warn!("the memory stays open to root: {error}");
     }
-    let result = app::App::new(&files.unwrap_or_else(|| "/".into())).and_then(|mut app| {
+    let result = app::App::new(files.as_deref()).and_then(|mut app| {
         ready();
         app.run()
     });
@@ -74,6 +80,16 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             tracing::error!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn copied(directory: &Path) -> ExitCode {
+    match copy::to(directory) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!("{}: {error}", directory.display());
             ExitCode::FAILURE
         }
     }

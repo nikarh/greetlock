@@ -143,19 +143,29 @@ master but keeps the card open, so its last picture stays and the console doesn'
 greetlock has its first picture on the screen, it says so on Plymouth's socket, and the splash ends. That is also the
 end of the boot for the record. Whatever happens, after 20 seconds it ends by itself.
 
-The login screen has the same background from the same config, so the last picture of the splash is the first one of the
-login screen without its widgets. In between, the compositor sets up the display, which can be black for a moment; how
-long is up to the compositor. `handover = false` under `[splash]` ends the splash before greetd starts, for a login
-screen that needs the card for itself.
+The login screen has the same background from the same config and draws in the same mode, so the last picture of the
+splash is the first one of the login screen without its widgets. The display is set up once, by the first picture of the
+splash, and never again until somebody logs in.
+
+A login screen inside a compositor doesn't have that: compositors start with a black picture. `handover = false` under
+`[splash]` ends the splash before greetd starts, for a login screen that needs the card for itself.
 
 Other login managers get what they get from Plymouth: `plymouth-quit.service`, or `quit --retain-splash`.
 
 ## Shutting down
 
-`greetlock-splash-shutdown.service` is the same program, started once the sessions and the login screen are off the
-screen: "Shutting down" or "Restarting", with the unit that is being stopped and its time limit. It isn't in the
-initramfs, so `greetlock splash-image` first prepares the fonts and the keymap in `/run`. It ends with the last processes,
-so it doesn't keep a file system busy.
+`greetlock-splash-shutdown.service` is the same program: "Shutting down" or "Restarting", with the unit that is being
+stopped and its time limit. It is on the screen before the desktop is gone, and until the machine is off:
+
+1. Sessions, login screens and users' services are ordered before `greetlock-splash-guard.service`, so when the machine
+   shuts down, systemd stops that one first. Stopping it waits for the splash. (When only one of the others ends, nothing
+   happens.)
+2. The splash copies itself, its libraries, the fonts and the keymap to `/run`, so that it keeps no file system busy.
+3. It goes to a virtual terminal that nobody uses (63), in graphics mode. logind then takes the card from the compositor,
+   which is still running, so its last picture stays on the screen.
+4. The splash draws its first picture over that, and only then says that it is ready. Now the sessions end.
+
+If any of this takes longer than 5 seconds, the machine shuts down without it.
 
 For updates, PackageKit and others say how far they are through Plymouth's protocol, and the bar shows that.
 
@@ -179,9 +189,17 @@ doesn't fit. `layout` under `[splash]` says what it is.
 ## Tests
 
 `e2e/boot.py` boots an Arch Linux with encrypted disks in virtual machines, types on its keyboard and films the screen:
-passwords and TPM2 PINs, wrong and right, several disks, a crash of the splash, a login screen that can't start, a broken
+that nothing comes between the splash and the login screen, or between the desktop and the shutdown; passwords and TPM2 PINs, wrong and right, several disks, a crash of the splash, a login screen that can't start, a broken
 initramfs, the driver of the card taking over or coming late, two cards, a turned panel, the bar after an earlier boot,
-Plymouth's command, and shutting down.
+and Plymouth's command.
+
+## What still turns black
+
+- **Before the splash**: firmware and boot loader draw what they want. Some drivers show garbage or nothing for a moment
+  when they take the display over from the firmware; the splash is there again with their first picture.
+- **From the login screen to the desktop**: greetd ends one before it starts the other, and the desktop's compositor starts
+  with a black picture.
+- **At the very end**: the kernel turns the card off just before the machine.
 
 ## Not there
 

@@ -1,0 +1,14 @@
+[Unit]
+Description=Keep the desktop on the screen until the shutdown splash is there
+Documentation=https://github.com/nikarh/greetlock/blob/main/docs/boot-splash.md
+ConditionKernelCommandLine=!greetlock.splash=0
+ConditionKernelCommandLine=!plymouth.enable=0
+ConditionVirtualization=!container
+# Sessions and login screens are ordered before this (session-.scope.d and so on), and so stop after it
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+ExecStop=-/bin/sh -c '[ "$(systemctl is-system-running)" != stopping ] || systemctl start greetlock-splash-shutdown.service'
+TimeoutStopSec=6

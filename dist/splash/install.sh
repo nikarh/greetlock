@@ -23,6 +23,7 @@ want() { # target, unit
   ln -sfn "../$2" "$units/$1.target.wants/$2"
 }
 want multi-user greetlock-splash-quit.service
+want multi-user greetlock-splash-guard.service
 for target in poweroff reboot halt kexec; do
   want "$target" greetlock-splash-shutdown.service
 done

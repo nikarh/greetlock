@@ -106,3 +106,34 @@ pub fn signal_systemd(n: i32) -> io::Result<()> {
         _ => Err(io::Error::last_os_error()),
     }
 }
+/// The files of all libraries this program runs with, by the names it looked for. The dynamic loader is one of them.
+#[must_use]
+pub fn libraries() -> Vec<std::path::PathBuf> {
+    unsafe extern "C" fn add(
+        library: *mut libc::dl_phdr_info,
+        _: libc::size_t,
+        all: *mut libc::c_void,
+    ) -> libc::c_int {
+        // SAFETY: `all` is the vector below, which nobody else uses during the call, and the C library passes a valid
+        // struct, whose name is null or a string.
+        let (all, name) = unsafe {
+            let all = &mut *all.cast::<Vec<std::path::PathBuf>>();
+            ((all), (*library).dlpi_name)
+        };
+        if !name.is_null() {
+            // SAFETY: see above.
+            let name = unsafe { std::ffi::CStr::from_ptr(name) };
+            // The program itself has no name, and what the kernel provides has no path
+            if name.to_bytes().starts_with(b"/") {
+                let name =
+                    <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(name.to_bytes());
+                all.push(name.into());
+            }
+        }
+        0
+    }
+    let mut all = Vec::new();
+    // SAFETY: `add` gets the vector that it expects, and doesn't unwind but for a lack of memory, which aborts.
+    unsafe { libc::dl_iterate_phdr(Some(add), (&raw mut all).cast()) };
+    all
+}

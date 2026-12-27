@@ -5,12 +5,17 @@ DefaultDependencies=no
 ConditionKernelCommandLine=!greetlock.splash=0
 ConditionKernelCommandLine=!plymouth.enable=0
 ConditionVirtualization=!container
-# What was on the screen stops first. For the sessions see session-.scope.d
-After=greetd.service display-manager.service getty@tty1.service
+# At once: what is on the screen stays until this is there, see greetlock-splash-guard.service
 Before=systemd-poweroff.service systemd-reboot.service systemd-halt.service systemd-kexec.service
+# Until the machine is off
+SurviveFinalKillSignal=yes
 
 [Service]
 Type=notify
+SyslogIdentifier=greetlock-splash
 RuntimeDirectory=greetlock-splash
+# From the memory, so that it doesn't keep a file system busy
+ExecStartPre=/usr/bin/greetlock-splash --copy /run/greetlock-splash
 ExecStartPre=/usr/bin/greetlock splash-image /run/greetlock-splash
-ExecStart=/usr/bin/greetlock-splash --files /run/greetlock-splash
+ExecStart=/run/greetlock-splash/ld.so --library-path /run/greetlock-splash/lib /run/greetlock-splash/greetlock-splash --shutdown /run/greetlock-splash
+TimeoutStartSec=5

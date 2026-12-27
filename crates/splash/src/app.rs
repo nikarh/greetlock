@@ -10,7 +10,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use greetlock_display::{Action, Cards, Devices, Event, Uevents};
+use greetlock_display::{Action, Cards, Devices, Event, Open, Uevents};
 use greetlock_keys::{Key, Keys};
 use greetlock_os::LocalTime;
 use greetlock_render::cpu::Painter;
@@ -35,6 +35,11 @@ use news::News;
 
 /// Displays that don't say when they show a picture get no more than this.
 const FRAME: Duration = Duration::from_millis(8);
+
+/// The last virtual terminal, which nobody uses and where logind starts no login.
+const TERMINAL: u32 = 63;
+/// How long a desktop may take to let go of the screen.
+const PATIENCE: Duration = Duration::from_secs(2);
 
 /// What systemd takes these signals for.
 const POWER_OFF: i32 = 4;
@@ -89,8 +94,10 @@ enum Phase {
 }
 
 impl App {
-    /// `files` is where `greetlock splash-image` has put what it needs, `/` in the initramfs.
-    pub fn new(files: &Path) -> io::Result<Self> {
+    /// `shutdown` is where `greetlock splash-image` has put what it needs when it takes the screen from a desktop. In the
+    /// initramfs that is `/`.
+    pub fn new(shutdown: Option<&Path>) -> io::Result<Self> {
+        let files = shutdown.unwrap_or(Path::new("/"));
         let config = Rc::new(Config::load_or_built_in(Path::new(config::PATH)));
         let files = files.join(manifest::DIRECTORY.trim_start_matches('/'));
         Manifest::load(&files).use_fonts();
@@ -110,7 +117,7 @@ impl App {
         times.learn(Path::new(times::FILE));
         let mut app = Self {
             cards: Cards::new(devices.clone()),
-            keyboards: Keyboards::new(devices, keys),
+            keyboards: Keyboards::new(devices.clone(), keys),
             uevents,
             control,
             systemd: Systemd::new()?,
@@ -143,9 +150,17 @@ impl App {
             phase: Phase::Shown,
             config,
         };
+        if shutdown.is_some() {
+            take_screen(&devices)?;
+        }
         app.find_displays(None);
         app.keys_changed();
         app.next_prompt();
+        if shutdown.is_some() {
+            // What was on the screen until now may go once this is there
+            app.show_news(Instant::now());
+            app.draw();
+        }
         Ok(app)
     }
 
@@ -449,6 +464,16 @@ impl App {
         self.state.field.strokes += 1;
         self.redraw();
     }
+}
+
+/// The desktop is still there, and its last picture stays until the first one of the splash.
+fn take_screen(devices: &Devices) -> io::Result<()> {
+    let terminal = devices.open(&format!("tty{TERMINAL}"))?;
+    let taken = greetlock_os::console::take_screen(terminal, TERMINAL, PATIENCE);
+    if let Err(error) = &taken {
+        tracing::warn!("what is on the screen doesn't let go of it: {error}");
+    }
+    taken
 }
 
 fn tell_systemd(signal: i32) {
