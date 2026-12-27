@@ -182,6 +182,10 @@ class Film:
         return now
 
     def enter(self, text):
+        self.begin(text)
+        self.vm.press("ret")
+
+    def begin(self, text):
         # The question can be there before the driver of the keyboard, and then the first keys go nowhere
         for _ in range(3):
             before = self.still()
@@ -192,7 +196,6 @@ class Film:
             log(f"{self.vm.name}: the first key didn't show, typed it again")
         self.vm.type(text[1:])
         self.shoot()
-        self.vm.press("ret")
 
     def after(self, condition):
         """The pictures from the first one on for which this is true."""
@@ -413,6 +416,15 @@ def kernel_options(vm, options):
     vm.root(f"sed -i 's/{CMDLINE}/{options} {CMDLINE}/' /boot/grub/grub.cfg")
 
 
+def handed_over(vm):
+    """The login screen says when it is there, and that ends the splash. The machine can stand still for half a minute
+    when a compositor draws on this card of QEMU's, so nobody looks at that."""
+    vm.wait_for("test -b /dev/mapper/secret0", 60)
+    vm.wait_for("test $(systemctl show greetlock-splash -P SubState) = dead", 90)
+    log_of_unit = vm.root("journalctl -b -o cat -u greetlock-splash")
+    assert "the login screen can come" in log_of_unit and "no login screen said" not in log_of_unit, log_of_unit
+
+
 def late_driver(vm):
     encrypt(vm, [PASSWORD])
     vm.write("/etc/modprobe.d/late.conf", "blacklist bochs\n")
@@ -428,14 +440,13 @@ def the_driver_replaces_the_firmware(vm, film):
     late_driver(vm)
     film.restart()
     film.until(asks, 30, "the question")
-    vm.type(PASSWORD[:5])
+    film.begin(PASSWORD[:5])
     film.during(7)
     film.still()
     vm.type(PASSWORD[5:])
     film.during(0.5)
     vm.press("ret")
-    film.until(is_login, 40, "the login screen")
-    vm.wait_for("test -b /dev/mapper/secret0")
+    handed_over(vm)
     displays = vm.root("journalctl -b -o cat -u greetlock-splash | grep ' is '")
     assert displays.count("1280x800") == 2, displays
 
@@ -446,8 +457,7 @@ def there_is_no_display_at_first(vm, film):
     film.restart()
     film.until(asks, 30, "the question")
     film.enter(PASSWORD)
-    film.until(is_login, 40, "the login screen")
-    vm.wait_for("test -b /dev/mapper/secret0")
+    handed_over(vm)
 
 
 @test(disks=1, cards=("virtio-gpu-pci", "virtio-gpu-pci"))

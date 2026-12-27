@@ -186,7 +186,7 @@ impl Scene {
         }
         for (index, w) in config.input.iter().enumerate() {
             if shown(&w.output, w.mode) {
-                let view = Box::new(InputView::new(w));
+                let view = Box::default();
                 widgets.push((
                     w.z,
                     Widget {
@@ -612,21 +612,15 @@ pub fn ease([x1, y1, x2, y2]: [f32; 4], x: f32) -> f32 {
     at(y1, y2, f32::midpoint(low, high))
 }
 
+/// The first picture is of how things are, not of the way there: a display can appear when half of a password is typed.
+#[derive(Default)]
 struct InputView {
-    dots: Tween<f32>,
-    border: Tween<Gradient>,
+    dots: Option<Tween<f32>>,
+    border: Option<Tween<Gradient>>,
     text: Cached,
 }
 
 impl InputView {
-    fn new(input: &Input) -> Self {
-        Self {
-            dots: Tween::new(0.0),
-            border: Tween::new(input.border_color),
-            text: Cached::default(),
-        }
-    }
-
     /// Returns whether it is still moving.
     fn draw(
         &mut self,
@@ -641,8 +635,7 @@ impl InputView {
         let scale = size.scale;
         let field = &state.field;
         if field.hidden {
-            // It comes back as it is then, not on its way there
-            (self.dots, self.border) = (Tween::new(0.0), Tween::new(input.border_color));
+            (self.dots, self.border) = (None, None);
             return false;
         }
         let rect = place(
@@ -656,7 +649,8 @@ impl InputView {
 
         let animations = &config.animation;
         let target = border_color(input, field);
-        let (border_color, coloring) = self.border.to(target, animations.colors, tools.now);
+        let border_tween = self.border.get_or_insert_with(|| Tween::new(target));
+        let (border_color, coloring) = border_tween.to(target, animations.colors, tools.now);
         if let Some(shadow) = input.shadow {
             ops.push(shadow_op(shadow, rect, radius, scale));
         }
@@ -678,7 +672,8 @@ impl InputView {
             None if !hidden => field.typed,
             _ => 0,
         };
-        let (dots, typing) = self.dots.to(typed as f32, animations.dots, tools.now);
+        let dots = self.dots.get_or_insert_with(|| Tween::new(typed as f32));
+        let (dots, typing) = dots.to(typed as f32, animations.dots, tools.now);
         draw_dots(input, inside, room, dots, ops);
 
         let quiet = input.hide_length && field.typed > 0 && field.status != Status::Checking;
@@ -876,6 +871,18 @@ mod tests {
             panic!("nothing drawn");
         };
         assert_eq!((*rect, color.a), (SIZE.rect(), 1.0));
+    }
+
+    #[test]
+    fn the_first_picture_does_not_move() {
+        let mut stage = Stage::new("[[input]]");
+        stage.state.field.typed = 3;
+        let first = stage.draw(0);
+        assert!(!stage.scene.is_animating());
+        assert!(stage.draw(1000) == first);
+        stage.state.field.typed = 4;
+        stage.draw(0);
+        assert!(stage.scene.is_animating());
     }
 
     #[test]
