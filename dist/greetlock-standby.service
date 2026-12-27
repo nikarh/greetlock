@@ -6,6 +6,8 @@ Documentation=https://github.com/nikarh/greetlock
 PartOf=graphical-session.target
 After=graphical-session.target
 ConditionEnvironment=WAYLAND_DISPLAY
+# Without it locking through logind does nothing, so it never stays away
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/usr/bin/greetlock standby
@@ -13,6 +15,9 @@ ExecStart=/usr/bin/greetlock standby
 KillMode=process
 Restart=on-failure
 RestartSec=1
+# Less often while there is no compositor
+RestartSteps=5
+RestartMaxDelaySec=30
 
 [Install]
 WantedBy=graphical-session.target

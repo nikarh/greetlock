@@ -7,6 +7,7 @@
 //! greetlock ─ supervisor ─ lock screen ─ PAM
 //! ```
 
+use std::fs::TryLockError;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -152,13 +153,58 @@ fn is_gone(compositor: Option<&OwnedFd>, code: Option<i32>, lock: &Lock) -> bool
 pub struct Supervisor {
     pub config: PathBuf,
     /// Where requests to lock arrive. None: locks right away, once
-    pub standby: Option<UnixListener>,
+    pub standby: Option<Standby>,
     /// Told once that the lock screen is there
     pub waiting: Option<OwnedFd>,
     /// Asks for a lock when logind wants one, only with `standby`
     pub watcher: Option<Watcher>,
     /// The process of the compositor, readable once it has ended
     pub compositor: Option<OwnedFd>,
+}
+
+/// The socket for requests, of the only one that waits for them on this compositor.
+pub struct Standby {
+    path: PathBuf,
+    listener: UnixListener,
+    /// The lock screen of another one was there, and left the screen locked
+    left_locked: bool,
+    /// Locked for as long as any process that was forked from this one lives
+    _turn: std::fs::File,
+}
+
+impl Standby {
+    /// Waits until the last one is gone. When its service was stopped while the screen was locked, that is its lock
+    /// screen, which goes on taking requests until then.
+    pub fn listen(path: &Path) -> std::io::Result<Self> {
+        let turn = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path.with_extension("lock"))?;
+        let mut left_locked = false;
+        if let Err(TryLockError::WouldBlock) = turn.try_lock() {
+            tracing::info!("another one is there, waiting for its end");
+            turn.lock()?;
+            left_locked = login1::is_locked();
+        }
+        match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        Ok(Self {
+            path: path.into(),
+            listener: UnixListener::bind(path)?,
+            left_locked,
+            _turn: turn,
+        })
+    }
+}
+
+impl Drop for Standby {
+    fn drop(&mut self) {
+        // While nobody else can have made it
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 /// A process that waits for `loginctl lock-session` and asks for the lock like everybody else, over the socket. So no
@@ -176,6 +222,21 @@ impl Watcher {
         }
     }
 
+    /// Asks until the request has arrived somewhere: when a service is started again while the screen is locked, its
+    /// socket belongs to the lock screen that is there, and to the new one only after that has ended.
+    fn ask(&self) {
+        loop {
+            // While it fades out it answers nobody, and then it does or is gone
+            match ask(&self.socket, None) {
+                Answer::Locked => return,
+                Answer::Late => {
+                    return tracing::error!("logind wanted a lock, but there was no answer");
+                }
+                Answer::Nobody => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    }
+
     /// Must be called while there is only one thread.
     fn start(&mut self, delay: Duration) {
         let start = || {
@@ -183,11 +244,7 @@ impl Watcher {
                 Fork::Child => {
                     process::die_with_parent();
                     std::thread::sleep(delay);
-                    let error = login1::watch_lock_requests(|| {
-                        if !ask_standby(&self.socket) {
-                            tracing::error!("logind wanted a lock, but there was no answer");
-                        }
-                    });
+                    let error = login1::watch_lock_requests(|| self.ask());
                     if let Err(error) = error {
                         tracing::error!("logind can't ask for locking: {error}");
                     }
@@ -207,8 +264,8 @@ impl Watcher {
         };
     }
 
-    /// Starts another one if it ended.
-    fn check(&mut self) {
+    /// Starts one if there is none, or it ended.
+    pub fn check(&mut self) {
         let Some((pid, _)) = &self.process else {
             return self.start(Duration::ZERO);
         };
@@ -221,8 +278,10 @@ impl Watcher {
 
 impl Supervisor {
     pub fn run(mut self) -> Result<(), Error> {
+        let left_locked = self.standby.as_ref().is_some_and(|s| s.left_locked);
         let mut lock = Lock {
-            asked: self.standby.is_none(),
+            asked: self.standby.is_none() || left_locked,
+            locked: left_locked,
             ..Lock::default()
         };
         loop {
@@ -335,7 +394,10 @@ impl Supervisor {
             config,
             relock: lock.locked,
             waits,
-            requests: self.standby.as_ref().and_then(|s| s.try_clone().ok()),
+            requests: self
+                .standby
+                .as_ref()
+                .and_then(|s| s.listener.try_clone().ok()),
             progress: Box::new(move |progress| {
                 let byte = match progress {
                     Progress::Connected(compositor) => {
@@ -483,33 +545,42 @@ fn socket_of(folder: &Path, display: &Path) -> PathBuf {
     folder.join(format!("greetlock-{name}.sock"))
 }
 
-pub fn listen(path: &Path) -> std::io::Result<UnixListener> {
-    match UnixStream::connect(path) {
-        Ok(_) => return Err(std::io::Error::other("it is running already")),
-        Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
-            // Left behind by one that was killed
-            std::fs::remove_file(path)?;
-        }
-        Err(_) => {}
+/// What became of a request to lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Locked,
+    /// It arrived, but took too long
+    Late,
+    /// There is no socket, or it was closed before anybody saw the request
+    Nobody,
+}
+
+/// `patience`: for how long at most nobody may see the request.
+fn ask(path: &Path, patience: Option<Duration>) -> Answer {
+    let Ok(mut standby) = UnixStream::connect(path) else {
+        return Answer::Nobody;
+    };
+    let mut answer = |wanted: u8, patience: Option<Duration>| {
+        let mut byte = [0];
+        standby.set_read_timeout(patience)?;
+        standby.read_exact(&mut byte)?;
+        std::io::Result::Ok(byte[0] == wanted)
+    };
+    match answer(ASKED, patience) {
+        Ok(true) => {}
+        Err(error) if error.kind() != std::io::ErrorKind::WouldBlock => return Answer::Nobody,
+        _ => return Answer::Late,
     }
-    UnixListener::bind(path)
+    match answer(LOCKED, Some(Duration::from_secs(5))) {
+        Ok(true) => Answer::Locked,
+        _ => Answer::Late,
+    }
 }
 
 /// Asks the process that waits for it. False if there is none, or it doesn't get it done.
 pub fn ask_standby(path: &Path) -> bool {
-    let Ok(mut standby) = UnixStream::connect(path) else {
-        return false;
-    };
-    let mut answer = |wanted: u8, seconds: f32| {
-        let mut byte = [0];
-        standby
-            .set_read_timeout(Some(Duration::from_secs_f32(seconds)))
-            .is_ok()
-            && standby.read_exact(&mut byte).is_ok()
-            && byte[0] == wanted
-    };
     // It answers at once unless it hangs, or was just started
-    answer(b'A', 1.0) && answer(b'L', 5.0)
+    ask(path, Some(Duration::from_secs(1))) == Answer::Locked
 }
 
 /// Goes to the background. The caller returns once the screen is locked.

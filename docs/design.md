@@ -29,6 +29,11 @@ an `A` when the request arrived and an `L` when the screen is locked. Without on
 supervisor owns the socket, so that requests wait while a lock screen is replaced. `<display>` is `WAYLAND_DISPLAY` in
 systemd's escaping, with the whole path if the compositor's socket is somewhere else, so two compositors never share one.
 
+When the service is stopped or its supervisor dies while the screen is locked, the lock screen stays, and goes on taking
+requests over the socket. A new supervisor waits for its end (a file lock that ends with the last process of the old one)
+and then takes the socket over. Its watcher listens to logind from the start. If logind says that the screen is still
+locked then, the old lock screen didn't end by unlocking, and the new one locks at once.
+
 ## Locking
 
 1. Transparent layer surfaces tell the exact scale of each output, and the desktop is captured for the fade.

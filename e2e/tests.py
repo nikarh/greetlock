@@ -117,6 +117,65 @@ def standby_locks_fast_and_again(d):
 # Whatever happens to the processes, a locked screen can be unlocked again
 
 
+def start_service(d):
+    """The unit of dist/, as a desktop with systemd has it."""
+    d.run("systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP LIBGL_ALWAYS_SOFTWARE; "
+          "systemctl --user start greetlock-standby")
+    d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
+    time.sleep(1.5)
+
+
+def lock_by_logind(d):
+    d.run("loginctl lock-session")
+    d.wait_for_color(BACKGROUND)
+    d.assert_locked()
+
+
+@test("service", keeps_clean=False)
+def a_restarted_service_goes_on_locking(d):
+    config = d.vm.root("cat /etc/greetlock/config.toml")
+    d.vm.write("/etc/greetlock/config.toml", config.replace("fade_out = { ms = 200 }", "fade_out = { ms = 1500 }"))
+    start_service(d)
+    lock_by_logind(d)
+    d.run("systemctl --user restart greetlock-standby")
+    # For longer than systemd starts one again that gives up at once
+    time.sleep(8)
+    d.assert_locked()
+    d.unlock()
+    lock_by_logind(d)
+    # The same without anybody asking for it
+    supervisor = d.run("systemctl --user show greetlock-standby -P MainPID")
+    d.vm.root(f"kill -KILL {supervisor}")
+    time.sleep(8)
+    d.assert_locked()
+    # While the old lock screen fades out nobody has the socket of the new one yet
+    said = "journalctl -b -t greetlock -o cat | grep -c ' unlocked$'"
+    before = int(d.vm.root(said))
+    d.enter("alice-pass")
+    d.vm.wait_for(f"test $({said}) -gt {before}", 10, 0.05)
+    d.run("loginctl lock-session")
+    time.sleep(3)
+    d.assert_locked()
+    d.wait_for_color(BACKGROUND)
+    d.unlock()
+
+
+@test("service", keeps_clean=False)
+def a_restarted_service_takes_over(d):
+    """What the old one left on the screen dies, and only the new one can put something there that takes the password."""
+    start_service(d)
+    lock_by_logind(d)
+    old = d.processes()
+    d.run("systemctl --user restart greetlock-standby")
+    time.sleep(3)
+    left = [pid for pid in d.processes() if pid in old]
+    d.vm.root(f"kill -KILL {' '.join(map(str, left))}")
+    time.sleep(2)
+    d.assert_locked()
+    d.wait_for_color(BACKGROUND)
+    d.unlock()
+
+
 @test("process", keeps_clean=False)
 def an_unreachable_compositor_is_tried_again(d):
     """The screen stays locked meanwhile, so somebody has to be there afterwards who can unlock it."""
