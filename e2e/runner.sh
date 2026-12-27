@@ -6,4 +6,4 @@ sudo udevadm control --reload-rules
 sudo udevadm trigger --name-match=kvm
 sudo apt-get update -qq
 sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils genisoimage libpam0g-dev \
-  swtpm imagemagick
+  swtpm imagemagick fonts-dejavu-core

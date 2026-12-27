@@ -19,7 +19,7 @@ import time
 import traceback
 from pathlib import Path
 
-from vm import STATE, VM, Failed, log, run
+from vm import STATE, VM, Failed, log
 
 ROOT = Path(__file__).parent.parent
 TARGET = Path(os.environ.get("GREETLOCK_TARGET", ROOT / "target/release"))
@@ -154,6 +154,8 @@ class Film:
         return self.pictures[-1][1]
 
     def until(self, condition, seconds, what):
+        """`seconds` is ample here. GitHub's runners need three times as long, GRUB alone 13 s."""
+        seconds *= 3
         deadline = time.monotonic() + seconds
         while not condition(self.shoot()):
             if time.monotonic() > deadline:
@@ -218,7 +220,8 @@ class Film:
             file.write_bytes(b"P6\n%d %d\n255\n" % (screen.width, screen.height) + screen.pixels)
             arguments += ["-label", f"{at:.2f}", str(file)]
         montage = ["magick", "montage"] if shutil.which("magick") else ["montage"]
-        run(*montage, *arguments, "-tile", f"{columns}x", "-geometry", "384x240+3+3", path)
+        # Only to look at: without it a test is as good
+        subprocess.run([*montage, *arguments, "-tile", f"{columns}x", "-geometry", "384x240+3+3", path], check=False)
 
 
 TESTS = []
@@ -366,7 +369,10 @@ def without_a_splash(vm, film):
     build_image(vm)
     vm.root("sed -i 's/quiet console=ttyS0/quiet greetlock.splash=0 console=ttyS0/' /boot/grub/grub.cfg")
     film.restart()
-    film.during(12)
+    console = vm.dir / "console.log"
+    asked = console.read_bytes().count(b"Please enter passphrase")
+    film.until(lambda _: console.read_bytes().count(b"Please enter passphrase") > asked, 30, "the question")
+    film.during(3)
     assert not film.after(is_splash)
     vm.type(PASSWORD)
     vm.press("ret")
