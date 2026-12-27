@@ -607,10 +607,9 @@ impl Core {
     /// They start with the first picture, however long this waited in standby.
     pub fn start_backgrounds(&mut self) {
         self.moved = None;
-        self.state.motion = Motion {
-            on_battery: self.state.motion.on_battery,
-            ..Motion::default()
-        };
+        let on_battery = self.state.motion.on_battery;
+        self.state.motion = Motion::default();
+        self.state.motion.on_battery = on_battery;
     }
 
     /// For backgrounds that only move without the battery. The kernel says when that changes, also in standby.
