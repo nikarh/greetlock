@@ -4,8 +4,13 @@
 //! config of the first, changed where it has to be. This makes that config. It runs as root, and what it is given
 //! comes from a user: the session they came from and the user they want.
 
-use std::os::unix::fs::DirBuilderExt;
+use std::fs::File;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+
+use rustix::process::{Pid, PidfdFlags, pidfd_open};
+
+use crate::login1;
 
 const GREETD: &str = "/etc/greetd/config.toml";
 
@@ -37,17 +42,59 @@ pub fn write(instance: &str, output: &Path) -> Result<(), Error> {
     if !crate::users::all(&[]).iter().any(|u| u.name == user) {
         return Err(Error::User(user.into()));
     }
-    if !crate::login1::may_open_greeter(from).map_err(|e| Error::Logind(e.to_string()))? {
-        return Err(Error::From(from.into()));
-    }
     let text = std::fs::read_to_string(GREETD).map_err(|e| file(Path::new(GREETD))(&e))?;
     let config = convert(&text, from, user)?;
-    if let Some(folder) = output.parent() {
-        let mut builder = std::fs::DirBuilder::new();
-        let created = builder.recursive(true).mode(0o755).create(folder);
-        created.map_err(|e| file(folder)(&e))?;
+    let folder = output.parent().unwrap_or(Path::new("/"));
+    let mut builder = std::fs::DirBuilder::new();
+    let created = builder.recursive(true).mode(0o755).create(folder);
+    created.map_err(|e| file(folder)(&e))?;
+    // Several can be started at the same moment, and logind only knows those that are there
+    let _turn = wait_for_turn(&folder.join("lock")).map_err(|e| file(folder)(&e))?;
+    let starts = is_one_starting(folder).map_err(|e| file(folder)(&e))?;
+    if starts || !login1::may_open_greeter(from).map_err(|e| Error::Logind(e.to_string()))? {
+        return Err(Error::From(from.into()));
     }
+    let mark = output.with_extension(STARTING);
+    std::fs::write(&mark, "").map_err(|e| file(&mark)(&e))?;
     std::fs::write(output, config).map_err(|e| file(output)(&e))
+}
+
+/// Until the file is closed. Only root can open it, so nobody else can hold it.
+fn wait_for_turn(path: &Path) -> std::io::Result<File> {
+    let mut options = File::options();
+    let file = options.create(true).append(true).mode(0o600).open(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Of a file next to the config, from the moment on that a login screen may start until logind knows it.
+const STARTING: &str = "starting";
+
+/// The unit removes both files in the end, whatever happened.
+fn is_one_starting(folder: &Path) -> std::io::Result<bool> {
+    for entry in std::fs::read_dir(folder)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == STARTING) && path.with_extension("toml").exists() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Runs next to greetd, whose number systemd says, until its login screen is there. From then on logind says that one
+/// waits, or that somebody has logged in there.
+pub fn started(config: &Path) {
+    let pid = std::env::var("MAINPID")
+        .ok()
+        .and_then(|pid| pid.parse().ok());
+    let greetd = pid.and_then(Pid::from_raw);
+    let greetd = greetd.and_then(|pid| pidfd_open(pid, PidfdFlags::empty()).ok());
+    if let Some(greetd) = greetd
+        && let Err(error) = login1::wait_for_greeter(&greetd)
+    {
+        tracing::warn!("logind: {error}");
+    }
+    let _ = std::fs::remove_file(config.with_extension(STARTING));
 }
 
 /// Only what is safe in a shell, too.
@@ -113,6 +160,24 @@ mod tests {
         ] {
             assert!(parse(wrong).is_err(), "{wrong:?}");
         }
+    }
+
+    #[test]
+    fn one_after_the_other() {
+        let folder = std::env::temp_dir().join(format!("greetlock-starts-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let starts = || is_one_starting(&folder).unwrap();
+        assert!(!starts());
+        std::fs::write(folder.join("4:a.b.toml"), "").unwrap();
+        assert!(!starts(), "somebody has logged in there");
+        let config = folder.join("4:bob.toml");
+        std::fs::write(config.with_extension(STARTING), "").unwrap();
+        assert!(!starts(), "that one has ended");
+        std::fs::write(&config, "").unwrap();
+        assert!(starts());
+        started(&config);
+        assert!(!starts());
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

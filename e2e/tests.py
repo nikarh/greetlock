@@ -1226,6 +1226,38 @@ def only_that_unit_may_be_started(d):
     expect(code.splitlines()[-1] != "0", "somebody who isn't at the machine can start it")
 
 
+@test("users", keeps_clean=False)
+def only_one_login_screen_waits(d):
+    """Also when several are asked for at once, before logind knows any of them."""
+    d.lock()
+    session = d.run("echo $XDG_SESSION_ID")
+    units = [f"greetlock-greeter@{session}:{user}.service" for user in ["alice", "bob", "carol"]]
+    d.run(" & ".join(f"systemctl --no-ask-password start {unit}" for unit in units) + " & wait", check=False, timeout=60)
+    wait_for_switch(d, away=True)
+    d.wait_for_color(BACKGROUND)
+    time.sleep(2)
+    running = d.vm.root("pgrep -fc '^/usr/bin/greetd --config /run/greetlock-greeter'")
+    expect(running == "1", f"{running} login screens were started")
+
+    # Once somebody has logged in there, another one can come
+    d.vm.root("systemctl stop 'greetlock-greeter@*'; ls /run/greetlock-greeter/*.toml /run/greetlock-greeter/*.starting "
+              "2> /dev/null && exit 1; loginctl activate " + session)
+    wait_for_switch(d, away=False)
+    d.assert_locked()
+    d.vm.press("down")
+    d.vm.press("ret")
+    wait_for_switch(d, away=True)
+    d.unlock("bob")
+    d.wait_for_agent("bob")
+    d.vm.root(f"loginctl activate {session}")
+    wait_for_switch(d, away=False)
+    d.run(f"systemctl --no-ask-password start greetlock-greeter@{session}:carol.service")
+    wait_for_switch(d, away=True)
+    d.wait_for_color(BACKGROUND)
+    d.unlock("carol")
+    d.wait_for_agent("carol")
+
+
 # The theme "mac", where the mouse can do everything
 
 PICTURE = (0.5, 0.765)

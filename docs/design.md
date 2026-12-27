@@ -122,7 +122,8 @@ switching never asks for it here:
   the config of the first. greetd itself only serves one terminal, with one session at a time. polkit allows starting
   this unit, and nothing else, to whoever is active at the machine. `greetlock greetd-config` makes its config, as root,
   and takes nothing but the id of the session on the screen and the name of an existing user, and only if no other login
-  screen waits. polkit can't tell starting a unit from making one up with the same name, which systemd only refuses if
+  screen waits. logind only knows of one once it is there, so each that starts leaves a file in
+  `/run/greetlock-greeter` until then (`greetlock greetd-started`), and they look one after the other. polkit can't tell starting a unit from making one up with the same name, which systemd only refuses if
   there is a file for it. So the rule checks for the file.
 
 On the login screen, a user who has a session gets that instead of a second one. If it isn't locked, only after the
