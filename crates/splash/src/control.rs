@@ -1,10 +1,12 @@
 //! Those who tell the splash something, or ask it, over Plymouth's socket.
 
-use std::io::{self, IoSlice, Read};
+use std::io::{self, ErrorKind, IoSlice, Read};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+use std::time::Duration;
 
+use greetlock_os::process;
 use greetlock_secret::Secret;
 use rustix::event::epoll::{self, CreateFlags, EventData, EventFlags};
 use rustix::net::{SendAncillaryBuffer, SendFlags};
@@ -15,7 +17,8 @@ use crate::protocol::{self, Request};
 const LISTENER: u64 = 0;
 
 pub struct Control {
-    listener: UnixListener,
+    /// None if somebody else has the address
+    listener: Option<UnixListener>,
     clients: Vec<Client>,
     last: u64,
     /// Readable when anything is
@@ -46,15 +49,22 @@ pub struct Asked {
 
 impl Control {
     pub fn new(name: &[u8]) -> io::Result<Self> {
-        let listener = UnixListener::bind_addr(&SocketAddr::from_abstract_name(name)?)?;
-        listener.set_nonblocking(true)?;
+        let address = SocketAddr::from_abstract_name(name)?;
+        let listener = match UnixListener::bind_addr(&address) {
+            Ok(listener) => Some(listener),
+            // Without that nobody can tell the splash anything, but it can still be there
+            Err(error) if error.kind() == ErrorKind::AddrInUse && !is_of_root(name) => {
+                tracing::warn!("a program that isn't root has the address of the splash");
+                None
+            }
+            Err(error) => return Err(error),
+        };
         let ready = epoll::create(CreateFlags::CLOEXEC)?;
-        epoll::add(
-            &ready,
-            &listener,
-            EventData::new_u64(LISTENER),
-            EventFlags::IN,
-        )?;
+        if let Some(listener) = &listener {
+            listener.set_nonblocking(true)?;
+            let data = EventData::new_u64(LISTENER);
+            epoll::add(&ready, listener, data, EventFlags::IN)?;
+        }
         Ok(Self {
             listener,
             clients: Vec::new(),
@@ -89,7 +99,7 @@ impl Control {
     }
 
     fn accept(&mut self) {
-        while let Ok((stream, _)) = self.listener.accept() {
+        while let Some(Ok((stream, _))) = self.listener.as_ref().map(UnixListener::accept) {
             self.last += 1;
             let id = self.last;
             let added = stream.set_nonblocking(true).and_then(|()| {
@@ -202,6 +212,10 @@ impl Control {
     }
 }
 
+fn is_of_root(name: &[u8]) -> bool {
+    process::connect_to_root(name, Duration::from_millis(100)).is_ok()
+}
+
 impl AsFd for Control {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.ready.as_fd()
@@ -266,6 +280,16 @@ mod tests {
         // Tests don't run as root
         assert_eq!(control.read(), []);
         assert!(!client.read(&mut [0; 9]).is_ok_and(|length| length > 0));
+    }
+
+    #[test]
+    fn works_when_somebody_else_has_the_address() {
+        let name = format!("greetlock-taken-{}", std::process::id());
+        let address = SocketAddr::from_abstract_name(&name).unwrap();
+        // Tests don't run as root
+        let _other = UnixListener::bind_addr(&address).unwrap();
+        let mut control = Control::new(name.as_bytes()).unwrap();
+        assert_eq!(control.read(), []);
     }
 
     #[test]

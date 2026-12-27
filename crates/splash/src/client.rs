@@ -1,10 +1,11 @@
 //! The `plymouth` command: the same binary by that name, with the options that others use of Plymouth's.
 
 use std::io::{self, Read, Write};
-use std::os::linux::net::SocketAddrExt;
-use std::os::unix::net::{SocketAddr, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::process::{Command, ExitCode, Stdio};
+use std::time::Duration;
 
+use greetlock_os::process;
 use greetlock_secret::Secret;
 use zeroize::Zeroize;
 
@@ -31,6 +32,10 @@ Usage: plymouth COMMAND [OPTIONS]
 
 Other commands of Plymouth are accepted and do nothing.
 ";
+
+/// Every answer but the one that somebody types is there at once, unless the splash hangs. A slow machine may take a
+/// moment to draw.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 /// Longer than any password that can be typed.
 const LONGEST: usize = 4096;
@@ -120,13 +125,14 @@ pub fn run(arguments: &[String]) -> ExitCode {
         let _ = io::stderr().write_all(HELP.as_bytes());
         return ExitCode::from(2);
     };
-    let stream = SocketAddr::from_abstract_name(protocol::SOCKET)
-        .and_then(|address| UnixStream::connect_addr(&address));
+    // Without a splash anybody can take its place, which is the same as if there was none
+    let stream = process::connect_to_root(protocol::SOCKET, PATIENCE);
     let done = match (action, stream) {
         // Without a splash there is nothing to wait for
         (_, Err(_)) if waits => Ok(true),
         (_, Err(error)) => Err(error),
         (action, Ok(mut stream)) => carry_out(&mut stream, action).and_then(|done| {
+            stream.set_read_timeout(None)?;
             while waits && stream.read(&mut [0; 16])? > 0 {}
             Ok(done)
         }),
@@ -141,7 +147,10 @@ pub fn run(arguments: &[String]) -> ExitCode {
 fn carry_out(stream: &mut UnixStream, action: Action) -> io::Result<bool> {
     match action {
         Action::Nothing => Ok(true),
-        Action::Tell(command, argument) => Ok(send(stream, command, argument.as_deref())? == DONE),
+        Action::Tell(command, argument) => {
+            stream.set_read_timeout(Some(PATIENCE))?;
+            Ok(send(stream, command, argument.as_deref())? == DONE)
+        }
         Action::Ask {
             command,
             prompt,

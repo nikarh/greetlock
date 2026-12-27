@@ -133,8 +133,13 @@ PackageKit, and login managers for the handoff. The splash therefore
 - listens on Plymouth's socket and speaks its protocol, only with root,
 - comes with a `plymouth` command, which is a symlink to it: `--ping`, `--wait`, `ask-for-password`, `ask-question`,
   `display-message`, `hide-message`, `change-mode`, `system-update`, `deactivate`, `reactivate`, `quit --retain-splash`,
-  `update-root-fs`. A client only gets its answer once the command was carried out (Plymouth 28),
+  `update-root-fs`. A client only gets its answer once the command was carried out (Plymouth 28). It waits 10 seconds for
+  that, and as long as it takes for what somebody has to type,
 - gives its units Plymouth's names as aliases, since `greetd.service` and others are ordered after them.
+
+The address of the socket has no owner while no splash runs, so any program can take it. The command and the login
+screen therefore only talk to a process of root's, and otherwise go on as if there was no splash. The splash itself then
+starts without the socket.
 
 It doesn't write `/run/plymouth/pid`, which would turn off systemd's prompt on the console: the way out if the splash dies.
 

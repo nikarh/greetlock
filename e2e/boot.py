@@ -753,6 +753,55 @@ sys.stdout.buffer.write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.pack("
                         + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 """
 
+# Takes the address of the splash and has its own answer to every question, and none to anything else
+SOMEBODY_ELSE = """import socket, threading
+def talk(client):
+    while asked := client.recv(4096):
+        if asked[:1] == b"*":
+            client.sendall(b"\\2" + len(b"theirs").to_bytes(4, "little") + b"theirs")
+listener = socket.socket(socket.AF_UNIX)
+listener.bind("\\0/org/freedesktop/plymouthd")
+listener.listen()
+while True:
+    threading.Thread(target=talk, args=(listener.accept()[0],)).start()
+"""
+
+
+@test()
+def somebody_else_has_the_address(vm, film):
+    """Between two splashes anybody can take it. That must not keep anything from starting, nor answer for the user."""
+    vm.write("/opt/e2e/else.py", SOMEBODY_ELSE)
+    as_alice(vm, "setsid -f python3 -I /opt/e2e/else.py > /dev/null 2>&1 < /dev/null")
+    vm.wait_for("grep -q @/org/freedesktop/plymouthd /proc/net/unix")
+    answer = vm.root("timeout 20 plymouth ask-for-password --prompt=Secret < /dev/null 2> /dev/null", check=False)
+    assert "theirs" not in answer, "alice answered instead of who sits there"
+    code = vm.root("timeout 20 plymouth deactivate > /dev/null 2>&1; echo $?")
+    assert code != "124", "`plymouth deactivate` never ends"
+    vm.root("systemctl restart greetd", timeout=100)
+    film.until(is_login, 10, "the login screen")
+    film.during(1)
+    vm.root("systemctl start greetlock-splash-shutdown", check=False)
+    assert is_there(vm), "the shutdown splash can't start"
+    shutdown_splash(vm, film, start=False)
+    film.until(lambda screen: is_splash(screen) and not is_login(screen), 10, "the shutdown splash")
+
+
+@test()
+def nobody_waits_for_a_splash_that_hangs(vm, film):
+    shutdown_splash(vm, film)
+    vm.root("systemctl kill -s STOP greetlock-splash-shutdown")
+    code = vm.root("timeout 30 plymouth --ping > /dev/null 2>&1; echo $?")
+    assert code != "124", "`plymouth --ping` waits for ever"
+    vm.root("systemctl kill -s CONT greetlock-splash-shutdown")
+    # Who has to type something may think about it
+    vm.root("setsid -f sh -c 'exec plymouth ask-for-password --prompt=Secret > /run/answer 2>/dev/null < /dev/null'")
+    film.until(asks, 5, "the question")
+    film.during(15)
+    film.enter(PASSWORD)
+    vm.wait_for("test -s /run/answer")
+    assert vm.root("cat /run/answer") == PASSWORD
+
+
 @test()
 def only_roots_questions_are_shown(vm, film):
     """And only in a directory of root's: in one of their own, others could put back an old one."""
