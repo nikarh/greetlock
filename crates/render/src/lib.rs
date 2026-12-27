@@ -11,6 +11,7 @@
 pub mod cpu;
 pub mod decode;
 pub mod icon;
+mod parallel;
 pub mod style;
 pub mod text;
 
@@ -154,22 +155,36 @@ impl Pixels {
                 ((at + offset) as usize, (part / step) as f32)
             })
         };
-        let mut data = Vec::with_capacity(size as usize * size as usize * 4);
-        for y in 0..size {
-            for x in 0..size {
-                let mut sum = [0.0_f32; 4];
+        let mut data = vec![0; size as usize * size as usize * 4];
+        let threads = parallel::threads_for(side as usize * side as usize);
+        let line = size.max(1) as usize * 4;
+        parallel::in_parts(&mut data, line * 8, threads, |i, rows| {
+            let mut sums = vec![[0.0_f32; 4]; side as usize];
+            for (y, out) in (i as u32 * 8..).zip(rows.chunks_mut(line)) {
+                // First down, along whole rows, and then along the sums
+                sums.fill([0.0; 4]);
                 for (row, high) in parts(y, top) {
-                    for (column, wide) in parts(x, left) {
-                        let at = (row * self.width as usize + column) * 4;
-                        let pixel = self.data.get(at..at + 4).unwrap_or_default();
+                    let start = (row * self.width as usize + left as usize) * 4;
+                    let pixels = self.data.get(start..start + side as usize * 4);
+                    let pixels = pixels.unwrap_or_default().as_chunks::<4>().0;
+                    for (sum, pixel) in sums.iter_mut().zip(pixels) {
                         for (sum, channel) in sum.iter_mut().zip(pixel) {
-                            *sum += f32::from(*channel) * high * wide;
+                            *sum += f32::from(*channel) * high;
                         }
                     }
                 }
-                data.extend(sum.map(|c| c.round().min(255.0) as u8));
+                for (x, out) in (0..size).zip(out.as_chunks_mut::<4>().0) {
+                    let mut all = [0.0_f32; 4];
+                    for (column, wide) in parts(x, 0) {
+                        let sum = sums.get(column).copied().unwrap_or_default();
+                        for (all, sum) in all.iter_mut().zip(sum) {
+                            *all += sum * wide;
+                        }
+                    }
+                    *out = all.map(|c| c.round().min(255.0) as u8);
+                }
             }
-        }
+        });
         Self {
             width: size,
             height: size,
@@ -190,40 +205,55 @@ impl Pixels {
             [3.0, 11.0, 1.0, 9.0],
             [15.0, 7.0, 13.0, 5.0],
         ];
-        let colors = Colors::new(gradient, glow, height as f32 / width.max(1) as f32);
-        let line = |row: u32| -> Vec<[f32; 3]> {
+        let colors = Mixed::new(gradient, glow, height as f32 / width.max(1) as f32);
+        let line = |row: u32| -> Vec<[f32; 4]> {
             let y = (row * CELL) as f32 / height as f32;
             let columns = 0..=width.div_ceil(CELL);
-            let at = |column| colors.at((column * CELL) as f32 / width as f32, y);
+            let at = |column| {
+                let [r, g, b] = colors.at((column * CELL) as f32 / width as f32, y);
+                [r, g, b, 255.0]
+            };
             columns.map(at).collect()
         };
-        let mix = |a: [f32; 3], b: [f32; 3], t: f32| {
-            let ([r, g, b], [r2, g2, b2]) = (a, b);
-            [r + (r2 - r) * t, g + (g2 - g) * t, b + (b2 - b) * t]
-        };
         let part = |i: u32| (i as f32 + 0.5) / CELL as f32;
-        let mut data = Vec::with_capacity(width as usize * height as usize * 4);
-        let mut off = OFF.iter().cycle();
-        let (mut above, mut left) = (line(0), width);
-        for row in 1..=height.div_ceil(CELL) {
-            let below = line(row);
-            for y in 0..CELL.min(height - (row - 1) * CELL) {
-                let across = above.iter().zip(&below);
-                let across: Vec<_> = across.map(|(a, b)| mix(*a, *b, part(y))).collect();
-                let mut off = off.next().into_iter().flatten().cycle();
-                left = width;
-                for (from, to) in across.iter().zip(across.iter().skip(1)) {
-                    for (x, off) in (0..CELL.min(left)).zip(&mut off) {
-                        let color = mix(*from, *to, part(x));
-                        let [r, g, b] = color.map(|c| (c + (off + 0.5) / 16.0) as u8);
-                        data.extend([r, g, b, 255]);
+        let mut data = vec![0; width as usize * height as usize * 4];
+        let threads = parallel::threads_for(width as usize * height as usize);
+        let line_length = width.max(1) as usize * 4;
+        let cells = 4;
+        let part_length = line_length * (CELL * cells) as usize;
+        parallel::in_parts(&mut data, part_length, threads, |i, rows| {
+            let first = i as u32 * cells;
+            let mut above = line(first);
+            for (row, rows) in (first + 1..).zip(rows.chunks_mut(line_length * CELL as usize)) {
+                let below = line(row);
+                let lines = rows.chunks_mut(line_length).zip(OFF.iter().cycle());
+                for (y, (out, off)) in lines.enumerate() {
+                    let across = above.iter().zip(&below);
+                    let across: Vec<_> = across.map(|(a, b)| mix(*a, *b, part(y as u32))).collect();
+                    // Where in the cell a pixel is, and how much it is off. It is rounded, not cut
+                    let places: [(f32, [f32; 4]); CELL as usize] = std::array::from_fn(|x| {
+                        let off = off.get(x % off.len()).copied().unwrap_or_default();
+                        let off = (off + 0.5) / 16.0 - 0.5;
+                        (part(x as u32), [off, off, off, 0.0])
+                    });
+                    let ends = across.iter().zip(across.iter().skip(1));
+                    for (pixels, (from, to)) in out.chunks_mut(4 * CELL as usize).zip(ends) {
+                        // Always all of the cell, whose length the compiler knows
+                        let mut cell = [[0; 4]; CELL as usize];
+                        for (pixel, (part, off)) in cell.iter_mut().zip(&places) {
+                            let color = mix(*from, *to, *part);
+                            for ((out, color), off) in pixel.iter_mut().zip(color).zip(off) {
+                                *out = to_byte(color + off);
+                            }
+                        }
+                        if let Some(cell) = cell.as_flattened().get(..pixels.len()) {
+                            pixels.copy_from_slice(cell);
+                        }
                     }
-                    left = left.saturating_sub(CELL);
                 }
+                above = below;
             }
-            above = below;
-        }
-        debug_assert_eq!(left, 0);
+        });
         Self {
             width,
             height,
@@ -233,7 +263,7 @@ impl Pixels {
 }
 
 /// What color is where in `Pixels::gradient`. Places are parts of the width and height.
-struct Colors<'a> {
+struct Mixed<'a> {
     stops: Vec<[f32; 4]>,
     sin: f32,
     cos: f32,
@@ -242,7 +272,7 @@ struct Colors<'a> {
     height: f32,
 }
 
-impl<'a> Colors<'a> {
+impl<'a> Mixed<'a> {
     fn new(gradient: &Gradient, glow: &'a [Glow], height: f32) -> Self {
         let (sin, cos) = gradient.angle.to_radians().sin_cos();
         Self {
@@ -351,6 +381,10 @@ impl Bitmap {
         self
     }
 
+    pub fn is_private(&self) -> bool {
+        self.private
+    }
+
     pub fn size(&self) -> (f32, f32) {
         (self.width as f32, self.height as f32)
     }
@@ -385,6 +419,13 @@ pub struct Shader {
     pub source: String,
 }
 
+/// A background of colors that run into each other, with lights on them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Colors {
+    pub gradient: Gradient,
+    pub glow: Vec<Glow>,
+}
+
 #[derive(Clone, PartialEq)]
 pub enum Op {
     /// An image, scaled to a place
@@ -397,6 +438,8 @@ pub enum Op {
     },
     /// An image over the whole surface, blurred
     Blurred { bitmap: Rc<Bitmap>, blur: Blur },
+    /// All of the surface
+    Colors(Rc<Colors>),
     /// All of the surface, drawn by a program on the GPU. The CPU leaves what is behind it
     Shader {
         shader: Rc<Shader>,
@@ -430,13 +473,19 @@ impl Op {
             }
             Self::Box { rect, .. } => Some(rect.grow(1.0)),
             Self::Shadow { rect, size, .. } => Some(rect.grow(*size + 1.0)),
-            Self::Blurred { .. } => None,
+            Self::Blurred { .. } | Self::Colors(_) => None,
             // Not on the CPU, and only that asks
             Self::Shader { .. } => Some(Rect::default()),
         }
     }
 
-    /// Lets what is behind it through. Not for `Blurred` and `Shader`, which are what is behind.
+    /// Whether it shows something that must not stay in memory for longer than on the screen.
+    #[must_use]
+    pub fn is_private(&self) -> bool {
+        matches!(self, Self::Image { bitmap, .. } | Self::Blurred { bitmap, .. } if bitmap.is_private())
+    }
+
+    /// Lets what is behind it through. Not for `Blurred`, `Colors` and `Shader`, which are what is behind.
     #[must_use]
     pub fn faded(self, by: f32) -> Self {
         match self {
@@ -477,7 +526,7 @@ impl Op {
                 color: color.fade(by),
                 size,
             },
-            Self::Blurred { .. } | Self::Shader { .. } => self,
+            Self::Blurred { .. } | Self::Colors(_) | Self::Shader { .. } => self,
         }
     }
 
@@ -496,6 +545,22 @@ impl Op {
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct Error(pub String);
+
+/// Of four channels.
+fn mix(from: [f32; 4], to: [f32; 4], part: f32) -> [f32; 4] {
+    let mut mixed = from;
+    for (mixed, to) in mixed.iter_mut().zip(to) {
+        *mixed += (to - *mixed) * part;
+    }
+    mixed
+}
+
+/// Rounds, for what is between 0 and 255. The usual conversion has to think of all other numbers too, and takes far longer.
+fn to_byte(channel: f32) -> u8 {
+    /// From here on a float has no room for a fraction, and the lowest bits are the number
+    const WHOLE: f32 = 12_582_912.0;
+    (channel + WHOLE).to_bits() as u8
+}
 
 /// The distance to the edge of a box with rounded corners, negative inside. `x` and `y` are from its center.
 fn distance(x: f32, y: f32, half_width: f32, half_height: f32, radius: f32) -> f32 {

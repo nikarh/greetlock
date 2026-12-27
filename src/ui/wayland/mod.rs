@@ -214,6 +214,17 @@ impl Ui {
         if let Ok(compositor) = process::peer_pid(connection.as_fd()) {
             (options.progress)(Progress::Connected(compositor));
         }
+        Self::on(connection, mode, options, people, auth, (mailbox, inbox))
+    }
+
+    fn on(
+        connection: Connection,
+        mode: Mode,
+        options: Options,
+        people: People,
+        auth: Auth,
+        (mailbox, inbox): (Mailbox<Message>, Inbox<Message>),
+    ) -> Result<Self, Error> {
         let mut queue = connection.new_event_queue();
         let qh = queue.handle();
         let _registry = connection.display().get_registry(&qh, ());
@@ -771,7 +782,7 @@ impl Dispatch<WlOutput, u32> for App {
         _: &WlOutput,
         event: wl_output::Event,
         id: &u32,
-        _: &Connection,
+        connection: &Connection,
         qh: &QueueHandle<Self>,
     ) {
         let Some(output) = app.outputs.iter_mut().find(|o| o.id == *id) else {
@@ -809,6 +820,11 @@ impl Dispatch<WlOutput, u32> for App {
                 // Plugged in while locked
                 if first && app.lock.is_some() {
                     app.show_on_lock(*id, qh);
+                    // The compositor has something to do meanwhile
+                    let _ = connection.flush();
+                    if let Err(error) = app.prepare_view(*id, Instant::now()) {
+                        tracing::warn!("can't draw ahead for a new display: {error}");
+                    }
                 } else if first && !app.core.is_lock() && app.core.phase == Phase::Locked {
                     app.show_greeter(*id, qh);
                 }
