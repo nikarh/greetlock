@@ -150,8 +150,11 @@ impl Direct {
         loop {
             let now = Instant::now();
             let screens = self.cards.cards.iter().flat_map(|card| &card.screens);
-            self.core
-                .tick(now, screens.map(|screen| &screen.content.scene));
+            self.core.tick(
+                now,
+                self.active,
+                screens.map(|screen| &screen.content.scene),
+            );
             if let Some(key) = self.input.repeat(now) {
                 self.core.key(key);
             }
@@ -181,11 +184,15 @@ impl Direct {
         let ready = screens.filter(|screen| self.active && screen.is_ready());
         let frames = ready.map(|screen| screen.content.drawn.map_or(now, |drawn| drawn + FRAME));
         let shown = (!self.core.said_shown).then(|| now + SHOWN_TIMEOUT);
-        [self.core.deadline(), self.input.deadline(), shown]
-            .into_iter()
-            .flatten()
-            .chain(frames)
-            .min()
+        [
+            self.core.deadline(self.active),
+            self.input.deadline(),
+            shown,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(frames)
+        .min()
     }
 
     /// Waits for something to happen, no longer than until the deadline, and handles it.

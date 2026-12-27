@@ -34,7 +34,8 @@ pub enum Message {
     Image(Decoded),
     Auth(Event),
     Fingerprint(fingerprint::Event),
-    Command(usize, String),
+    /// What a label's command printed. None: it can't be run
+    Command(usize, Option<String>),
     Presence(String, Presence),
     /// The other session or login screen is shown, or why not
     Switched(Result<(), String>),
@@ -162,6 +163,8 @@ pub struct Core {
     /// What the fingerprint reader says
     reader: String,
     next_clock: Option<Instant>,
+    /// For each label, when its command runs again. None: never, or not before it is over
+    next_commands: Vec<Option<Instant>>,
     /// When the backgrounds were moved last
     moved: Option<Instant>,
     clients: Vec<UnixStream>,
@@ -233,6 +236,7 @@ impl Core {
             fail_until: None,
             reader: String::new(),
             next_clock: None,
+            next_commands: vec![None; config.label.len()],
             moved: None,
             clients: Vec::new(),
             progress,
@@ -252,20 +256,24 @@ impl Core {
         self.stale = true;
     }
 
-    /// When there is something to do even if nothing happens.
-    pub fn deadline(&self) -> Option<Instant> {
+    /// When there is something to do even if nothing happens. What only changes the picture waits until it can be `seen`:
+    /// not while all displays are off, or another session is on them.
+    pub fn deadline(&self, seen: bool) -> Option<Instant> {
         let leaving = match self.phase {
             Phase::Leaving(start) => Some(start + self.fade_out_time()),
             _ => None,
         };
-        [leaving, self.fail_until, self.next_clock]
+        let commands = self.next_commands.iter().copied().flatten().min();
+        let picture = [self.next_clock, commands].map(|next| next.filter(|_| seen));
+        [leaving, self.fail_until]
             .into_iter()
+            .chain(picture)
             .flatten()
             .min()
     }
 
-    /// `scenes` are those on the screen.
-    pub fn tick<'a>(&mut self, now: Instant, scenes: impl Iterator<Item = &'a Scene>) {
+    /// `scenes` are those on the screen, and `seen` is as for `deadline`.
+    pub fn tick<'a>(&mut self, now: Instant, seen: bool, scenes: impl Iterator<Item = &'a Scene>) {
         if let Phase::Leaving(start) = self.phase
             && now >= start + self.fade_out_time()
         {
@@ -285,10 +293,15 @@ impl Core {
             let next = scenes
                 .filter_map(|scene| scene.next_change(&self.state.time))
                 .min();
+            if next.is_some() {
+                self.redraw();
+            }
             // At least every minute: after a suspend this clock is behind the real one
             let next = next.unwrap_or(Duration::MAX).min(Duration::from_secs(60));
             self.next_clock = Some(now + next);
-            self.redraw();
+        }
+        if seen {
+            self.repeat_commands(now);
         }
     }
 
@@ -485,38 +498,62 @@ impl Core {
                 .any(|b| shown(b) && screenshot(b))
     }
 
+    /// Also in standby, for the first picture. There they run only this once: nobody sees what they say later.
     pub fn start_commands(&self) {
-        for (index, label) in self.config.label.iter().enumerate() {
-            let shown = label.mode.includes(&self.mode);
-            let Some((program, arguments)) = label.command.split_first().filter(|_| shown) else {
-                continue;
-            };
-            let (program, arguments) = (program.clone(), arguments.to_vec());
-            let (mailbox, interval) = (self.mailbox.clone(), label.interval);
-            std::thread::spawn(move || {
-                loop {
-                    let output = Command::new(&program)
-                        .args(&arguments)
-                        .stdin(Stdio::null())
-                        .stderr(Stdio::null())
-                        .output();
-                    match output {
-                        Ok(output) => {
-                            let printed = output.stdout.get(..4096).unwrap_or(&output.stdout);
-                            let text = String::from_utf8_lossy(printed).trim_end().to_owned();
-                            mailbox.send(Message::Command(index, text));
-                        }
-                        Err(error) => {
-                            tracing::warn!("{program}: {error}");
-                            return;
-                        }
-                    }
-                    if interval == 0 {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_secs(interval));
+        for index in 0..self.config.label.len() {
+            self.run_command(index);
+        }
+    }
+
+    /// Those that are due. What they said before stays until they are over.
+    pub fn repeat_commands(&mut self, now: Instant) {
+        for index in 0..self.next_commands.len() {
+            let next = self.next_commands.get_mut(index);
+            if next.is_some_and(|next| next.take_if(|at| *at <= now).is_some()) {
+                self.run_command(index);
+            }
+        }
+    }
+
+    fn run_command(&self, index: usize) {
+        let Some(label) = self.config.label.get(index) else {
+            return;
+        };
+        let shown = label.mode.includes(&self.mode);
+        let Some((program, arguments)) = label.command.split_first().filter(|_| shown) else {
+            return;
+        };
+        let (program, arguments) = (program.clone(), arguments.to_vec());
+        let mailbox = self.mailbox.clone();
+        std::thread::spawn(move || {
+            let output = Command::new(&program)
+                .args(&arguments)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output();
+            let text = match output {
+                Ok(output) => {
+                    let printed = output.stdout.get(..4096).unwrap_or(&output.stdout);
+                    Some(String::from_utf8_lossy(printed).trim_end().to_owned())
                 }
-            });
+                Err(error) => {
+                    tracing::warn!("{program}: {error}");
+                    None
+                }
+            };
+            mailbox.send(Message::Command(index, text));
+        });
+    }
+
+    fn command_said(&mut self, index: usize, text: String) {
+        let interval = self.config.label.get(index).map_or(0, |l| l.interval);
+        if let Some(next) = self.next_commands.get_mut(index) {
+            *next = (interval > 0)
+                .then(|| Instant::now().checked_add(Duration::from_secs(interval)))
+                .flatten();
+        }
+        if let Some(command) = self.state.commands.get_mut(index) {
+            *command = text;
         }
     }
 
@@ -597,11 +634,8 @@ impl Core {
                 }
                 fingerprint::Event::Match => self.unlock(),
             },
-            Message::Command(index, text) => {
-                if let Some(command) = self.state.commands.get_mut(index) {
-                    *command = text;
-                }
-            }
+            Message::Command(index, Some(text)) => self.command_said(index, text),
+            Message::Command(_, None) => {}
             Message::Presence(user, presence) => self.presence(&user, presence),
             Message::Switched(result) => self.switched(result),
             Message::Sleep(sleep) => self.sleep(sleep),

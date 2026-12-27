@@ -349,6 +349,7 @@ impl Ui {
         }
         self.app.core.phase = Phase::Locking;
         self.app.core.start_backgrounds();
+        self.app.core.repeat_commands(Instant::now());
         self.app.core.accept(self.listener.as_ref());
         let qh = self.queue.handle();
         let ids: Vec<u32> = self.app.outputs.iter().map(|o| o.id).collect();
@@ -659,12 +660,24 @@ impl App {
         let views = self.outputs.iter().filter_map(|o| o.view.as_ref());
         let background = views.filter_map(View::next_background).min();
         let arriving = self.arriving.as_ref().map(|_| now);
-        let times = [self.core.deadline(), shown, repeat, background, arriving];
+        let times = [
+            self.core.deadline(self.is_seen()),
+            shown,
+            repeat,
+            background,
+            arriving,
+        ];
         times.into_iter().flatten().min()
     }
 
     fn is_shown(&self) -> bool {
         self.outputs.iter().any(|o| o.view.is_some())
+    }
+
+    /// Whether another picture would get to any display. One that is off doesn't ask for more after the last one.
+    fn is_seen(&self) -> bool {
+        let mut views = self.outputs.iter().filter_map(|o| o.view.as_ref());
+        views.any(|view| !view.waiting)
     }
 
     fn arrives(&mut self, decoded: Decoded) {
@@ -681,8 +694,9 @@ impl App {
         if self.core.phase != Phase::Standby {
             self.repeat_keys(now);
         }
+        let seen = self.is_seen();
         let views = self.outputs.iter().filter_map(|o| o.view.as_ref());
-        self.core.tick(now, views.map(|view| &view.scene));
+        self.core.tick(now, seen, views.map(|view| &view.scene));
         if self.core.phase == Phase::Locked && !self.core.said_shown && self.is_complete(now) {
             self.core.say_shown();
         }

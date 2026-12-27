@@ -323,7 +323,7 @@ All but the background have `at = { anchor = "bottom", x = 0, y = "12%" }`: the 
   in), `font`, `font_size`, `weight`, `color`, `shadow`.
 - **button**: `icon` (`power-off`, `reboot`, `suspend`, `submit`, `caps-lock`, `check`, `previous`, `next`, `lock`, `keyboard`) in a circle, `size`, `icon_color`,
   `color`, `hover_color`.
-- **label**: `text`, or `command = ["program", "argument"]` every `interval` seconds, `font`, `size`, `weight`, `color`,
+- **label**: `text`, or `command = ["program", "argument"]` every `interval` seconds while somebody can see it (0: once), `font`, `size`, `weight`, `color`,
   `align`, `shadow`.
 - **bar**: `width`, `height`, `radius`, `color`, `done_color`. How far the boot or an update is, only on the splash.
 - **input**: `width`, `height`, `radius`, `border`, `color`, `border_color`, `check_color`, `fail_color`, `caps_color`,
