@@ -230,7 +230,13 @@ pub fn watch_lock_requests(lock: impl Fn()) -> Result<()> {
                 && s.member().is_some_and(|m| &*m == "Lock")
                 && s.path().is_some_and(|p| p == own)
         };
-        if wanted(&signal) && bus.is_from(&signal, SERVICE) {
+pub enum Sleep {
+    /// Whether the machine can hibernate
+    CanHibernate(bool),
+    /// It sleeps once this is dropped, or after a few seconds
+    Soon(OwnedFd),
+    Over,
+        if wanted(&signal) {
             lock();
         }
     }
@@ -264,12 +270,6 @@ pub fn watch_sleep(say: impl Fn(Sleep)) {
         std::thread::sleep(pause);
         pause = (pause * 2).min(LONGEST);
     }
-pub enum Sleep {
-    /// Whether the machine can hibernate
-    CanHibernate(bool),
-    /// It sleeps once this is dropped, or after a few seconds
-    Soon(OwnedFd),
-    Over,
 }
 
 /// Only returns when it doesn't work any more.

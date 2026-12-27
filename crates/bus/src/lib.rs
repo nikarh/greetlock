@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
@@ -20,9 +20,38 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const BUS: &str = "org.freedesktop.DBus";
+const NO_OWNER: &str = "org.freedesktop.DBus.Error.NameHasNoOwner";
+
+/// Who has the names of the services whose signals are wanted. The bus says when that changes, so nothing has to be
+/// asked about a signal: any program can send them, as many as it likes.
+#[derive(Default)]
+struct Owners(HashMap<String, Option<String>>);
+
+impl Owners {
+    /// Whether it comes from one of the services.
+    fn admit(&mut self, signal: &Message) -> bool {
+        let sender = signal.sender();
+        let Some(sender) = sender.as_deref() else {
+            return false;
+        };
+        // Nobody else can have this one
+        if sender == BUS {
+            if let Ok((name, _, owner)) = signal.read3::<&str, &str, &str>()
+                && signal.member().as_deref() == Some("NameOwnerChanged")
+                && let Some(known) = self.0.get_mut(name)
+            {
+                *known = (!owner.is_empty()).then(|| owner.to_owned());
+            }
+            return false;
+        }
+        let mut owners = self.0.values().flatten();
+        owners.any(|owner| owner == sender)
+    }
+}
 
 pub struct Bus {
     channel: Channel,
+    owners: Owners,
     /// Those that came while a call waited for its answer
     signals: VecDeque<Message>,
 }
@@ -31,6 +60,7 @@ impl Bus {
     pub fn connect() -> Result<Self> {
         Ok(Self {
             channel: Channel::get_private(BusType::System)?,
+            owners: Owners::default(),
             signals: VecDeque::new(),
         })
     }
@@ -53,7 +83,11 @@ impl Bus {
             // In the order they were sent, which is how others tell what a signal is about
             while let Some(mut message) = self.channel.pop_message() {
                 match message.msg_type() {
-                    MessageType::Signal => self.signals.push_back(message),
+                    MessageType::Signal => {
+                        if self.owners.admit(&message) {
+                            self.signals.push_back(message);
+                        }
+                    }
                     MessageType::MethodReturn | MessageType::Error
                         if message.get_reply_serial() == Some(serial) =>
                     {
@@ -73,12 +107,35 @@ impl Bus {
         }
     }
 
-    /// Asks for a signal. Any program can send them, see `is_from`.
+    /// Asks for a signal. There are none of other programs than the services it was called for, see also `is_from`.
     pub fn subscribe(&mut self, service: &str, interface: &str, member: &str) -> Result<()> {
+        if !self.owners.0.contains_key(service) {
+            self.follow(service)?;
+        }
         let rule =
             format!("type='signal',sender='{service}',interface='{interface}',member='{member}'");
-        self.call(BUS, "/org/freedesktop/DBus", BUS, "AddMatch", (rule,))?;
+        self.ask_bus("AddMatch", &rule)?;
         Ok(())
+    }
+
+    fn follow(&mut self, service: &str) -> Result<()> {
+        let rule = format!(
+            "type='signal',sender='{BUS}',interface='{BUS}',member='NameOwnerChanged',arg0='{service}'"
+        );
+        self.ask_bus("AddMatch", &rule)?;
+        // What changes after the answer comes after it
+        let owner = match self.ask_bus("GetNameOwner", service) {
+            Ok(reply) => Some(reply.read1::<String>()?),
+            // It starts when somebody calls it
+            Err(error) if error.name() == Some(NO_OWNER) => None,
+            Err(error) => return Err(error),
+        };
+        self.owners.0.insert(service.into(), owner);
+        Ok(())
+    }
+
+    fn ask_bus(&mut self, method: &str, about: &str) -> Result<Message> {
+        self.call(BUS, "/org/freedesktop/DBus", BUS, method, (about,))
     }
 
     /// Waits for one.
@@ -88,7 +145,7 @@ impl Bus {
         }
         loop {
             while let Some(message) = self.channel.pop_message() {
-                if message.msg_type() == MessageType::Signal {
+                if message.msg_type() == MessageType::Signal && self.owners.admit(&message) {
                     return Ok(message);
                 }
             }
@@ -114,7 +171,7 @@ impl Bus {
             .read_write(Some(Duration::ZERO))
             .map_err(|()| Error::new_failed("the connection to D-Bus is gone"))?;
         while let Some(message) = self.channel.pop_message() {
-            if message.msg_type() == MessageType::Signal {
+            if message.msg_type() == MessageType::Signal && self.owners.admit(&message) {
                 return Ok(Some(message));
             }
         }
@@ -127,19 +184,51 @@ impl Bus {
             .retain(|signal| signal.sender().is_none_or(|s| &*s != sender));
     }
 
-    /// Only the owner of the service's name counts.
-    pub fn is_from(&mut self, message: &Message, service: &str) -> bool {
-        let reply = self.call(
-            BUS,
-            "/org/freedesktop/DBus",
-            BUS,
-            "GetNameOwner",
-            (service,),
-        );
-        let owner = reply.and_then(|reply| Ok(reply.read1::<String>()?));
-        match (message.sender(), owner) {
-            (Some(sender), Ok(owner)) => *sender == *owner,
-            _ => false,
-        }
+    /// Which of the services it is from.
+    pub fn is_from(&self, message: &Message, service: &str) -> bool {
+        let owner = self.owners.0.get(service).and_then(Option::as_deref);
+        owner.is_some() && message.sender().as_deref() == owner
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn signal(sender: &str, member: &str) -> Message {
+        let mut signal = Message::new_signal("/", BUS, member).unwrap();
+        signal.set_sender(Some(sender.into()));
+        signal
+    }
+
+    fn changed(sender: &str, name: &str, owner: &str) -> Message {
+        signal(sender, "NameOwnerChanged").append3(name, "", owner)
+    }
+
+    #[test]
+    fn only_services_are_heard() {
+        let mut owners = Owners::default();
+        assert!(!owners.admit(&signal(":1.1", "Lock")), "nobody is known");
+        owners.0.insert("a.service".into(), Some(":1.1".into()));
+        owners.0.insert("a.stopped".into(), None);
+        assert!(owners.admit(&signal(":1.1", "Lock")));
+        assert!(!owners.admit(&signal(":1.10", "Lock")));
+        assert!(!owners.admit(&signal(BUS, "Lock")));
+    }
+
+    #[test]
+    fn follows_a_service_that_starts_again() {
+        let mut owners = Owners::default();
+        owners.0.insert("a.service".into(), Some(":1.1".into()));
+        assert!(!owners.admit(&changed(BUS, "a.service", "")));
+        assert!(!owners.admit(&signal(":1.1", "Lock")), "it is gone");
+        assert!(!owners.admit(&changed(BUS, "a.service", ":1.7")));
+        assert!(owners.admit(&signal(":1.7", "Lock")));
+        // Only the bus knows
+        assert!(!owners.admit(&changed(":1.9", "a.service", ":1.9")));
+        assert!(!owners.admit(&signal(":1.9", "Lock")));
+        // Somebody else's name
+        assert!(!owners.admit(&changed(BUS, "a.program", ":1.9")));
+        assert!(!owners.admit(&signal(":1.9", "Lock")));
     }
 }

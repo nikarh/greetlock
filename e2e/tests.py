@@ -300,6 +300,44 @@ def without_the_bus_for_a_moment_nothing_typed_is_stored(d):
         d.unlock()
 
 
+# Sends signals to one connection, which look like the ones of logind that ask for a lock
+FORGE = """
+import dbus, sys
+bus = dbus.SystemBus()
+for _ in range(int(sys.argv[3])):
+    signal = dbus.lowlevel.SignalMessage(sys.argv[2], "org.freedesktop.login1.Session", "Lock")
+    signal.set_destination(sys.argv[1])
+    bus.send_message(signal)
+bus.flush()
+"""
+
+
+@test("bus", keeps_clean=False)
+def forged_signals_cost_nothing(d):
+    d.vm.write("/opt/e2e/forge.py", FORGE)
+    d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
+    d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
+    time.sleep(1.5)
+    watcher = d.processes()[1]
+    name = d.vm.root(f"busctl --system list --no-legend | awk '$2 == {watcher} {{print $1}}'")
+    session = d.run("busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager "
+                    "GetSession s auto").split('"')[1]
+    # What it says to the bus meanwhile
+    d.vm.root(f"setsid -f strace -p {watcher} -e trace=sendmsg,sendto,write,writev -o /tmp/said < /dev/null > /dev/null 2>&1")
+    time.sleep(0.5)
+    forge = f"python3 -I /opt/e2e/forge.py {name} {session}"
+    d.vm.root(f"runuser -u bob -- {forge} 300")
+    time.sleep(1.5)
+    said = int(d.vm.root("grep -c '^[a-z]*(' /tmp/said || true"))
+    print(f"300 forged signals: it said {said} things to the bus")
+    expect(d.vm.screen().count(COLORS["alice"]), "one of them locked the screen")
+    expect(said < 10, f"it asked the bus {said} times because of 300 forged signals")
+    d.run("loginctl lock-session")
+    d.wait_for_color(BACKGROUND)
+    d.assert_locked()
+    d.unlock()
+
+
 @test("security")
 def crashes_leave_no_core(d):
     d.vm.root("ulimit -c unlimited; echo '/tmp/core.%p' > /proc/sys/kernel/core_pattern")
