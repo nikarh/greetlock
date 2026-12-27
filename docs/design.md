@@ -53,9 +53,10 @@ finger at a `su` that ran while the screen got locked, nor a program that says i
 
 ## Memory
 
-The processes are not dumpable: no ptrace, no `/proc/<pid>/mem`, no core dumps. This is lifted during the first Wayland
-roundtrip, before anything was typed, since compositors may look into `/proc/<pid>` for who is connecting. Typed text
-lives in `Secret`, a page of its own (locked, not dumped, not inherited by children), and is wiped once it was handed over.
+The processes are not dumpable: no ptrace, no `/proc/<pid>/mem`, no core dumps. This is lifted from the
+connection to the compositor until its first answer, before anything was typed, since compositors may look into
+`/proc/<pid>` for who is connecting. Typed text lives in `Secret`, a page of its own (locked, not dumped, not inherited
+by children), and is wiped once it was handed over.
 
 If the machine can't hibernate, the page of the field comes from `memfd_secret` (Linux 6.5): the kernel takes it out of its
 own page tables, so not even root can read it from outside. But the kernel doesn't hibernate while there is such a page,
