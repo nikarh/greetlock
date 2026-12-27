@@ -98,6 +98,16 @@ switching never asks for it here:
 On the login screen, a user who has a session gets that instead of a second one. If it isn't locked, only after the
 password was checked by greetd. Escape goes back without a password, so only to a session that is locked.
 
+## Themes
+
+A theme is a config, and the config is merged into it before anything reads it (`Config::parse`), so nothing else knows about
+themes. What makes one work differently from another are the widgets: they can be there only at some stages (`when`). The
+stages are in `src/ui/core.rs`, and it only goes to those that the theme has something for. In a theme without any, the
+password is asked for all the time.
+
+Who is clicked on in the list is asked for the password wherever that has to happen (see above): on the lock screen that is
+always somewhere else, so it goes there at once.
+
 ## Drawing
 
 `crates/scene` turns widgets and state into a list of operations, `crates/gl` or `crates/render/src/cpu.rs` draws them. The second one
@@ -149,7 +159,7 @@ decides about locking and unlocking is in the binary, where `unsafe` is forbidde
 What the system has anyway, and has to agree with the rest of the desktop, comes from the system: Wayland, EGL and the
 driver, PAM, fontconfig, xkbcommon, libinput, libdbus, and the time zone from the C library. The rest is compiled in:
 
-- The decoders for PNG, JPEG and WebP. They read files that users choose, on the login screen, so they are in Rust. A
+- The decoders for PNG, JPEG and WebP. They read files that users choose, such as their pictures, on the login screen, so they are in Rust. A
   picture that makes one panic is only a missing picture, which is why the release build still unwinds.
 - Shaping and drawing text (cosmic-text). Pango would be another 24 libraries in the process that holds the password,
   and all of them would have to be in the initramfs for a boot screen.
