@@ -822,6 +822,25 @@ time.sleep(60)
 
 
 @test()
+def the_log_is_only_the_systems(vm, film):
+    """Anybody in front of the machine can read it."""
+    shutdown_splash(vm, film)
+    vm.root("for i in $(seq 200); do echo .; done | systemd-cat -t system")
+    as_alice(vm, "for i in $(seq 200); do echo MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM; done | systemd-cat -t alice")
+    vm.root("journalctl --sync")
+    vm.press("esc")
+    film.until(lambda screen: not is_splash(screen), 5, "the log")
+    film.during(1)
+    screen = film.still()
+    vm.png(vm.dir / "log.png")
+    # Each line begins with the time and who says it
+    left, right = (sum(max(screen.at(x, y)) > 0x60 for x in range(*part) for y in range(100, 700))
+                   for part in [(0, 240), (300, 500)])
+    assert left > 1000, "there is no log"
+    assert right < left, "what alice's programs say is in it"
+
+
+@test()
 def only_roots_questions_are_shown(vm, film):
     """And only in a directory of root's: in one of their own, others could put back an old one."""
     directory, question = "/run/systemd/ask-password", "[Ask]\\nPID=1\\nSocket=/run/sck\\nMessage=Password\\nNotAfter=0\\n"

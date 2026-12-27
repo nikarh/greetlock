@@ -95,7 +95,9 @@ it. The socket is there in the initramfs as well, before any D-Bus daemon.
   longest: "Mounting /home".
 - After 5 seconds it has the time, and the limit if there is one: "Waiting for /dev/sdb1, 12 s of 90 s". The limit is
   systemd's.
-- Escape shows the log instead (the journal, drawn by the splash), and Escape again the splash.
+- Escape shows the log instead (the journal, drawn by the splash), and Escape again the splash. Only the system's
+  journal, not what the programs of users say, as anybody in front of the machine can read it. Without a journal on the
+  disk (`Storage=volatile`) there is only one for everybody.
 
 ## Time left
 
