@@ -491,7 +491,7 @@ fn shader(report: &mut Report, shader: &str, resolution: f32) {
         return;
     }
     let mut bench = Bench::locked(&format!(
-        "[general]\ntheme = \"faces\"\n[[background]]\nshader = {shader:?}\nanimate = \"ac\"\nfps = 30\nresolution = {resolution:?}\n"
+        "[general]\ntheme = \"dusk\"\n[[background]]\nshader = {shader:?}\nanimate = \"ac\"\nfps = 30\nresolution = {resolution:?}\n"
     ));
     let pace = Duration::from_millis(33);
     report.frame(&format!("{name}: moves"), || {
@@ -551,14 +551,13 @@ fn bench() {
             format!("[general]\ntheme = \"default\"\n[[background]]\npath = {wallpaper:?}\n");
         late(&mut report, "wallpaper", &config);
     }
-    let faces = format!("[general]\ntheme = \"faces\"\navatars = [{portrait:?}]\n");
-    locking(&mut report, "faces", &faces);
-    all(&mut report, "faces", &faces);
-    if report.wants("faces: everybody appears")
-        || report.wants("faces: a message in another script")
+    let dusk = format!("[general]\ntheme = \"dusk\"\navatars = [{portrait:?}]\n");
+    locking(&mut report, "dusk", &dusk);
+    all(&mut report, "dusk", &dusk);
+    if report.wants("dusk: everybody appears") || report.wants("dusk: a message in another script")
     {
-        let mut bench = Bench::locked(&faces);
-        report.frame("faces: everybody appears", || {
+        let mut bench = Bench::locked(&dusk);
+        report.frame("dusk: everybody appears", || {
             bench.stages(Stage::Choosing, Stage::Asking)
         });
         // Letters that the font doesn't have. The files of the fonts that do are read before: how long that takes is up to
@@ -572,7 +571,7 @@ fn bench() {
             "الرقم",
         ];
         read_fonts(&messages);
-        report.frame("faces: a message in another script", || {
+        report.frame("dusk: a message in another script", || {
             bench.single(messages.len(), |bench, round| {
                 bench.app().core.state.variables.info = messages[round].into();
                 bench.app().core.state.field.status = Status::Ready;

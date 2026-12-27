@@ -2,7 +2,8 @@
 # Every key is explained in README.md. Check changes with: greetlock check
 
 [general]
-# "default", "faces", or the path of a file. What is in this file here comes on top of it
+# "default", "dusk", or the path of a file, such as a copy of one in /usr/share/greetlock/themes.
+# What is in this file here comes on top of it
 theme = "default"
 # font = "sans-serif"
 ignore_empty = true

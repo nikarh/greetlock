@@ -323,16 +323,16 @@ def nothing_flickers_until_the_login_screen(vm, film):
 
 
 @test(disks=1)
-def the_theme_faces(vm, film):
+def the_theme_dusk(vm, film):
     """Its background is the same from the splash to the login screen, pixel by pixel."""
-    vm.write("/etc/greetlock/config.toml", config("faces"))
+    vm.write("/etc/greetlock/config.toml", config("dusk"))
     encrypt(vm, [PASSWORD])
     build_image(vm)
 
     def background(screen):
         return [screen.at(x / 100, y / 100) for x in (2, 20, 98) for y in range(20, 60, 5)]
 
-    def is_faces(screen):
+    def is_dusk(screen):
         """Blue in one corner, orange in the other."""
         first, last = screen.at(0.01, 0.01), screen.at(0.99, 0.99)
         return first[2] > 2 * first[0] and last[0] > 1.5 * last[2]
@@ -341,22 +341,22 @@ def the_theme_faces(vm, film):
         """Both ends are brighter than what is next to them, where the field of the login screen ends too."""
         return all(sum(screen.at(inside, 0.89)) > 1.15 * sum(screen.at(beside, 0.89)) for inside, beside in [(0.42, 0.40), (0.57, 0.60)])
 
-    def faces_dots(screen):
+    def dusk_dots(screen):
         """Smaller than those of the other theme, and the button isn't one."""
         line = "".join("#" if min(screen.at(x, 0.89)) > 0xC0 else " " for x in range(530, 690))
         return sum(len(run) >= 5 for run in line.split())
 
     film.restart()
-    film.question(lambda s: is_faces(s) and is_field(s))
-    vm.png(vm.dir / "faces-splash.png")
-    film.begin(PASSWORD, faces_dots)
+    film.question(lambda s: is_dusk(s) and is_field(s))
+    vm.png(vm.dir / "dusk-splash.png")
+    film.begin(PASSWORD, dusk_dots)
     film.still()
-    vm.png(vm.dir / "faces-splash-typed.png")
+    vm.png(vm.dir / "dusk-splash-typed.png")
     vm.press("ret")
     handed_over(vm)
     film.during(2)
-    vm.png(vm.dir / "faces-login.png")
-    pictures = film.after(is_faces)
+    vm.png(vm.dir / "dusk-login.png")
+    pictures = film.after(is_dusk)
     seen = {tuple(background(screen)) for screen in pictures}
     assert len(pictures) > 2 and len(seen) == 1, f"{len(seen)} backgrounds in {len(pictures)} pictures"
 

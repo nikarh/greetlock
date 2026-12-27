@@ -118,7 +118,7 @@ jobs:
         include:
           - { part: lock, groups: lock/ process/ service/ }
           - { part: security, groups: security/ auth/ users/ }
-          - { part: others, groups: robust/ greeter/ faces/ shader/ bus/ }
+          - { part: others, groups: robust/ greeter/ dusk/ shader/ bus/ }
           # The boot splash has a program of its own, e2e/boot.py
           - { part: boot 1, groups: "", boot: 1/2 }
           - { part: boot 2, groups: "", boot: 2/2 }

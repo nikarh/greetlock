@@ -21,7 +21,7 @@ const BUILT_IN: &str = include_str!("../../../dist/config.toml");
 /// By the name that `theme` has for them. Others are files.
 const THEMES: [(&str, &str); 2] = [
     ("default", include_str!("../../../dist/themes/default.toml")),
-    ("faces", include_str!("../../../dist/themes/faces.toml")),
+    ("dusk", include_str!("../../../dist/themes/dusk.toml")),
 ];
 
 const SHADERS: [(&str, &str); 1] = [("glow", include_str!("../../../dist/shaders/glow.frag"))];
@@ -35,7 +35,7 @@ pub enum Error {
     },
     #[error("{}: {message}", path.display())]
     Parse { path: PathBuf, message: String },
-    #[error("{}: there is no theme {name:?}, only \"default\", \"faces\" and files like \"/etc/greetlock/theme.toml\"", path.display())]
+    #[error("{}: there is no theme {name:?}, only \"default\", \"dusk\" and files like \"/etc/greetlock/theme.toml\"", path.display())]
     Theme { path: PathBuf, name: String },
 }
 
@@ -1118,8 +1118,8 @@ mod tests {
 
     #[test]
     fn a_config_adds_to_its_theme() {
-        let theme = parse("[general]\ntheme = \"faces\"").unwrap();
-        let config = "[general]\ntheme = \"faces\"\nfont = \"Mono\"\n[animation]\ndots = { ms = 1 }\n\
+        let theme = parse("[general]\ntheme = \"dusk\"").unwrap();
+        let config = "[general]\ntheme = \"dusk\"\nfont = \"Mono\"\n[animation]\ndots = { ms = 1 }\n\
                       [[background]]\npath = \"/a\"\n[[label]]\ntext = \"x\"";
         let config = parse(config).unwrap();
         assert_eq!(config.general.font, "Mono");
@@ -1132,13 +1132,13 @@ mod tests {
         assert_eq!(config.label.len(), theme.label.len() + 1);
         assert_eq!(config.input.len(), theme.input.len());
 
-        for unknown in ["face", "theme.toml", "../faces"] {
+        for unknown in ["dawn", "theme.toml", "../dusk"] {
             let error = parse(&format!("[general]\ntheme = {unknown:?}")).unwrap_err();
             assert!(error.contains("no theme"), "{error}");
         }
         let error = parse("[general]\ntheme = \"/nonexistent.toml\"").unwrap_err();
         assert!(error.contains("/nonexistent.toml"), "{error}");
-        let error = parse("[general]\ntheme = \"faces\"\n[[label]]\ncolour = 1").unwrap_err();
+        let error = parse("[general]\ntheme = \"dusk\"\n[[label]]\ncolour = 1").unwrap_err();
         assert!(error.contains("line 4"), "{error}");
     }
 
