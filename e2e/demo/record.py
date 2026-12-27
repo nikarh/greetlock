@@ -29,7 +29,7 @@ WORK = STATE / "demo"
 FILMING = Path("/dev/shm") / f"greetlock-demo-{os.getpid()}"
 # The lowest hill of each wallpaper of art.py: the desktop of that user is there
 HILLS = {"alice": (0x1B, 0x18, 0x2F), "bob": (0x12, 0x28, 0x2A), "carol": (0x2F, 0x18, 0x22)}
-# Where things are in the theme mac, in parts of the screen
+# Where things are in the theme faces, in parts of the screen
 PICTURE = (0.5, 0.75)
 FACES = [(0.392, 0.75), (0.5, 0.75), (0.608, 0.75)]
 
@@ -245,7 +245,7 @@ def machine(name):
     return VM(f"demo-{name}", memory="3G", cpus=4)
 
 
-def desktop_of_alice(vm, theme="mac"):
+def desktop_of_alice(vm, theme="faces"):
     desktop.install(vm, boot.TARGET / "greetlock")
     dress(vm)
     vm.write("/etc/greetlock/config.toml", config(theme))
@@ -314,7 +314,7 @@ def film_boot():
     image = boot.prepare()
     with VM("demo-boot", backing=image, disks=1, cpus=4) as vm:
         dress(vm)
-        vm.write("/etc/greetlock/config.toml", config("mac"))
+        vm.write("/etc/greetlock/config.toml", config("faces"))
         start(vm)
         boot.encrypt(vm, [boot.PASSWORD])
         boot.build_image(vm)
@@ -361,7 +361,7 @@ def stills(vm):
     vm.type("alice")
     time.sleep(1)
     vm.png(out / "default.png")
-    vm.write("/etc/greetlock/config.toml", config("mac"))
+    vm.write("/etc/greetlock/config.toml", config("faces"))
     start(vm)
     time.sleep(4)
     vm.png(out / "login.png")

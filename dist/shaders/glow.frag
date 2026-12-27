@@ -1,4 +1,4 @@
-// The background of the theme "mac", with its lights drifting around. It starts as the still picture.
+// The background of the theme "faces", with its lights drifting around. It starts as the still picture.
 
 vec3 oklab(vec3 c) {
     c = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));

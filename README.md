@@ -11,13 +11,13 @@ A lock screen and a login screen for Wayland, and a boot splash in front of them
 - **One picture** from the splash to the login screen, and from the desktop to the shutdown: nothing turns black or
   flickers in between.
 - **Several users**: switch to another one right from the lock screen. Your session stays locked.
-- **Themes**: `default`, `mac` with everybody's pictures and all of it with the mouse, or your own.
+- **Themes**: `default`, `faces` with everybody's pictures and all of it with the mouse, or your own.
 - Password, fingerprint (fprintd), and whatever else PAM asks for, such as one-time codes.
 - Drawn with OpenGL ES, or without a GPU when that doesn't work.
 
 <p align="center"><img src="docs/media/lock.webp" width="800" alt="Super+L locks a sway desktop: it fades into the lock screen with the clock, and the picture and name of Alice. A wrong password is refused, the right one brings the desktop back."></p>
 
-<sub>The theme `mac`. All pictures here are recorded in virtual machines, by [e2e/demo](e2e/demo), from what is in this
+<sub>The theme `faces`. All pictures here are recorded in virtual machines, by [e2e/demo](e2e/demo), from what is in this
 repository.</sub>
 
 It is young: there is no release yet, and it was mostly run in the virtual machines of its tests. Keep a way in that
@@ -101,7 +101,7 @@ machine can use the key bindings of that compositor before they log in. labwc ev
 
 The sessions are the ones in `/usr/share/wayland-sessions`.
 
-<p align="center"><img src="docs/media/login.webp" width="800" alt="The login screen in the theme mac: the clock on top, below it Alice, Bob and Carol side by side with their pictures, the session in the corner on the left, and buttons to suspend, restart and turn off on the right."></p>
+<p align="center"><img src="docs/media/login.webp" width="800" alt="The login screen in the theme faces: the clock on top, below it Alice, Bob and Carol side by side with their pictures, the session in the corner on the left, and buttons to suspend, restart and turn off on the right."></p>
 
 ## Boot splash
 
@@ -130,7 +130,7 @@ systemd's own prompt is there, on the text console. How it works is in [docs/boo
 ## Switch the user
 
 Up and Down on the lock screen select somebody else, Enter goes there: to their locked session, or to a login screen if
-they have none. Escape on that one goes back. With the theme `mac` a click on the picture shows everybody, and
+they have none. Escape on that one goes back. With the theme `faces` a click on the picture shows everybody, and
 a click on somebody goes there. Passwords are only ever typed into a program of the user they belong to,
 or into the login screen: your lock screen never sees the ones of others.
 
@@ -169,7 +169,7 @@ is the default. With a broken file greetlock logs the error and uses the default
 
 ```toml
 [general]
-theme = "mac"
+theme = "faces"
 
 [[background]]
 path = "/usr/share/backgrounds/wallpaper.png"
@@ -181,15 +181,15 @@ other keys replace what it says. So a wallpaper takes a few lines. To change mor
 config itself has.
 
 - `default`: a clock and a field in the middle, for the keyboard.
-- `mac`: the picture and the name of who locked the screen. The field appears with the first key or a click, and a
+- `faces`: the picture and the name of who locked the screen. The field appears with the first key or a click, and a
   click on the picture shows everybody side by side, with a mark on who is logged in. More than seven, or than fit on
   the screen, scroll with the wheel, the keys or the arrows at the ends. The login screen starts with them, and has
   buttons to suspend, restart and turn off. It looks best with the font Inter (`inter-font` on Arch); without it the
   default font takes its place.
 
-| `default` | `mac`, with more users than fit |
+| `default` | `faces`, with more users than fit |
 |---|---|
-| <img src="docs/media/default.webp" width="400" alt="The lock screen in the theme default: a dark background, a large clock on top, the name of the user below and a field with five dots for what was typed."> | <img src="docs/media/users.webp" width="400" alt="The login screen in the theme mac with fourteen users: seven side by side, those without a picture with the first letter of their name, and an arrow at both ends."> |
+| <img src="docs/media/default.webp" width="400" alt="The lock screen in the theme default: a dark background, a large clock on top, the name of the user below and a field with five dots for what was typed."> | <img src="docs/media/users.webp" width="400" alt="The login screen in the theme faces with fourteen users: seven side by side, those without a picture with the first letter of their name, and an arrow at both ends."> |
 
 ### Backgrounds that move
 
@@ -202,7 +202,7 @@ resolution = 1.0     # of the display. 0.5 is a quarter of the pixels, and enoug
 ```
 
 A shader is a program that says for each pixel which color it has at a time. `glow` comes with greetlock and is the
-background of the theme `mac`, with its lights drifting around. A file is GLSL (OpenGL ES 3.0) with a `mainImage`, as on
+background of the theme `faces`, with its lights drifting around. A file is GLSL (OpenGL ES 3.0) with a `mainImage`, as on
 [Shadertoy](https://www.shadertoy.com), and has `iTime` and `iResolution`:
 
 ```glsl
