@@ -18,6 +18,9 @@ COLORS = {"alice": MAGENTA, "bob": (0, 255, 255), "carol": (255, 255, 0)}
 FAILED = (0xFF, 0x55, 0x55)
 BACKGROUND = (0x1E, 0x1F, 0x29)
 
+# The tests know where things are. With this the config's sizes are pixels, instead of fifths of a millimeter
+SCALE = '\n[general.scale]\n"Virtual-1" = 1.0\n"Virtual-2" = 1.0\n'
+
 ENVIRONMENT = "env WLR_RENDERER_ALLOW_SOFTWARE=1 LIBGL_ALWAYS_SOFTWARE=1 RUST_LOG=debug"
 START = "/opt/e2e/start.sh"
 START_SCRIPT = """#!/bin/sh
@@ -172,7 +175,7 @@ exec {self.command()} > /tmp/{self.compositor}-$USER.log 2>&1
 """, "755")
         # The user the tests connect as isn't one of them
         config = (ROOT / "dist/config.toml").read_text().replace("[general]", '[general]\nhidden_users = ["arch"]')
-        self.vm.write("/etc/greetlock/config.toml", '[greeter]\nsessions = ["/opt/e2e/sessions"]\n\n' + config)
+        self.vm.write("/etc/greetlock/config.toml", '[greeter]\nsessions = ["/opt/e2e/sessions"]\n\n' + config + SCALE)
         return f"{ENVIRONMENT} {GREETERS[compositor]} > /tmp/greeter.log 2>&1"
 
     def start(self, login=True):
@@ -273,4 +276,4 @@ user = "{self.user}"
             time.sleep(0.1)
 
 
-__all__ = ["BACKGROUND", "COLORS", "COMPOSITORS", "FAILED", "GREETERS", "MAGENTA", "ROOT", "Reader", "USERS", "VM", "Desktop", "Failed", "install", "install_module"]
+__all__ = ["SCALE", "BACKGROUND", "COLORS", "COMPOSITORS", "FAILED", "GREETERS", "MAGENTA", "ROOT", "Reader", "USERS", "VM", "Desktop", "Failed", "install", "install_module"]

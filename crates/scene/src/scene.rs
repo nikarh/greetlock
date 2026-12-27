@@ -73,6 +73,7 @@ pub struct Tools<'a> {
 pub struct Size {
     pub width: u32,
     pub height: u32,
+    /// Pixels for each unit of the config's sizes, see `physical`
     pub scale: f32,
 }
 

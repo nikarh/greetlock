@@ -10,7 +10,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use greetlock_display::{Action, Cards, Devices, Event, Open, Uevents};
+use greetlock_display::{Action, Cards, Devices, Event, Open, Scales, Uevents};
 use greetlock_keys::{Key, Keys};
 use greetlock_os::LocalTime;
 use greetlock_render::cpu::Painter;
@@ -100,7 +100,12 @@ impl App {
         let files = shutdown.unwrap_or(Path::new("/"));
         let config = Rc::new(Config::load_or_built_in(Path::new(config::PATH)));
         let files = files.join(manifest::DIRECTORY.trim_start_matches('/'));
-        Manifest::load(&files).use_fonts();
+        let manifest = Manifest::load(&files);
+        let scales = Scales {
+            config: config.general.scale.clone(),
+            known: manifest.display.clone(),
+        };
+        manifest.use_fonts();
         let file = |name: &str| std::fs::read(files.join(name));
         let mut keys = Keys::with_compose(file("compose").ok().as_deref());
         let keymap = file("keymap").ok().and_then(|k| String::from_utf8(k).ok());
@@ -116,7 +121,7 @@ impl App {
         let mut times = Times::default();
         times.learn(Path::new(times::FILE));
         let mut app = Self {
-            cards: Cards::new(devices.clone()),
+            cards: Cards::new(devices.clone(), scales),
             keyboards: Keyboards::new(devices.clone(), keys),
             uevents,
             control,
@@ -371,11 +376,6 @@ impl App {
         match card {
             Some(name) => self.cards.look(name, &mut view),
             None => self.cards.find(&mut view),
-        }
-        for screen in self.cards.screens() {
-            if let Some(scale) = config.splash.scale.get(&screen.name.name) {
-                screen.size.scale = scale.clamp(0.5, 8.0);
-            }
         }
     }
 

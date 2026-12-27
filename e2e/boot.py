@@ -20,7 +20,8 @@ import time
 import traceback
 from pathlib import Path
 
-from vm import STATE, VM, Failed, log
+from desktop import SCALE
+from vm import STATE, VM, Failed, field, log, millimeters
 
 ROOT = Path(__file__).parent.parent
 TARGET = Path(os.environ.get("GREETLOCK_TARGET", ROOT / "target/release"))
@@ -38,7 +39,7 @@ def install(vm):
         if file.is_file():
             vm.put(file, f"/opt/e2e/splash/{file.relative_to(ROOT / 'dist/splash')}")
     vm.root("/opt/e2e/splash/install.sh")
-    vm.put(ROOT / "dist/config.toml", "/etc/greetlock/config.toml", "644")
+    vm.write("/etc/greetlock/config.toml", (ROOT / "dist/config.toml").read_text() + SCALE)
     vm.root(f"sed -i 's/console=tty0 console=ttyS0,115200/{CMDLINE}/' /boot/grub/grub.cfg")
     vm.write("/usr/lib/initcpio/install/e2e", """build() {
   local file
@@ -562,6 +563,28 @@ def the_driver_replaces_the_firmware(vm, film):
     handed_over(vm)
     displays = vm.root("journalctl -b -o cat -u greetlock-splash | grep ' is '")
     assert displays.count("1280x800") == 2, displays
+
+
+@test(disks=1, cards=("VGA",))
+def nothing_changes_its_size_with_the_driver(vm, film):
+    """The firmware's picture says nothing about the size of the display, but the image knows it. The field of 500 is 10 cm
+    wide from the first picture to the login screen."""
+    vm.root("sed -i 's/gfxpayload=keep/gfxpayload=1280x800x32/' /boot/grub/grub.cfg")
+    vm.put(ROOT / "dist/config.toml", "/etc/greetlock/config.toml", "644")
+    expected = 100 / millimeters(vm) * 1280
+    late_driver(vm)
+    film.restart()
+    film.question(lambda screen: is_splash(screen) and field(screen) > 300)
+    first = field(film.still())
+    film.during(7)
+    second = field(film.still())
+    vm.type(PASSWORD)
+    vm.press("ret")
+    handed_over(vm)
+    third = field(film.still())
+    displays = vm.root("journalctl -b -o cat -u greetlock-splash | grep ' is '")
+    assert displays.count("1280x800") == 2, displays
+    assert all(abs(width - expected) <= 2 for width in [first, second, third]), (first, second, third, expected, displays)
 
 
 @test(disks=1, cards=("VGA",))

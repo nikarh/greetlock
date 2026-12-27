@@ -1,7 +1,7 @@
 # greetlock: the lock screen and the login screen. Goes to /etc/greetlock/config.toml
 # Every key is explained in README.md. Check changes with: greetlock check
 #
-# Sizes are logical pixels, or parts of the screen like "12%". Colors are "#rrggbb" or "#rrggbbaa".
+# Sizes are fifths of a millimeter, the same on every display, or parts of the screen like "12%". Colors are "#rrggbb" or "#rrggbbaa".
 
 [general]
 font = "sans-serif"

@@ -141,8 +141,10 @@ the compositor, or draw something that looks like a lock screen. See [docs/desig
 `/etc/greetlock/config.toml`, both for the lock and the login screen. [dist/config.toml](dist/config.toml) is the
 default and a good start. With a broken file greetlock logs the error and uses the default.
 
-Sizes are logical pixels, or parts of the screen like `"12%"`. Colors are `"#rrggbb"` or `"#rrggbbaa"`. A border color can
-be a gradient: `{ colors = ["#bd93f9", "#ff79c6"], angle = 45 }`.
+Sizes are fifths of a millimeter, so that `size = 20` is a text of 4 mm and a `width` of 500 is 10 cm on every display,
+whatever resolution it has and whatever scale your desktop has for it. Or they are parts of the screen like `"12%"`.
+Colors are `"#rrggbb"` or `"#rrggbbaa"`. A border color can be a gradient: `{ colors = ["#bd93f9", "#ff79c6"], angle =
+45 }`.
 
 ### `[general]`
 
@@ -154,6 +156,7 @@ be a gradient: `{ colors = ["#bd93f9", "#ff79c6"], angle = 45 }`.
 | `hidden_users` | `[]` | not offered on the login screen or for switching |
 | `fail_timeout` | `3000` | how long an error shows, in milliseconds |
 | `renderer` | `"auto"` | `"gl"`, `"cpu"`, or the GPU if it works |
+| `scale` | by the size of the display | pixels for each fifth of a millimeter, for some outputs, such as `{ "HDMI-A-1" = 2.0 }`. For a television far away, or a display that says a wrong size |
 
 ### `[lock]`
 
@@ -175,7 +178,6 @@ be a gradient: `{ colors = ["#bd93f9", "#ff79c6"], angle = 45 }`.
 
 | Key | Default | |
 |---|---|---|
-| `scale` | by the size of the display | for each output, such as `{ "eDP-1" = 2.0 }` |
 | `layout`, `variant`, `options` | of the console | the keyboard, by xkb's names, also on the login screen. Needed if `KEYMAP` in `/etc/vconsole.conf` is one that xkb doesn't have |
 | `handover` | `true` | leave the last picture until the login screen is there |
 

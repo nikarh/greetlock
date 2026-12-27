@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use greetlock_display::Devices;
 use greetlock_keys::Layout;
 use greetlock_scene::config::{self, Config, Mode, SCREENSHOT};
 use greetlock_scene::manifest::{self, Font, Manifest};
@@ -98,6 +99,9 @@ pub fn write(config_file: &Path, directory: &Path) -> Result<(), Error> {
             file,
             index,
         });
+    }
+    if let Ok(devices) = Devices::new() {
+        manifest.display = greetlock_display::plugged(&devices, &config.general.scale);
     }
     let file = |name: &str| format!("{}/{name}", manifest::DIRECTORY);
     image.write(

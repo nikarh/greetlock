@@ -38,12 +38,14 @@ look. Without a keymap the splash doesn't start, as nobody could type.
 
 Straight on KMS with dumb buffers, drawn by the CPU painter. No Mesa, no Wayland, no libinput.
 
-- All displays of all graphics cards, each with its own scale. The mode the firmware or the driver has set is kept, so
-  that the picture doesn't go dark.
+- All displays of all graphics cards. Texts and the field have the same size in reality on each. The mode the firmware
+  or the driver has set is kept, so that the picture doesn't go dark.
 - A firmware framebuffer (`simpledrm`) is used at once, and the card's own driver when it takes over, also in the middle
   of a password. Plymouth waits up to 8 seconds for the driver instead, and on some machines the prompt then never appears
   (Plymouth 264, 310, 355, Omarchy 23459). There is no time limit here: whichever display appears, at any time, gets the
   current picture.
+- The firmware's framebuffer doesn't know the size of its display. So the image knows which displays were plugged in when
+  it was built, and nothing changes its size when the card's driver comes. A display of an unknown resolution gets a guess.
 - The state of the splash doesn't belong to a display. Most crashes and hangs of Plymouth come from there (366, 368, 349,
   346, 285).
 - `panel orientation` is followed: the picture is turned for a panel that is mounted on its side.

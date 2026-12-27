@@ -74,6 +74,8 @@ packages:
 runcmd:
 {logins}
   - systemctl set-default multi-user.target
+  # sshd waits for the time from the internet otherwise, more than a minute if no server answers
+  - systemctl mask systemd-time-wait-sync.service systemd-timesyncd.service
   # Provisioned once: later boots of the image don't run cloud-init again
   - touch /etc/cloud/cloud-init.disabled
   - touch /var/lib/greetlock-e2e-ready
@@ -113,6 +115,19 @@ def provision():
 
 class Failed(Exception):
     pass
+
+
+def field(screen):
+    """How many pixels the field for the password is wide, whatever its size: from edge to edge, below its middle."""
+    # Not up to the edges: a compositor leaves some pixels free if its scale doesn't divide the display's
+    row = [screen.at(x, int(screen.height * 0.88) - 25) for x in range(10, screen.width - 10)]
+    inside = [x for x, color in enumerate(row) if color != row[0]]
+    return inside[-1] - inside[0] + 1 if inside else 0
+
+
+def millimeters(vm):
+    """How wide the display is for the kernel, which takes the whole centimeters of its EDID."""
+    return int(vm.root("od -An -tu1 -j21 -N1 /sys/class/drm/card*-Virtual-1/edid")) * 10
 
 
 class Screen:

@@ -9,5 +9,5 @@ mod screens;
 mod uevent;
 
 pub use devices::{Devices, Open};
-pub use screens::{Card, Cards, Screen};
+pub use screens::{Card, Cards, Scales, Screen, plugged};
 pub use uevent::{Action, Event, Uevents};
