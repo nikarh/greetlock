@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 use std::collections::VecDeque;
+use std::io;
+use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
 
 use dbus::MessageType;
@@ -94,6 +96,29 @@ impl Bus {
                 .read_write(None)
                 .map_err(|()| Error::new_failed("the connection to D-Bus is gone"))?;
         }
+    }
+
+    /// Can be read when there is something new, for a loop that waits for other things too. What a call left behind is
+    /// only in `try_signal`.
+    pub fn file(&mut self) -> io::Result<OwnedFd> {
+        self.channel.set_watch_enabled(true);
+        greetlock_os::files::duplicate(self.channel.watch().fd)
+    }
+
+    /// One that is there already.
+    pub fn try_signal(&mut self) -> Result<Option<Message>> {
+        if let Some(signal) = self.signals.pop_front() {
+            return Ok(Some(signal));
+        }
+        self.channel
+            .read_write(Some(Duration::ZERO))
+            .map_err(|()| Error::new_failed("the connection to D-Bus is gone"))?;
+        while let Some(message) = self.channel.pop_message() {
+            if message.msg_type() == MessageType::Signal {
+                return Ok(Some(message));
+            }
+        }
+        Ok(None)
     }
 
     /// Forgets the signals from a sender that came before the answer to the last call.

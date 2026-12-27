@@ -615,7 +615,7 @@ def the_waiting_one_follows_the_config(d):
 
 @contextlib.contextmanager
 def greeter_of(d):
-    """`d.compositor` for the login screen, and sway for the desktop."""
+    """`d.compositor`, or none, for the login screen, and sway for the desktop."""
     compositor, original = d.compositor, d.greeter
     d.compositor, d.greeter_name = "sway", compositor
     d.greeter = lambda: original(compositor)
@@ -645,7 +645,7 @@ def logs_in(d):
 def the_compositor_offers_nothing(d):
     """No terminal, menu or launcher, by any of the keys that compositors have for them."""
     programs = "ps -u greeter -o comm= | grep -v 'systemd\\|sd-pam\\|dbus' | sort | uniq"
-    names = {"sway": {"sway", "swaybg"}, "hyprland": {"Hyprland", "start-hyprland"}, "labwc": {"labwc"}, "cage": {"cage"}}
+    names = {"direct": set(), "sway": {"sway", "swaybg"}, "hyprland": {"Hyprland", "start-hyprland"}, "labwc": {"labwc"}, "cage": {"cage"}}
     with greeter_of(d):
         time.sleep(1)
         allowed = names[d.greeter_name] | {"greetlock", "sh"}
@@ -666,7 +666,7 @@ def the_compositor_offers_nothing(d):
         d.unlock()
 
 
-@test("greeter", keeps_clean=False, prepare=lambda d: None)
+@test("greeter", ["direct", "sway"], keeps_clean=False, prepare=lambda d: None)
 def comes_back_after_a_crash(d):
     with greeter_of(d):
         for signal in ["KILL", "ABRT", "KILL"]:
@@ -678,7 +678,7 @@ def comes_back_after_a_crash(d):
         d.unlock()
 
 
-@test("greeter", keeps_clean=False, prepare=lambda d: None)
+@test("greeter", ["direct", "sway"], keeps_clean=False, prepare=lambda d: None)
 def a_picture_of_a_user_that_is_too_large(d):
     """Users may choose their own. It must not take the login screen from everybody."""
     def chunk(kind, data):
@@ -707,35 +707,33 @@ def a_picture_of_a_user_that_is_too_large(d):
         d.greeter = original
 
 
-@test("greeter", keeps_clean=False, prepare=lambda d: None)
+@test("greeter", ["direct", "sway"], keeps_clean=False, prepare=lambda d: None)
 def everything_with_the_pointer(d):
-    d.vm.root("rm -f /var/lib/greetlock/state.toml")
-    d.greeter()
     d.vm.write("/opt/e2e/sessions/other.desktop", """[Desktop Entry]
 Name=Another desktop
 Exec=env E2E_OTHER=1 /opt/e2e/session.sh
 DesktopNames=other
 """)
-    d.start(login=False)
-    # The sessions are in the order of their names: from "Another desktop" to "Test desktop" and back. Then bob
-    for _ in range(2):
-        d.vm.click(0.04, 0.955)
+    with greeter_of(d):
+        # The sessions are in the order of their names: from "Another desktop" to "Test desktop" and back. Then bob
+        for _ in range(2):
+            d.vm.click(0.04, 0.955)
+            time.sleep(0.3)
+        d.vm.click(0.5, 0.745)
         time.sleep(0.3)
-    d.vm.click(0.5, 0.745)
-    time.sleep(0.3)
-    d.vm.png(d.vm.dir / "greeter-clicked.png")
-    d.enter("bob-pass")
-    d.wait_for_desktop("bob")
-    d.wait_for_agent("bob")
-    expect(d.run("echo $XDG_CURRENT_DESKTOP $E2E_OTHER", user="bob") == "other 1", "the wrong session")
-    # Next time that is where it starts
-    d.vm.root("loginctl kill-user -s KILL bob", check=False)
-    d.wait_for_color(BACKGROUND)
-    time.sleep(1)
-    d.enter("bob-pass")
-    d.wait_for_desktop("bob")
-    d.wait_for_agent("bob")
-    expect(d.run("echo $XDG_CURRENT_DESKTOP", user="bob") == "other", "the session isn't remembered")
+        d.vm.png(d.vm.dir / "greeter-clicked.png")
+        d.enter("bob-pass")
+        d.wait_for_desktop("bob")
+        d.wait_for_agent("bob")
+        expect(d.run("echo $XDG_CURRENT_DESKTOP $E2E_OTHER", user="bob") == "other 1", "the wrong session")
+        # Next time that is where it starts
+        d.vm.root("loginctl kill-user -s KILL bob", check=False)
+        d.wait_for_color(BACKGROUND)
+        time.sleep(1)
+        d.enter("bob-pass")
+        d.wait_for_desktop("bob")
+        d.wait_for_agent("bob")
+        expect(d.run("echo $XDG_CURRENT_DESKTOP", user="bob") == "other", "the session isn't remembered")
     d.vm.root("rm /opt/e2e/sessions/other.desktop")
 
 

@@ -5,9 +5,11 @@
 A lock screen and a login screen for Wayland, and a boot splash in front of them, that look the same, from one config.
 
 - **Lock screen** for every compositor with `ext-session-lock-v1`: sway, Hyprland, niri, labwc and others.
-- **Login screen** for [greetd](https://sr.ht/~kennylevinsen/greetd/), inside of any of them or cage.
+- **Login screen** for [greetd](https://sr.ht/~kennylevinsen/greetd/). It draws by itself and needs no compositor.
 - **Boot splash** instead of Plymouth: asks for the disk's password or TPM2 PIN, and says what the boot is doing, what
   failed and how long it still takes.
+- **One picture** from the splash to the login screen, and from the desktop to the shutdown: nothing turns black or
+  flickers in between.
 - **Several users**: switch to another one right from the lock screen. Your session stays locked.
 - Password, fingerprint (fprintd), and whatever else PAM asks for, such as one-time codes.
 - Drawn with OpenGL ES, or without a GPU when that doesn't work.
@@ -42,7 +44,7 @@ On Hyprland set `misc:allow_session_lock_restore = true`. Without it a lock scre
 built every night from `main`.
 
 **Anything else**: `cargo build --release`, which needs Rust 1.101, glibc 2.36 and the development files of fontconfig,
-libdbus, PAM, Wayland and libxkbcommon. The binary goes to `/usr/bin`, and these come from `dist/`:
+libdbus, libinput, PAM, udev, Wayland and libxkbcommon. The binary goes to `/usr/bin`, and these come from `dist/`:
 
 | File | Goes to | For |
 |---|---|---|
@@ -50,7 +52,7 @@ libdbus, PAM, Wayland and libxkbcommon. The binary goes to `/usr/bin`, and these
 | `greetlock.pam` | `/etc/pam.d/greetlock` | how the lock screen checks the password |
 | `greetlock-standby.service` | `/usr/lib/systemd/user/` | locking without a delay |
 | `greetlock.tmpfiles` | `/usr/lib/tmpfiles.d/greetlock.conf` | remembering the last user and session |
-| `greeter/` | `/usr/share/greetlock/greeter/` | the compositor of the login screen, see below |
+| `greeter/` | `/usr/share/greetlock/greeter/` | only for a login screen in a compositor, see below |
 | `greetlock-greeter@.service` | `/usr/lib/systemd/system/` | switching the user |
 | `greetlock.rules` | `/usr/share/polkit-1/rules.d/50-greetlock.rules` | switching the user |
 
@@ -58,18 +60,22 @@ Never install the polkit rule without the unit. The boot splash is separate, see
 
 ## Log in
 
-greetd starts a compositor, which starts `greetlock greeter`. In `/etc/greetd/config.toml`:
+In `/etc/greetd/config.toml`:
 
 ```toml
 [terminal]
 vt = 1
 
 [default_session]
-command = "sway --config /usr/share/greetlock/greeter/sway.conf"
+command = "greetlock greeter"
 user = "greeter"
 ```
 
-These work:
+It draws straight on the displays, in the resolution that they have already, and gets them from logind. The keyboard has
+the layout of `[splash]` in the config, or else of `XKB_DEFAULT_LAYOUT`, or else of the console.
+
+It can also run inside a compositor, for example to arrange several displays. The screen is black for a moment then, while
+the compositor starts:
 
 | | `command` |
 |---|---|
@@ -82,7 +88,7 @@ Use these files, or copies of them for your monitors and keyboard, rather than y
 machine can use the key bindings of that compositor before they log in. labwc even starts a terminal by default, so its
 `rc.xml` is needed.
 
-greetd ends the compositor when somebody logged in. The sessions are the ones in `/usr/share/wayland-sessions`.
+The sessions are the ones in `/usr/share/wayland-sessions`.
 
 ## Boot splash
 
@@ -170,7 +176,7 @@ be a gradient: `{ colors = ["#bd93f9", "#ff79c6"], angle = 45 }`.
 | Key | Default | |
 |---|---|---|
 | `scale` | by the size of the display | for each output, such as `{ "eDP-1" = 2.0 }` |
-| `layout`, `variant`, `options` | of the console | the keyboard, by xkb's names. Needed if `KEYMAP` in `/etc/vconsole.conf` is one that xkb doesn't have |
+| `layout`, `variant`, `options` | of the console | the keyboard, by xkb's names, also on the login screen. Needed if `KEYMAP` in `/etc/vconsole.conf` is one that xkb doesn't have |
 | `handover` | `true` | leave the last picture until the login screen is there |
 
 ### `[animation]`

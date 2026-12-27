@@ -76,6 +76,11 @@ impl<T> Screen<T> {
     pub fn is_ready(&self) -> bool {
         self.stale && !self.flipping
     }
+
+    /// The last picture that was drawn is the one on the screen.
+    pub fn is_shown(&self) -> bool {
+        self.lit && !self.flipping
+    }
 }
 
 pub struct Card<T> {

@@ -395,7 +395,9 @@ pub fn greet(config: &Path) -> Result<(), Error> {
         };
         if crashes >= CRASHES_UNLOCKED {
             // Then greetd starts everything again
-            if let Err(error) = ui::end_compositor() {
+            if ui::in_a_compositor()
+                && let Err(error) = ui::end_compositor()
+            {
                 tracing::error!("can't end the compositor: {error}");
             }
             return Err(Error::Crashed);

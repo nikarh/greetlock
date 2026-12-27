@@ -5,6 +5,7 @@
 //! processes or threads, which send `Message`s.
 
 mod core;
+mod direct;
 mod wayland;
 
 use std::io;
@@ -29,6 +30,8 @@ pub enum Error {
     Gone(String),
     #[error("the compositor doesn't support {0}")]
     Unsupported(&'static str),
+    #[error("can't have the displays and keyboards: {0}")]
+    Seat(String),
     #[error("can't draw: {0}")]
     Draw(#[from] greetlock_render::Error),
     #[error(transparent)]
@@ -129,10 +132,19 @@ pub fn greet(options: Options) -> Result<Exit, Error> {
     if people.sessions.is_empty() {
         tracing::error!("there are no sessions in {:?}", config.greeter.sessions);
     }
-    wayland::Ui::start(Mode::Greeter, options, people, |mailbox| {
-        Auth::Greetd(Greetd::start(mailbox, Message::Auth, authenticated))
-    })?
-    .run()
+    let auth = |mailbox| Auth::Greetd(Greetd::start(mailbox, Message::Auth, authenticated));
+    if in_a_compositor() {
+        wayland::Ui::start(Mode::Greeter, options, people, auth)?.run()
+    } else {
+        direct::Direct::start(options, people, auth)?.run()
+    }
+}
+
+/// The login screen draws by itself if greetd started it without one.
+pub fn in_a_compositor() -> bool {
+    ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 
 /// Nobody gets a second desktop next to one they have already.

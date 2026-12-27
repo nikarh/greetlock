@@ -13,8 +13,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # Ubuntu 24.04, Debian 13, Fedora 40, RHEL 10
 glibc=2.39
-libraries='libc.so.6 libm.so.6 libgcc_s.so.1 libdbus-1.so.3 libfontconfig.so.1 libpam.so.0 libwayland-client.so.0
-  libwayland-egl.so.1 libxkbcommon.so.0'
+libraries='libc.so.6 libm.so.6 libgcc_s.so.1 libdbus-1.so.3 libfontconfig.so.1 libinput.so.10 libpam.so.0 libudev.so.1
+  libwayland-client.so.0 libwayland-egl.so.1 libxkbcommon.so.0'
 arch=$(uname -m)
 version=$(cargo pkgid | sed 's/.*[#@]//')${GREETLOCK_VERSION_SUFFIX:-}
 mtime=$(git log -1 --format=%ct 2>/dev/null || echo 0)

@@ -23,6 +23,7 @@ skip = [
     { crate = "read-fonts@0.37", reason = "as font-types" },
     { crate = "skrifa@0.40", reason = "as font-types" },
     { crate = "miniz_oxide@0.8", reason = "png and its dependency flate2 use different versions" },
+    { crate = "linux-raw-sys@0.9", reason = "drm's drm-sys and rustix use different versions. Only constants and types" },
 ]
 
 [sources]

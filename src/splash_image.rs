@@ -8,6 +8,8 @@ use greetlock_keys::Layout;
 use greetlock_scene::config::{self, Config, Mode, SCREENSHOT};
 use greetlock_scene::manifest::{self, Font, Manifest};
 
+use crate::keymap::{self, variable};
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
@@ -19,11 +21,8 @@ pub enum Error {
     },
     #[error("there is no font for {0:?}")]
     Font(String),
-    #[error(
-        "/etc/vconsole.conf has the console keymap {0:?}, and what that is in xkb isn't known: set XKBLAYOUT there, or \
-         layout under [splash] in the config"
-    )]
-    UnknownKeymap(String),
+    #[error(transparent)]
+    UnknownKeymap(#[from] keymap::Unknown),
     #[error("xkb doesn't know the keyboard layout {0:?}")]
     Layout(Layout),
     #[error("/ is this system and no image")]
@@ -107,8 +106,7 @@ pub fn write(config_file: &Path, directory: &Path) -> Result<(), Error> {
     )?;
 
     let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
-    let console = read("/etc/vconsole.conf");
-    let layout = layout(&config, &console, &read("/usr/share/systemd/kbd-model-map"))?;
+    let layout = keymap::layout(&config)?;
     let keymap = greetlock_keys::compile(&layout).ok_or(Error::Layout(layout))?;
     image.write(&file("keymap"), keymap.as_bytes())?;
     if let Some(compose) = compose(&read("/etc/locale.conf")) {
@@ -160,61 +158,6 @@ fn fonts(config: &Config) -> BTreeSet<(String, u16)> {
         .collect()
 }
 
-/// The value of a variable in a file like `/etc/vconsole.conf`.
-fn variable(text: &str, name: &str) -> Option<String> {
-    let value = text.lines().rev().find_map(|line| {
-        let (key, value) = line.trim().split_once('=')?;
-        (key.trim() == name).then_some(value.trim())
-    })?;
-    let value = value.trim_matches(['"', '\'']);
-    (!value.is_empty()).then(|| value.to_owned())
-}
-
-/// `keymaps` is systemd's table of what the console's keymaps are in xkb.
-fn layout(config: &Config, console: &str, keymaps: &str) -> Result<Layout, Error> {
-    let splash = &config.splash;
-    if let Some(layout) = &splash.layout {
-        return Ok(Layout {
-            model: String::new(),
-            layout: layout.clone(),
-            variant: splash.variant.clone().unwrap_or_default(),
-            options: splash.options.clone().unwrap_or_default(),
-        });
-    }
-    let value = |name| variable(console, name).unwrap_or_default();
-    let layout = value("XKBLAYOUT");
-    if !layout.is_empty() {
-        return Ok(Layout {
-            model: value("XKBMODEL"),
-            layout,
-            variant: value("XKBVARIANT"),
-            options: value("XKBOPTIONS"),
-        });
-    }
-    let keymap = value("KEYMAP");
-    if ["", "us", "@kernel"].contains(&keymap.as_str()) {
-        return Ok(Layout {
-            layout: "us".into(),
-            ..Layout::default()
-        });
-    }
-    let known = keymaps.lines().find_map(|line| {
-        let mut columns = line.split_whitespace();
-        if columns.next()? != keymap {
-            return None;
-        }
-        let mut next = || columns.next().filter(|c| *c != "-").unwrap_or_default();
-        let (layout, model, variant, options) = (next(), next(), next(), next());
-        Some(Layout {
-            model: model.into(),
-            layout: layout.into(),
-            variant: variant.into(),
-            options: options.into(),
-        })
-    });
-    known.ok_or(Error::UnknownKeymap(keymap))
-}
-
 /// The compose sequences of the system's language, in one file.
 fn compose(locale: &str) -> Option<String> {
     const LOCALES: &str = "/usr/share/X11/locale";
@@ -259,30 +202,6 @@ fn add_compose(to: &mut String, file: &PathBuf, depth: u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const KEYMAPS: &str = "# console layout model variant options\n\
-        de\tde\tpc105\t-\tterminate:ctrl_alt_bksp\n\
-        dvorak us pc105 dvorak terminate:ctrl_alt_bksp\n";
-
-    #[test]
-    fn layouts() {
-        let config = |text: &str| Config::parse(text, Path::new("test")).unwrap();
-        let find = |text, console| {
-            layout(&config(text), console, KEYMAPS)
-                .map(|l| (l.layout, l.variant, l.model))
-                .map_err(|e| e.to_string())
-        };
-        let is = |l: &str, v: &str, m: &str| Ok((l.into(), v.into(), m.into()));
-        assert_eq!(find("", ""), is("us", "", ""));
-        assert_eq!(find("", "KEYMAP=dvorak\n"), is("us", "dvorak", "pc105"));
-        assert_eq!(find("", "KEYMAP=\"de\"\n"), is("de", "", "pc105"));
-        let both = "KEYMAP=us\nXKBLAYOUT=lv,ru\nXKBVARIANT=apostrophe,\n";
-        assert_eq!(find("", both), is("lv,ru", "apostrophe,", ""));
-        assert_eq!(find("[splash]\nlayout = \"fr\"\n", both), is("fr", "", ""));
-        // A guess would only show when the password doesn't fit
-        let error = find("", "KEYMAP=neo\n").unwrap_err();
-        assert!(error.contains("neo"), "{error}");
-    }
 
     #[test]
     fn only_what_it_shows() {

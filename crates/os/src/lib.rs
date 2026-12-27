@@ -3,6 +3,7 @@
 
 pub mod accounts;
 pub mod console;
+pub mod files;
 pub mod input;
 pub mod process;
 pub mod screen;

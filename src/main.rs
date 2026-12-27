@@ -4,6 +4,7 @@
 
 mod auth;
 mod greetd_config;
+mod keymap;
 mod login1;
 mod mailbox;
 mod splash;
