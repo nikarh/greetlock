@@ -3,6 +3,6 @@
 
 d /var/lib/greetlock 0755 greeter greeter
 
-# Shaders that the graphics driver compiled for the login screen
+# For the login screen: shaders that the graphics driver compiled, and small copies of the users' pictures
 
 d /var/cache/greetlock 0700 greeter greeter

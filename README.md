@@ -233,7 +233,8 @@ sudo install -Dm644 picture.png /var/lib/AccountsService/icons/alice
 ```
 
 Your own lock screen also takes `~/.face`, but the login screen can't read homes. Only the square in the middle is shown.
-Who has none gets the first letters of their names.
+Who has none gets the first letters of their names. Of large pictures greetlock keeps small copies, so that it takes them
+no longer than others: in `~/.cache/greetlock/avatars`, and in `/var/cache/greetlock` for the login screen.
 
 ### Sizes and colors
 

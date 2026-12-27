@@ -1,6 +1,7 @@
 //! Pictures from PNG, JPEG and WebP files, straight to what the painters need.
 
 use std::fmt::Display;
+use std::fs::File;
 use std::io::{BufRead, BufReader, Seek};
 use std::path::Path;
 
@@ -39,8 +40,33 @@ fn broken(error: &dyn Display) -> Error {
 impl Pixels {
     /// `most`: of the pixels in bytes. An error if there are more, before there is any memory for them.
     pub fn open(path: &Path, most: usize) -> Result<Self, Error> {
-        let file = files::open_file(path).map_err(|e| broken(&e))?;
+        Self::read(&files::open_file(path).map_err(|e| broken(&e))?, most)
+    }
+
+    pub fn read(file: &File, most: usize) -> Result<Self, Error> {
         decode(BufReader::with_capacity(1 << 16, file), most)
+    }
+
+    /// As a file that is read back the same.
+    pub fn to_png(&self) -> Result<Vec<u8>, Error> {
+        let mut data = self.data.clone();
+        for pixel in data.as_chunks_mut::<4>().0 {
+            let alpha = u16::from(pixel[3]);
+            if alpha != 255 && alpha != 0 {
+                for channel in &mut pixel[..3] {
+                    let full = (u16::from(*channel) * 255 + alpha / 2) / alpha;
+                    *channel = full.min(255) as u8;
+                }
+            }
+        }
+        let mut file = Vec::new();
+        let mut encoder = png::Encoder::new(&mut file, self.width, self.height);
+        encoder.set_color(ColorType::Rgba);
+        encoder.set_compression(png::Compression::Fast);
+        let mut writer = encoder.write_header().map_err(|e| broken(&e))?;
+        writer.write_image_data(&data).map_err(|e| broken(&e))?;
+        writer.finish().map_err(|e| broken(&e))?;
+        Ok(file)
     }
 }
 
@@ -290,6 +316,21 @@ mod tests {
         assert!(memory(1 << 16, 1 << 16, 512 << 20).is_err());
         assert!(memory(0, 5, 512 << 20).is_err());
         assert!(memory(1 << 32, 1 << 32, usize::MAX).is_err());
+    }
+
+    #[test]
+    fn is_written_and_read_back_the_same() {
+        // Every alpha with every color there can be with it
+        let data: Vec<u8> = (0..=255)
+            .flat_map(|alpha: u8| (0..=alpha).flat_map(move |c| [c, alpha - c, c / 2, alpha]))
+            .collect();
+        let pixels = Pixels {
+            width: 257,
+            height: 128,
+            data,
+        };
+        let file = pixels.to_png().unwrap();
+        assert!(self::pixels(&file) == pixels.data);
     }
 
     #[test]
