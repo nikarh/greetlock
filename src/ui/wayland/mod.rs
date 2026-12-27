@@ -369,6 +369,8 @@ impl Ui {
             self.app.add_view(*id, &qh);
             self.app.draw_ahead(*id, Instant::now())?;
         }
+        // Once the lock is requested there is only one refresh of the display to show them
+        self.app.finish_drawing();
         // Right after the compositor drew a frame there is the most time to get ours into the next one. Two of them,
         // since the first may have been on its way already. That one passes above, if the surface was ready for it
         let deadline = Instant::now() + PRELOCK_TIMEOUT;

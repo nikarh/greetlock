@@ -30,7 +30,7 @@ supervisor owns the socket, so that requests wait while a lock screen is replace
 ## Locking
 
 1. Transparent layer surfaces tell the exact scale of each output, and the desktop is captured for the fade.
-2. The first frame is drawn into surfaces without a role yet.
+2. The first frame is drawn into surfaces without a role yet, and the GPU finishes it.
 3. After the compositor drew a frame (by a frame callback of the transparent surfaces) the lock is requested, so that the
    lock surfaces make it into the next one and there is no black frame.
 4. Passwords are checked only after `locked`. Then the compositor guarantees that nothing of the desktop is visible.
