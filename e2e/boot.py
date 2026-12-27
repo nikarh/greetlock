@@ -20,7 +20,7 @@ import time
 import traceback
 from pathlib import Path
 
-from desktop import SCALE
+from desktop import config
 from vm import STATE, VM, Failed, field, log, millimeters
 
 ROOT = Path(__file__).parent.parent
@@ -39,7 +39,7 @@ def install(vm):
         if file.is_file():
             vm.put(file, f"/opt/e2e/splash/{file.relative_to(ROOT / 'dist/splash')}")
     vm.root("/opt/e2e/splash/install.sh")
-    vm.write("/etc/greetlock/config.toml", (ROOT / "dist/config.toml").read_text() + SCALE)
+    vm.write("/etc/greetlock/config.toml", config())
     vm.root(f"sed -i 's/console=tty0 console=ttyS0,115200/{CMDLINE}/' /boot/grub/grub.cfg")
     vm.write("/usr/lib/initcpio/install/e2e", """build() {
   local file
@@ -98,7 +98,7 @@ DONE, CLOCK = (0xBD, 0x93, 0xF9), (0xF8, 0xF8, 0xF2)
 
 
 def is_splash(screen):
-    """The background of dist/config.toml."""
+    """The background of the default theme."""
     return (screen.width, screen.height) == (1280, 800) and screen.at(0.02, 0.5) == BACKGROUND
 
 
