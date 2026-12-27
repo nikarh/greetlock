@@ -32,7 +32,14 @@ systemd's escaping, with the whole path if the compositor's socket is somewhere 
 When the service is stopped or its supervisor dies while the screen is locked, the lock screen stays, and goes on taking
 requests over the socket. A new supervisor waits for its end (a file lock that ends with the last process of the old one)
 and then takes the socket over. Its watcher listens to logind from the start. If logind says that the screen is still
-locked then, the old lock screen didn't end by unlocking, and the new one locks at once.
+locked then, the old lock screen didn't end by unlocking, and the new one locks at once. The same when there was nobody to
+wait for, as when all processes of the service were killed. logind only knows what it was told last, so this can lock once
+more than needed. When another lock screen has the lock the compositor refuses, and after half a minute of that the
+new one waits for requests like any other.
+
+The compositor may have locked the screen before the lock screen hears of it. So one that crashes between its request and
+the answer counts as one that crashed while the screen was locked: there is always another one, until the compositor
+refuses, for as long as above, or is gone.
 
 ## Locking
 

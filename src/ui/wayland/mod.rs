@@ -400,11 +400,10 @@ impl Ui {
 
         tracing::debug!("asking for the lock");
         let manager = self.app.globals.lock.as_ref();
-        self.app.lock = Some(
-            manager
-                .ok_or(Error::Unsupported("ext-session-lock"))?
-                .lock(&qh, ()),
-        );
+        let manager = manager.ok_or(Error::Unsupported("ext-session-lock"))?;
+        // Before, since nothing can be said any more if it crashes
+        (self.app.core.progress)(Progress::Requested);
+        self.app.lock = Some(manager.lock(&qh, ()));
         let ids: Vec<u32> = self.app.outputs.iter().map(|o| o.id).collect();
         for id in ids {
             self.app.show_on_lock(id, &qh);

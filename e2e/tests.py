@@ -176,6 +176,38 @@ def a_restarted_service_takes_over(d):
     d.unlock()
 
 
+@test("service", keeps_clean=False)
+def the_service_takes_over_after_all_of_it_was_killed(d):
+    """Nobody has the lock of the file any more, and only logind knows that the screen is locked."""
+    start_service(d)
+    expect(d.vm.screen().count(COLORS["alice"]), "it locked an unlocked screen when it started")
+    lock_by_logind(d)
+    old = d.processes()
+    d.run("systemctl --user kill -s KILL greetlock-standby")
+    d.vm.wait_for(f"! kill -0 {' '.join(map(str, old))} 2> /dev/null && pgrep -u alice -x greetlock", 15)
+    d.assert_locked()
+    d.wait_for_color(BACKGROUND)
+    d.unlock()
+    lock_by_logind(d)
+    d.unlock()
+
+
+@test("service", keeps_clean=False)
+def a_service_leaves_another_lock_screen_alone(d):
+    """logind says that the screen is locked, and the compositor that somebody else did it."""
+    d.lock()
+    start_service(d)
+    time.sleep(3)
+    d.assert_locked()
+    d.enter("alice-pass")
+    time.sleep(3)
+    # The service can't know that this wasn't a lock screen that died, so it may lock once more
+    if not d.vm.screen().count(COLORS["alice"]):
+        d.unlock()
+    lock_by_logind(d)
+    d.unlock()
+
+
 @test("process", keeps_clean=False)
 def an_unreachable_compositor_is_tried_again(d):
     """The screen stays locked meanwhile, so somebody has to be there afterwards who can unlock it."""
@@ -230,6 +262,45 @@ def says_that_it_locked_only_if_it_did(d):
         expect(code != "0", f"`greetlock{foreground}` says that the screen was locked")
     # One time is no reason not to lock
     d.lock(f"E2E_ONCE=/tmp/once {preload} greetlock")
+    d.unlock()
+
+
+# Ends the lock screen when the compositor has locked the screen and it doesn't know yet, as a broken driver can when it
+# prepares the surfaces. Seven times, which is more often than something that never worked is tried
+ENDS_WHILE_ASKING = r"""
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+struct wl_interface { const char *name; };
+void *wl_proxy_marshal_array_flags(void *, unsigned, const struct wl_interface *, unsigned, unsigned, void *);
+void *wl_proxy_get_display(void *);
+int wl_display_flush(void *);
+void *wl_proxy_marshal_array_constructor_versioned(void *proxy, unsigned opcode, void *args,
+                                                   const struct wl_interface *interface, unsigned version) {
+    if (interface && !strcmp(interface->name, "ext_session_lock_surface_v1")) {
+        for (int i = 0; i < 7; i++) {
+            char path[32];
+            snprintf(path, sizeof path, "/tmp/ended-%d", i);
+            if (open(path, O_CREAT | O_EXCL, 0600) < 0) continue;
+            wl_display_flush(wl_proxy_get_display(proxy));
+            usleep(300000);
+            _exit(1);
+        }
+    }
+    return wl_proxy_marshal_array_flags(proxy, opcode, interface, version, 0, args);
+}
+"""
+
+
+@test("process", keeps_clean=False)
+def crashes_before_the_compositor_answers_are_not_the_end(d):
+    """It may have locked the screen, and then somebody has to be there who can unlock it."""
+    d.vm.put_library("ends_while_asking", ENDS_WHILE_ASKING)
+    d.run("LD_PRELOAD=/opt/e2e/ends_while_asking.so greetlock > /dev/null 2>&1", check=False)
+    expect(d.vm.root("ls /tmp/ended-* | wc -l", check=False) != "0", "it never crashed, so this shows nothing")
+    d.assert_locked()
+    expect(d.processes(), "the screen is locked, and nobody is left who could unlock it")
     d.unlock()
 
 
