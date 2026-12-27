@@ -4,7 +4,8 @@
     python3 -B e2e/boot.py wrong tpm  those with this in their name
 
 The films, small pictures of everything that was on the screen, are in ~/.cache/greetlock-e2e/films. Environment:
-GREETLOCK_TARGET (default: target/release), GREETLOCK_JOBS (default 3).
+GREETLOCK_TARGET (default: target/release), GREETLOCK_JOBS (default 3),
+GREETLOCK_PART (1/2 for the first half of them).
 """
 
 import concurrent.futures
@@ -166,6 +167,7 @@ class Film:
 
     def __init__(self, vm):
         self.vm, self.pictures, self.started = vm, [], time.monotonic()
+        self.asked_before = 0
 
     def shoot(self):
         # While the graphics card starts over there is none
@@ -191,11 +193,25 @@ class Film:
 
     def restart(self):
         """Films from the moment on that the old system is gone."""
+        self.asked_before = self.asked()
         self.vm.events.clear()
         self.vm.root("systemctl reboot", check=False)
         self.until(lambda _: "RESET" in self.vm.events, 40, "the restart")
         self.pictures.clear()
         self.started = time.monotonic()
+
+    def asked(self):
+        """How often systemd asked on the serial console, which it does at the same time as in the splash."""
+        return (self.vm.dir / "console.log").read_bytes().count(b"Please enter")
+
+    def question(self, shows=asks):
+        """After a restart. The boot loader and the kernel may take their time, GitHub's runners need more than a minute
+        for them on a bad day. Once the question is there, the splash has to show it."""
+        self.until(lambda _: self.asked() > self.asked_before, 100, "the question on the serial console")
+        asked = time.monotonic() - self.started
+        self.until(shows, 10, "the question in the splash")
+        shown = time.monotonic() - self.started - asked
+        log(f"{self.vm.name}: asked {asked:.1f} s after the restart, on the screen {shown:.1f} s later")
 
     def still(self):
         """Waits until nothing moves."""
@@ -272,7 +288,7 @@ def wrong_and_right_password(vm, film):
     encrypt(vm, [PASSWORD])
     build_image(vm)
     film.restart()
-    film.until(asks, 30, "the question")
+    film.question()
     film.enter("wrong")
     film.until(says_wrong, 15, "the failure")
     # The next key ends the message, and counts
@@ -293,7 +309,7 @@ def nothing_flickers_until_the_login_screen(vm, film):
     kernel_options(vm, "drm.debug=0x14 log_buf_len=32M")
     build_image(vm)
     film.restart()
-    film.until(asks, 30, "the question")
+    film.question()
     film.enter(PASSWORD)
     film.until(is_login, 30, "the login screen")
     film.during(2)
@@ -309,7 +325,7 @@ def an_image_of_dracut(vm, film):
     encrypt(vm, [PASSWORD])
     vm.root("dracut --force --quiet --add crypt /boot/initramfs-linux.img $(uname -r)", timeout=120)
     film.restart()
-    film.until(asks, 30, "the question")
+    film.question()
     film.enter(PASSWORD)
     film.until(is_login, 40, "the login screen")
     vm.wait_for("test -b /dev/mapper/secret0")
@@ -324,7 +340,7 @@ def the_bar_knows_the_last_boot(vm, film):
     build_image(vm)
     for boot in ["first", "second"]:
         film.restart()
-        film.until(asks, 30, "the question")
+        film.question()
         film.enter(PASSWORD)
         film.until(is_login, 30, "the login screen")
         lengths = [b for b in (bar(screen) for _, screen in film.pictures) if b is not None]
@@ -353,7 +369,7 @@ def a_pin_of_the_tpm(vm, film):
     seal(vm)
     build_image(vm)
     film.restart()
-    film.until(asks, 30, "the question")
+    film.question()
     film.enter("0000")
     film.until(says_wrong, 15, "the failure")
     film.enter(PIN)
@@ -369,7 +385,7 @@ def after_wrong_pins_the_passphrase(vm, film):
     seal(vm)
     build_image(vm)
     film.restart()
-    film.until(asks, 30, "the question")
+    film.question()
     for _ in range(12):
         film.enter("0000")
         film.until(is_checking, 5, "the check")
@@ -388,7 +404,7 @@ def two_disks(vm, film):
     encrypt(vm, [PASSWORD, PASSWORD + "2"])
     build_image(vm)
     film.restart()
-    film.until(asks, 30, "the question")
+    film.question()
     time.sleep(0.5)
     # Which one comes first isn't said. Each takes its own, and the other one is wrong
     for password in [PASSWORD, PASSWORD + "2", PASSWORD, PASSWORD + "2"]:
@@ -407,7 +423,7 @@ def a_crash_leaves_the_console(vm, film):
          "[Service]\nExecStart=sh -c 'sleep 4; systemctl kill -s KILL greetlock-splash'\n", initrd=True)
     build_image(vm)
     film.restart()
-    film.until(asks, 30, "the question")
+    film.question()
     film.until(is_console, 15, "the console")
     film.during(1)
     vm.type(PASSWORD)
@@ -422,9 +438,7 @@ def without_a_splash(vm, film):
     build_image(vm)
     vm.root("sed -i 's/quiet console=ttyS0/quiet greetlock.splash=0 console=ttyS0/' /boot/grub/grub.cfg")
     film.restart()
-    console = vm.dir / "console.log"
-    asked = console.read_bytes().count(b"Please enter passphrase")
-    film.until(lambda _: console.read_bytes().count(b"Please enter passphrase") > asked, 30, "the question")
+    film.until(lambda _: film.asked() > film.asked_before, 100, "the question on the serial console")
     film.during(3)
     assert not film.after(is_splash)
     vm.type(PASSWORD)
@@ -538,7 +552,7 @@ def the_driver_replaces_the_firmware(vm, film):
     vm.root("sed -i 's/gfxpayload=keep/gfxpayload=1280x800x32/' /boot/grub/grub.cfg")
     late_driver(vm)
     film.restart()
-    film.until(asks, 30, "the question")
+    film.question()
     film.begin(PASSWORD[:5])
     film.during(7)
     film.still()
@@ -554,7 +568,7 @@ def the_driver_replaces_the_firmware(vm, film):
 def there_is_no_display_at_first(vm, film):
     late_driver(vm)
     film.restart()
-    film.until(asks, 30, "the question")
+    film.question()
     film.enter(PASSWORD)
     handed_over(vm)
 
@@ -564,7 +578,7 @@ def two_cards(vm, film):
     encrypt(vm, [PASSWORD])
     build_image(vm)
     film.restart()
-    film.until(asks, 30, "the question")
+    film.question()
     vm.type("abc")
     film.during(1)
     first, second = film.still(), vm.screen("second", card=1)
@@ -579,7 +593,7 @@ def a_panel_on_its_side(vm, film):
     build_image(vm)
     film.restart()
     # The field is near the right edge, where the lower one is for who looks at it, and the clock on the left
-    film.until(lambda s: s.at(0.02, 0.5) == BACKGROUND and s.at(1060, 200) != BACKGROUND, 30, "the question")
+    film.question(lambda s: s.at(0.02, 0.5) == BACKGROUND and s.at(1060, 200) != BACKGROUND)
     screen = film.still()
     clock = [screen.at(x, y) for x in range(0, 400, 2) for y in range(200, 600, 2)]
     assert sum(c != BACKGROUND for c in clock) > 1000
@@ -594,7 +608,7 @@ def a_login_screen_that_cannot_start(vm, film):
     vm.root("systemctl enable broken")
     build_image(vm)
     film.restart()
-    film.until(lambda screen: is_splash(screen) and screen.count(FIELD_FAILED, 8) > 300, 40, "the failure")
+    film.until(lambda screen: is_splash(screen) and screen.count(FIELD_FAILED, 8) > 300, 100, "the failure")
     film.during(1)
     vm.press("esc")
     film.until(lambda screen: not is_splash(screen), 5, "the log")
@@ -613,7 +627,7 @@ def a_broken_initramfs_leads_to_the_shell(vm, film):
          initrd=True)
     build_image(vm)
     film.restart()
-    film.until(is_splash, 30, "the splash")
+    film.until(is_splash, 100, "the splash")
     film.until(is_console, 30, "the console")
     film.during(3)
 
@@ -666,6 +680,8 @@ def run_test(image, function, options):
 
 def main(wanted):
     chosen = [t for t in TESTS if not wanted or any(w in t[0].__name__ for w in wanted)]
+    part, parts = map(int, (os.environ.get("GREETLOCK_PART") or "1/1").split("/"))
+    chosen = chosen[part - 1::parts]
     FILMS.mkdir(parents=True, exist_ok=True)
     image = prepare()
     log("prepared")
