@@ -336,6 +336,12 @@ impl App {
         Ok(())
     }
 
+    pub fn finish_drawing(&self) {
+        if let Painter::Gl(gl) = &self.painter {
+            gl.finish();
+        }
+    }
+
     /// Draws what changed, wherever the compositor is ready for it.
     pub fn render(&mut self, now: Instant, qh: &QueueHandle<Self>) -> Result<(), Error> {
         if std::mem::take(&mut self.core.stale) {

@@ -185,6 +185,7 @@ const FUNCTIONS: &[&str] = &[
     "Disable",
     "DrawArrays",
     "Enable",
+    "Finish",
     "Flush",
     "FramebufferTexture2D",
     "GenFramebuffers",
@@ -369,6 +370,14 @@ impl Gl {
         if self.display.is_current() {
             // SAFETY: the context is current.
             unsafe { self.gl.flush() };
+        }
+    }
+
+    /// Waits until everything is drawn, so that `present` has nothing left to wait for.
+    pub fn finish(&self) {
+        if self.display.is_current() {
+            // SAFETY: the context is current.
+            unsafe { self.gl.finish() };
         }
     }
 
