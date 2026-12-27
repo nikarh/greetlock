@@ -76,8 +76,8 @@ and logind then refuses without telling anybody, so there is no moment to empty 
 machine can hibernate, the page is an ordinary one. There, as before any sleep, logind waits until the field is empty
 (an inhibitor with `delay`), so nothing that was typed is written to the disk.
 
-PAM's modules get a copy in ordinary memory while they check it, and the kernel's and libwayland's buffers with the key
-codes are out of reach.
+The boot splash can show what is typed, with Tab. The text and its picture are wiped when that is over, or sent. The last
+pictures of the whole screen are in the memory of the graphics card until others take their place.
 
 ## The login screen
 

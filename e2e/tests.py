@@ -719,6 +719,24 @@ def the_compositor_offers_nothing(d):
         d.unlock()
 
 
+@test("greeter", ["direct"], keeps_clean=False, prepare=lambda d: None)
+def keeps_no_password_while_it_is_checked(d):
+    # A machine that can hibernate, so that the field is in memory that root can read
+    with hibernation(d), slow(d, "greetd"), greeter_of(d):
+        pids = d.vm.root("pgrep -u greeter -x greetlock").split()
+        d.vm.type("kfhwqpzmtb")
+        expect(d.vm.copies("kfhwqpzmtb", pids) == 1, "it should be in memory once, or this finds nothing")
+        d.vm.press("ret")
+        time.sleep(0.3)
+        found = d.vm.copies("kfhwqpzmtb", pids)
+        expect(d.vm.root("pgrep -xc sleep || true") == "1", "it isn't checked any more, so this shows nothing")
+        print(f"{found} copies while greetd checks it")
+        # greetd has it too
+        hibernate(d)
+        expect(found == 0, f"{found} copies while greetd checks it")
+        d.wait_for_failure()
+
+
 @test("greeter", ["direct", "sway"], keeps_clean=False, prepare=lambda d: None)
 def comes_back_after_a_crash(d):
     with greeter_of(d):
