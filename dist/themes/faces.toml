@@ -1,4 +1,4 @@
-# The theme "mac" of greetlock: the clock on top, and below it whoever logs in. A click on the picture shows everybody.
+# The theme "faces" of greetlock: the clock on top, and below it whoever logs in. A click on the picture shows everybody.
 # To change more of it than a few things, copy it to /etc/greetlock/theme.toml and name that in
 # /etc/greetlock/config.toml: theme = "/etc/greetlock/theme.toml"
 #
