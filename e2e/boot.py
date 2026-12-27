@@ -543,8 +543,7 @@ def shutting_down_from_hyprland(vm, film):
 @test()
 def the_plymouth_command(vm, film):
     """What others do with it: PackageKit's updates, scripts that ask for something."""
-    vm.root("systemctl stop greetd; loginctl terminate-user greeter; systemctl start greetlock-splash-shutdown", check=False)
-    film.until(is_splash, 10, "the splash")
+    shutdown_splash(vm, film)
     vm.root("plymouth --ping; plymouth change-mode --updates; plymouth system-update --progress=50")
     film.until(lambda screen: 246 <= (bar(screen) or 0) <= 250, 5, "the bar")
     vm.root("plymouth system-update --progress=80")
@@ -572,8 +571,7 @@ def a_shown_passphrase_is_forgotten(vm, film):
     """Shown with Tab it is a text and a picture, which only that needs."""
     # Memory that was given back loses its beginning
     beginning = "qzjxkvbpwmdycnfg"
-    vm.root("systemctl stop greetd; loginctl terminate-user greeter; systemctl start greetlock-splash-shutdown", check=False)
-    film.until(is_splash, 10, "the splash")
+    shutdown_splash(vm, film)
     pid = vm.root("systemctl show greetlock-splash-shutdown -P MainPID")
 
     def ask():
@@ -704,8 +702,9 @@ def a_panel_on_its_side(vm, film):
 
 
 def shutdown_splash(vm, film, start=True):
-    """Without a shutdown. Nothing else is on the screen, and it stays until somebody ends it."""
-    vm.root("systemctl stop greetd; loginctl terminate-user greeter", check=False)
+    """Without a shutdown. Nothing else is on the screen, and it stays until somebody ends it. agetty does that too: when it
+    starts, at about this time, it tells Plymouth to quit."""
+    vm.root("systemctl stop greetd 'getty@*' 'serial-getty@*'; loginctl terminate-user greeter", check=False)
     if start:
         vm.root("systemctl start greetlock-splash-shutdown", check=False)
         film.until(is_splash, 10, "the splash")
