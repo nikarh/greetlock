@@ -522,9 +522,11 @@ impl Gl {
         let known = |(s, _): &(Rc<Shader>, _)| Rc::ptr_eq(s, shader) || s == shader;
         let index = self.shaders.iter().position(known).unwrap_or_else(|| {
             let source = format!("{BACKGROUND_START}{}{BACKGROUND_END}", shader.source);
+            let started = std::time::Instant::now();
             // SAFETY: the context is current.
             let program = unsafe { Program::new(&self.gl, &source, &["seconds", "pixels"]) };
             let program = program.inspect_err(|e| tracing::error!("{}: {e}", shader.name));
+            tracing::debug!("{} is compiled, in {:?}", shader.name, started.elapsed());
             self.shaders
                 .push((shader.clone(), program.ok().map(Rc::new)));
             self.shaders.len() - 1

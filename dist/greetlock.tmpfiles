@@ -2,3 +2,7 @@
 # Who logged in last, and with which session
 
 d /var/lib/greetlock 0755 greeter greeter
+
+# Shaders that the graphics driver compiled for the login screen
+
+d /var/cache/greetlock 0700 greeter greeter

@@ -273,6 +273,9 @@ impl Ui {
     }
 
     fn show(&mut self) -> Result<Exit, Error> {
+        if matches!(self.app.painter, Painter::Gl(_)) {
+            self.app.core.watch_power();
+        }
         if self.app.core.phase == Phase::Standby {
             self.app.warm_up(Instant::now())?;
         } else {
@@ -318,9 +321,7 @@ impl Ui {
             process::outlive_parent();
         }
         self.app.core.phase = Phase::Locking;
-        if matches!(self.app.painter, Painter::Gl(_)) {
-            self.app.core.watch_power();
-        }
+        self.app.core.start_backgrounds();
         self.app.core.accept(self.listener.as_ref());
         let qh = self.queue.handle();
         let ids: Vec<u32> = self.app.outputs.iter().map(|o| o.id).collect();
@@ -348,8 +349,12 @@ impl Ui {
                     self.app.start_capture(*id, &qh);
                 }
             }
+            // The images are decoded and the desktop is copied meanwhile
+            self.flush()?;
+            self.app.compile_shaders()?;
             let images = |app: &App| !app.core.images.are_loading();
             self.wait_until(Instant::now() + IMAGES_TIMEOUT, images)?;
+            tracing::debug!("the images are there");
             let captures = |app: &App, how: fn(&capture::Capture) -> bool| {
                 app.outputs
                     .iter()
@@ -363,17 +368,21 @@ impl Ui {
             self.app.request_prelock_frames(&qh);
             self.flush()?;
             self.app.warm_up(Instant::now())?;
+            tracing::debug!("warmed up");
             self.wait_until(Instant::now() + CAPTURE_TIMEOUT, |app| {
                 captures(app, capture::Capture::is_over)
             })?;
             self.app.finish_captures();
+            tracing::debug!("the desktop is captured");
         }
         for id in &ids {
             self.app.add_view(*id, &qh);
             self.app.draw_ahead(*id, Instant::now())?;
         }
+        tracing::debug!("the first pictures are on their way");
         // Once the lock is requested there is only one refresh of the display to show them
         self.app.finish_drawing();
+        tracing::debug!("the first pictures are drawn");
         // Right after the compositor drew a frame there is the most time to get ours into the next one. Two of them,
         // since the first may have been on its way already. That one passes above, if the surface was ready for it
         let deadline = Instant::now() + PRELOCK_TIMEOUT;
@@ -385,6 +394,7 @@ impl Ui {
             self.app.request_prelock_frames(&qh);
         }
 
+        tracing::debug!("asking for the lock");
         let manager = self.app.globals.lock.as_ref();
         self.app.lock = Some(
             manager

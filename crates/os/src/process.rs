@@ -2,6 +2,8 @@
 
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 use rustix::process::{DumpableBehavior, Resource, Rlimit};
 
@@ -18,6 +20,25 @@ pub fn close_memory() -> io::Result<()> {
     )?;
     rustix::process::set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
     Ok(())
+}
+
+/// Where the graphics driver keeps the shaders it compiled, for a user without a home of its own, as that of greetd is.
+/// Does nothing if there is a place already, if `directory` doesn't belong to this user, or once there are threads.
+pub fn keep_shaders_in(directory: &Path) {
+    let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    if set("XDG_CACHE_HOME") || set("MESA_SHADER_CACHE_DIR") {
+        return;
+    }
+    let ours = |path: &Path| {
+        let user = rustix::process::getuid().as_raw();
+        std::fs::metadata(path).is_ok_and(|of| of.is_dir() && of.uid() == user)
+    };
+    let home = std::env::var_os("HOME").is_some_and(|home| ours(Path::new(&home)));
+    let threads = std::fs::read_dir("/proc/self/task").map_or(0, Iterator::count);
+    if !home && ours(directory) && threads == 1 {
+        // SAFETY: nothing else reads the environment meanwhile, this is the only thread.
+        unsafe { std::env::set_var("XDG_CACHE_HOME", directory) };
+    }
 }
 
 /// Opens it for as long as `f` runs, before there is anything secret in it. A compositor may look into `/proc/<pid>`

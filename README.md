@@ -57,7 +57,7 @@ libdbus, libinput, PAM, udev, Wayland and libxkbcommon. The binary goes to `/usr
 | `config.toml` | `/etc/greetlock/` | the look. The themes are in the binary |
 | `greetlock.pam` | `/etc/pam.d/greetlock` | how the lock screen checks the password |
 | `greetlock-standby.service` | `/usr/lib/systemd/user/` | locking without a delay |
-| `greetlock.tmpfiles` | `/usr/lib/tmpfiles.d/greetlock.conf` | remembering the last user and session |
+| `greetlock.tmpfiles` | `/usr/lib/tmpfiles.d/greetlock.conf` | remembering the last user and session, and the compiled shaders of the login screen |
 | `greeter/` | `/usr/share/greetlock/greeter/` | only for a login screen in a compositor, see below |
 | `greetlock-greeter@.service` | `/usr/lib/systemd/system/` | switching the user |
 | `greetlock.rules` | `/usr/share/polkit-1/rules.d/50-greetlock.rules` | switching the user |

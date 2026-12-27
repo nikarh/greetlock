@@ -5,6 +5,7 @@
     clippy::cast_sign_loss
 )]
 
+use std::rc::Rc;
 use std::time::Instant;
 
 use greetlock_render::{Error, Op, Rect, cpu};
@@ -522,6 +523,29 @@ impl App {
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    /// Those of the backgrounds, which can take the driver a tenth of a second.
+    pub fn compile_shaders(&mut self) -> Result<(), Error> {
+        let Painter::Gl(gl) = &mut self.painter else {
+            return Ok(());
+        };
+        let mode = self.core.mode;
+        let mut ops = Vec::new();
+        for background in &self.core.config.background {
+            if background.mode.includes(&mode)
+                && let Some(shader) = background.shader()
+            {
+                ops.push(Op::Shader {
+                    shader: Rc::new(shader),
+                    seconds: 0.0,
+                    resolution: 1.0,
+                });
+            }
+        }
+        // The size doesn't matter for them
+        gl.prepare((1, 1), &ops)?;
         Ok(())
     }
 

@@ -604,7 +604,16 @@ impl Core {
         }
     }
 
-    /// For backgrounds that only move without the battery.
+    /// They start with the first picture, however long this waited in standby.
+    pub fn start_backgrounds(&mut self) {
+        self.moved = None;
+        self.state.motion = Motion {
+            on_battery: self.state.motion.on_battery,
+            ..Motion::default()
+        };
+    }
+
+    /// For backgrounds that only move without the battery. The kernel says when that changes, also in standby.
     pub fn watch_power(&mut self) {
         let mut backgrounds = self.config.background.iter();
         if !backgrounds
@@ -612,8 +621,9 @@ impl Core {
         {
             return;
         }
-        // The first picture doesn't wait for the thread
-        self.state.motion.on_battery = power::on_battery();
+        // Asking a battery can take 10 ms. Nothing waits for that: the first picture is the same, and they start to move
+        // once it is known
+        self.state.motion.on_battery = true;
         let mailbox = self.mailbox.clone();
         std::thread::spawn(move || {
             let last = Cell::new(None);
