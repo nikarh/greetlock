@@ -187,8 +187,8 @@ For updates, PackageKit and others say how far they are through Plymouth's proto
 - A signed initramfs (a unified kernel image under Secure Boot) covers the splash, the config, the pictures and the copy
   of the record. Nothing is read from the EFI partition.
 - The protocol, the prompts' directory and the record only count if they belong to root.
-- The config can name a picture in a directory that belongs to somebody else. Only what is a picture is copied into the
-  image or to `/run`, and only root can read the copy.
+- The config can name a picture in a directory that belongs to somebody else. Only what is a picture of up
+  to 64 MiB is copied into the image or to `/run`, and only root can read the copy.
 - The splash never starts a shell, and Escape doesn't lead to one.
 - The record has names of units and times, nothing else.
 

@@ -71,9 +71,16 @@ impl Image<'_> {
     }
 }
 
+/// Of a picture in bytes. The firmware or the boot loader has to load all of the image, some have not much room for it.
+const MOST: u64 = 64 << 20;
+
 /// The config can name one that somebody else than root can replace, with a link to anything.
 fn read_picture(path: &str) -> io::Result<Vec<u8>> {
     let mut file = files::open_file(Path::new(path))?;
+    let too_large = || io::Error::new(ErrorKind::FileTooLarge, "more than 64 MiB");
+    if file.metadata()?.len() > MOST {
+        return Err(too_large());
+    }
     let mut content = Vec::new();
     Read::by_ref(&mut file)
         .take(HEAD as u64)
@@ -84,7 +91,12 @@ fn read_picture(path: &str) -> io::Result<Vec<u8>> {
             "not a PNG, JPEG or WebP picture",
         ));
     }
-    file.read_to_end(&mut content)?;
+    // It may still grow, or not say how long it is
+    file.take(MOST + 1 - content.len() as u64)
+        .read_to_end(&mut content)?;
+    if content.len() as u64 > MOST {
+        return Err(too_large());
+    }
     Ok(content)
 }
 
@@ -253,6 +265,15 @@ mod tests {
         let picture = b"\x89PNG\r\n\x1a\nand so on";
         std::fs::write(path("picture"), picture).unwrap();
         assert_eq!(read_picture(&path("picture")).unwrap(), picture);
+
+        // Nothing is written of it, so it takes no room on the disk either
+        let file = File::options().write(true).open(path("picture")).unwrap();
+        file.set_len(MOST).unwrap();
+        assert_eq!(read_picture(&path("picture")).unwrap().len() as u64, MOST);
+        file.set_len(MOST + 1).unwrap();
+        let read = read_picture(&path("picture")).map(|content| content.len());
+        let error = read.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::FileTooLarge);
 
         let image = Image(&directory);
         // Something else is there already, for all to read
