@@ -26,6 +26,14 @@ run = "cargo clippy --locked --workspace --all-targets"
 [tasks.test]
 run = "cargo test --locked --workspace --all-targets"
 
+[tasks.bench]
+description = "How long frames take on this machine's GPU and CPU, compared with a frame at 90 Hz. Nothing is shown or locked"
+run = "scripts/bench.sh"
+
+[tasks."bench:trial"]
+description = "Whether the benchmarks still work: a few frames of each, and no limits"
+run = "scripts/bench.sh --trial"
+
 [tasks.build]
 run = "cargo build --release --locked --workspace"
 

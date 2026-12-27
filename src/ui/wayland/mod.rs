@@ -1,5 +1,7 @@
 //! In front of a compositor: a Wayland client that covers all outputs, and draws with the GPU.
 
+#[cfg(test)]
+mod bench;
 mod capture;
 mod seat;
 mod shm;
