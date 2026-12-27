@@ -7,6 +7,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
+use greetlock_render::Shader;
 use serde::de::{self, IntoDeserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
@@ -21,6 +22,8 @@ const THEMES: [(&str, &str); 2] = [
     ("default", include_str!("../../../dist/themes/default.toml")),
     ("mac", include_str!("../../../dist/themes/mac.toml")),
 ];
+
+const SHADERS: [(&str, &str); 1] = [("glow", include_str!("../../../dist/shaders/glow.frag"))];
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -437,7 +440,61 @@ pub struct Background {
     /// Lights on top of the color
     pub glow: Vec<Glow>,
     pub blur: Option<Blur>,
+    /// The name of one of greetlock's own, or the path of one in the form of Shadertoy
+    pub shader: Option<String>,
+    pub animate: Animate,
+    /// How often the shader is drawn in a second
+    pub fps: f32,
+    /// Of the display, from 0 to 1. Less is less work
+    pub resolution: f32,
     pub z: i32,
+}
+
+/// When a shader moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Animate {
+    /// Not while the machine runs on its battery
+    #[default]
+    Ac,
+    Always,
+    Never,
+}
+
+impl Background {
+    /// The one of the config, or of greetlock itself.
+    #[must_use]
+    pub fn shader(&self) -> Option<Shader> {
+        let name = self.shader.as_ref()?;
+        let known = SHADERS.iter().find(|(known, _)| known == name);
+        let source = match known {
+            Some((_, source)) => Ok((*source).to_owned()),
+            None => std::fs::read_to_string(name),
+        };
+        let source = source.inspect_err(|e| tracing::error!("can't read the shader {name}: {e}"));
+        Some(Shader {
+            name: name.clone(),
+            source: source.ok()?,
+        })
+    }
+
+    /// If it isn't one of greetlock's own.
+    #[must_use]
+    pub fn shader_file(&self) -> Option<&str> {
+        let name = self.shader.as_deref()?;
+        let known = SHADERS.iter().any(|(known, _)| *known == name);
+        (!known).then_some(name)
+    }
+
+    /// Something to show where there is no GPU for the shader. Otherwise that is what is behind it.
+    #[must_use]
+    pub fn has_still(&self) -> bool {
+        let default = Self::default();
+        self.shader.is_none()
+            || self.path.is_some()
+            || !self.glow.is_empty()
+            || self.color != default.color
+    }
 }
 
 impl Default for Background {
@@ -449,6 +506,10 @@ impl Default for Background {
             color: Gradient::solid(Color::new(17, 17, 17, 255)),
             glow: Vec::new(),
             blur: None,
+            shader: None,
+            animate: Animate::default(),
+            fps: 30.0,
+            resolution: 1.0,
             z: -100,
         }
     }
@@ -935,9 +996,11 @@ impl Config {
     pub fn missing_files(&self) -> Vec<&str> {
         let backgrounds = self.background.iter().filter_map(|b| b.path.as_deref());
         let images = self.image.iter().map(|i| i.path.as_str());
+        let shaders = self.background.iter().filter_map(Background::shader_file);
         backgrounds
             .filter(|path| *path != SCREENSHOT)
             .chain(images)
+            .chain(shaders)
             // One per user, and not everybody has to have one
             .filter(|path| !path.contains("{user}") && !path.starts_with("~/"))
             .filter(|path| !Path::new(path).exists())

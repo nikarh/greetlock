@@ -12,19 +12,20 @@ mod field;
 mod motion;
 mod people;
 
+use std::cell::OnceCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use greetlock_os::LocalTime;
 use greetlock_render::text::{self, Fonts, Style, Text};
-use greetlock_render::{Bitmap, Op, Pixels, Rect};
+use greetlock_render::{Bitmap, Op, Pixels, Rect, Shader};
 
 use self::field::InputView;
 use self::motion::Tween;
 use self::people::{Letters, Row};
 use crate::config::{
-    Action, Anchor, Background, Bar, Button, Color, Config, Gradient, Icon, Image, Label, Mode,
-    Only, Place, SCREENSHOT, Shadow, Shape, Stage,
+    Action, Anchor, Animate, Background, Bar, Button, Color, Config, Gradient, Icon, Image, Label,
+    Mode, Only, Place, SCREENSHOT, Shadow, Shape, Stage,
 };
 use crate::images::Images;
 use crate::template::{self, Variables};
@@ -45,6 +46,34 @@ pub struct State {
     /// How far the boot is, from 0 to 1, if that is known
     pub progress: Option<f32>,
     pub time: LocalTime,
+    pub motion: Motion,
+}
+
+/// For how long the backgrounds have been moving.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Motion {
+    pub all: Duration,
+    /// Without the time on the battery
+    pub on_ac: Duration,
+    pub on_battery: bool,
+}
+
+impl Motion {
+    pub fn advance(&mut self, by: Duration) {
+        self.all += by;
+        if !self.on_battery {
+            self.on_ac += by;
+        }
+    }
+
+    /// Where a background is, and whether it goes on.
+    fn of(&self, animate: Animate) -> (Duration, bool) {
+        match animate {
+            Animate::Ac => (self.on_ac, !self.on_battery),
+            Animate::Always => (self.all, true),
+            Animate::Never => (Duration::ZERO, false),
+        }
+    }
 }
 
 /// Who can log in.
@@ -92,6 +121,8 @@ pub struct Tools<'a> {
     pub images: &'a mut Images,
     /// The picture of the desktop of this output
     pub desktop: Option<&'a Rc<Bitmap>>,
+    /// There is a GPU for them
+    pub shaders: bool,
     pub now: Instant,
 }
 
@@ -120,6 +151,8 @@ pub struct Scene {
     clicks: Vec<Click>,
     pointer: Option<(f32, f32)>,
     animating: bool,
+    /// Until the background wants to be drawn again
+    pace: Option<Duration>,
     /// How many operations the last frame took
     ops: usize,
     /// For the text of one widget after the other
@@ -127,7 +160,7 @@ pub struct Scene {
 }
 
 enum Kind {
-    Background(Colors),
+    Background(Backdrop),
     Shape,
     Image,
     Avatar(Letters),
@@ -194,7 +227,7 @@ impl Scene {
                 }
             };
         }
-        add!(background, Kind::Background(Colors::default()));
+        add!(background, Kind::Background(Backdrop::default()));
         add!(shape, Kind::Shape);
         add!(image, Kind::Image);
         add!(avatar, Kind::Avatar(Letters::default()));
@@ -220,6 +253,7 @@ impl Scene {
             clicks: Vec::new(),
             pointer: None,
             animating: false,
+            pace: None,
             ops: 0,
             text: String::new(),
         }
@@ -229,6 +263,12 @@ impl Scene {
     #[must_use]
     pub fn is_animating(&self) -> bool {
         self.animating
+    }
+
+    /// How long after the last frame the background wants the next one, if it moves. Not as urgent as `is_animating`.
+    #[must_use]
+    pub fn pace(&self) -> Option<Duration> {
+        self.pace
     }
 
     /// What a click there does.
@@ -268,6 +308,7 @@ impl Scene {
         ops.push(Op::fill(size.rect(), Color::new(0, 0, 0, 255)));
         self.clicks.clear();
         self.animating = false;
+        self.pace = None;
         let mut frame = Frame {
             config: &self.config,
             state,
@@ -290,6 +331,9 @@ impl Scene {
             }
             let (ops, clicks) = (frame.ops.len(), self.clicks.len());
             self.animating |= widget.draw(&mut self.clicks, &mut frame);
+            if let Kind::Background(backdrop) = &widget.kind {
+                self.pace = [self.pace, backdrop.pace].into_iter().flatten().min();
+            }
             if !wanted {
                 self.clicks.truncate(clicks);
             }
@@ -331,9 +375,9 @@ impl Widget {
     fn draw(&mut self, clicks: &mut Vec<Click>, frame: &mut Frame) -> bool {
         let (config, index) = (frame.config, self.index);
         let click = match &mut self.kind {
-            Kind::Background(colors) => {
+            Kind::Background(backdrop) => {
                 if let Some(widget) = config.background.get(index) {
-                    background(widget, colors, frame);
+                    backdrop.draw(widget, frame);
                 }
                 None
             }
@@ -409,6 +453,39 @@ impl Colors {
             (size, Rc::new(Bitmap::from(pixels)))
         };
         self.0.get_or_insert_with(new).1.clone()
+    }
+}
+
+/// What is remembered about a background.
+#[derive(Default)]
+struct Backdrop {
+    colors: Colors,
+    /// None if it could not be read
+    shader: OnceCell<Option<Rc<Shader>>>,
+    /// As in `Scene`
+    pace: Option<Duration>,
+}
+
+impl Backdrop {
+    fn draw(&mut self, widget: &Background, frame: &mut Frame) {
+        if widget.has_still() {
+            background(widget, &mut self.colors, frame);
+        }
+        self.pace = None;
+        if !frame.tools.shaders {
+            return;
+        }
+        let read = || widget.shader().map(Rc::new);
+        let Some(shader) = self.shader.get_or_init(read) else {
+            return;
+        };
+        let (at, moving) = frame.state.motion.of(widget.animate);
+        self.pace = moving.then(|| Duration::from_secs_f32(1.0 / widget.fps.clamp(1.0, 240.0)));
+        frame.ops.push(Op::Shader {
+            shader: shader.clone(),
+            seconds: at.as_secs_f32(),
+            resolution: widget.resolution.clamp(0.05, 1.0),
+        });
     }
 }
 
@@ -673,6 +750,7 @@ mod tests {
             selected: 0,
             progress: None,
             time: LocalTime::utc(Duration::from_secs(1_798_275_907)),
+            motion: Motion::default(),
         }
     }
 
@@ -687,6 +765,7 @@ mod tests {
         state: State,
         fonts: Fonts,
         images: Images,
+        shaders: bool,
         now: Instant,
     }
 
@@ -702,6 +781,7 @@ mod tests {
                 state: state(),
                 fonts: Fonts::new(greetlock_fontconfig::find),
                 images: Images::for_tests(),
+                shaders: false,
                 now: Instant::now(),
             }
         }
@@ -712,6 +792,7 @@ mod tests {
                 fonts: &mut self.fonts,
                 images: &mut self.images,
                 desktop: None,
+                shaders: self.shaders,
                 now: self.now,
             };
             self.scene.draw(&self.state, SIZE, &mut tools)
@@ -1020,5 +1101,46 @@ mod tests {
         let field_only: Vec<_> = boxes(&screen.draw(300));
         assert!((field_only[0].x - rest).abs() < f32::EPSILON);
         assert!(!screen.scene.is_animating());
+    }
+
+    #[test]
+    fn a_shader_moves_only_without_the_battery() {
+        let mut screen = Screen::new("[[background]]\nshader = \"glow\"\nfps = 20");
+        let seconds = |ops: &[Op]| match ops {
+            [_, Op::Shader { seconds, .. }] => *seconds,
+            _ => panic!("{} operations", ops.len()),
+        };
+        assert_eq!(screen.draw(0).len(), 1, "nothing without a GPU");
+        screen.shaders = true;
+        assert!(seconds(&screen.draw(0)).abs() < f32::EPSILON);
+        let pace = screen.scene.pace().unwrap();
+        assert!(pace.abs_diff(Duration::from_millis(50)) < Duration::from_micros(1));
+        assert!(!screen.scene.is_animating(), "it has its own pace");
+        screen.state.motion.advance(Duration::from_secs(2));
+        assert!((seconds(&screen.draw(0)) - 2.0).abs() < 0.001);
+
+        screen.state.motion.on_battery = true;
+        screen.state.motion.advance(Duration::from_secs(60));
+        assert!(
+            (seconds(&screen.draw(0)) - 2.0).abs() < 0.001,
+            "stays as it is"
+        );
+        assert_eq!(screen.scene.pace(), None);
+        screen.state.motion.on_battery = false;
+        screen.state.motion.advance(Duration::from_secs(1));
+        assert!(
+            (seconds(&screen.draw(0)) - 3.0).abs() < 0.001,
+            "goes on from there"
+        );
+    }
+
+    #[test]
+    fn a_shader_can_have_a_still_picture() {
+        let config = "[[background]]\nshader = \"/nowhere.frag\"\ncolor = \"#ff0000\"";
+        let mut screen = Screen::new(config);
+        assert_eq!(screen.draw(0).len(), 2);
+        screen.shaders = true;
+        assert_eq!(screen.draw(0).len(), 2, "it can't be read");
+        assert_eq!(screen.scene.pace(), None);
     }
 }

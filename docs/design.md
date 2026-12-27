@@ -41,6 +41,17 @@ The fade is drawn over a picture of the desktop, so frames of it have the deskto
 in the middle doesn't ask for more frames, but shows the last one first when it is turned on again. So once the time of
 the fade is over, every output gets a frame without the desktop whether it asked or not.
 
+## Backgrounds that move
+
+A shader has a pace of its own (`Scene::pace`): the next frame is due a fixed time after the last one was, and only if the
+compositor asked for it, which it doesn't for an output that is off. Its time (`Motion`) stands still on the battery, and
+then nothing wakes the lock screen up. The kernel tells when the machine is plugged in, over netlink, and
+`/sys/class/power_supply` says what is true. Only the battery of the machine counts, not the one of a mouse. The thread
+that listens only exists if a background needs it.
+
+What is behind a shader that works isn't drawn. The source is checked by the driver's compiler only; one that doesn't
+compile is left out.
+
 ## What unlocks
 
 Only `unlock` in `src/ui/mod.rs`, which is only called on a success of PAM and a match of fprintd, and only does

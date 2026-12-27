@@ -16,7 +16,7 @@ use std::rc::{Rc, Weak};
 
 use glow::HasContext;
 use greetlock_render::style::{Blur, Color, Gradient};
-use greetlock_render::{Bitmap, Error, Memory, Op, Rect, to_oklab};
+use greetlock_render::{Bitmap, Error, Memory, Op, Rect, Shader, to_oklab};
 use khronos_egl as egl;
 
 use wayland_client::protocol::wl_surface::WlSurface;
@@ -37,6 +37,10 @@ pub struct Gl {
     blur_finish: Program,
     textures: HashMap<u64, Texture>,
     blurred: HashMap<(u64, u32, u32), BlurredImage>,
+    /// Of backgrounds. None: it doesn't work
+    shaders: Vec<(Rc<Shader>, Option<Rc<Program>>)>,
+    /// What backgrounds that aren't drawn in full resolution are drawn on, by their size
+    canvases: HashMap<(u32, u32), glow::Texture>,
     max_texture: u32,
 }
 
@@ -214,6 +218,8 @@ const FUNCTIONS: &[&str] = &[
 ];
 
 const VERTEX: &str = include_str!("shaders/quad.vert");
+const BACKGROUND_START: &str = include_str!("shaders/background_start.frag");
+const BACKGROUND_END: &str = include_str!("shaders/background_end.frag");
 const HEADER: &str = "#version 300 es\nprecision highp float;\n";
 
 fn fail(what: &str, error: impl std::fmt::Display) -> Error {
@@ -296,6 +302,8 @@ impl Gl {
                 gl,
                 textures: HashMap::new(),
                 blurred: HashMap::new(),
+                shaders: Vec::new(),
+                canvases: HashMap::new(),
             };
             result.gl.enable(glow::BLEND);
             result.gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
@@ -358,7 +366,9 @@ impl Gl {
             self.viewport(size);
             self.gl.clear_color(0.0, 0.0, 0.0, 0.0);
             self.gl.clear(glow::COLOR_BUFFER_BIT);
-            for op in ops {
+            // Nothing of what is behind it would be seen
+            let covered = ops.iter().rposition(|op| self.is_shader(op));
+            for op in ops.iter().skip(covered.unwrap_or(0)) {
                 self.draw_op(size, op)?;
             }
         }
@@ -393,6 +403,9 @@ impl Gl {
                     }
                     Op::Blurred { bitmap, blur } => {
                         self.blurred(bitmap, blur, size)?;
+                    }
+                    Op::Shader { shader, .. } => {
+                        self.shader(shader);
                     }
                     Op::Box { .. } | Op::Shadow { .. } => {}
                 }
@@ -459,6 +472,11 @@ impl Gl {
                         self.gl.disable(glow::SCISSOR_TEST);
                     }
                 }
+                Op::Shader {
+                    shader,
+                    seconds,
+                    resolution,
+                } => self.draw_shader(size, shader, *seconds, *resolution)?,
                 Op::Blurred { bitmap, blur } => {
                     let texture = self.blurred(bitmap, blur, size)?;
                     let screen = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
@@ -489,6 +507,82 @@ impl Gl {
                         softness.max(0.5),
                     );
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether it is one that works.
+    fn is_shader(&mut self, op: &Op) -> bool {
+        matches!(op, Op::Shader { shader, .. } if self.shader(shader).is_some())
+    }
+
+    /// Made once. The context has to be current.
+    fn shader(&mut self, shader: &Rc<Shader>) -> Option<Rc<Program>> {
+        let known = |(s, _): &(Rc<Shader>, _)| Rc::ptr_eq(s, shader) || s == shader;
+        let index = self.shaders.iter().position(known).unwrap_or_else(|| {
+            let source = format!("{BACKGROUND_START}{}{BACKGROUND_END}", shader.source);
+            // SAFETY: the context is current.
+            let program = unsafe { Program::new(&self.gl, &source, &["seconds", "pixels"]) };
+            let program = program.inspect_err(|e| tracing::error!("{}: {e}", shader.name));
+            self.shaders
+                .push((shader.clone(), program.ok().map(Rc::new)));
+            self.shaders.len() - 1
+        });
+        self.shaders.get(index)?.1.clone()
+    }
+
+    unsafe fn draw_shader(
+        &mut self,
+        size: (u32, u32),
+        shader: &Rc<Shader>,
+        seconds: f32,
+        resolution: f32,
+    ) -> Result<(), Error> {
+        let part = |x: u32| ((x as f32 * resolution).round() as u32).clamp(1, x.max(1));
+        let small = (part(size.0), part(size.1));
+        let whole = |size: (u32, u32)| Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
+        // SAFETY: the context is current. The default framebuffer is bound again at the end.
+        unsafe {
+            let canvas = match self.canvases.get(&small) {
+                _ if small == size => None,
+                Some(canvas) => Some(*canvas),
+                None => {
+                    let canvas = self.new_texture(small, None)?;
+                    self.canvases.insert(small, canvas);
+                    Some(canvas)
+                }
+            };
+            let Some(program) = self.shader(shader) else {
+                return Ok(());
+            };
+            let gl = &self.gl;
+            let framebuffer = if let Some(canvas) = canvas {
+                let framebuffer = gl
+                    .create_framebuffer()
+                    .map_err(|e| fail("framebuffer", e))?;
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+                gl.framebuffer_texture_2d(
+                    glow::FRAMEBUFFER,
+                    glow::COLOR_ATTACHMENT0,
+                    glow::TEXTURE_2D,
+                    Some(canvas),
+                    0,
+                );
+                self.viewport(small);
+                Some(framebuffer)
+            } else {
+                None
+            };
+            program.start(gl);
+            gl.uniform_1_f32(program.at("seconds"), seconds);
+            gl.uniform_2_f32(program.at("pixels"), small.0 as f32, small.1 as f32);
+            program.draw(gl, small, whole(small), 0.0, framebuffer.is_none());
+            if let (Some(framebuffer), Some(canvas)) = (framebuffer, canvas) {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                gl.delete_framebuffer(framebuffer);
+                self.viewport(size);
+                self.draw_image(size, canvas, whole(size), 0.0, 1.0);
             }
         }
         Ok(())

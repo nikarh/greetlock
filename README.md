@@ -180,6 +180,40 @@ config itself has.
 |---|---|
 | <img src="docs/media/default.webp" width="400" alt="The lock screen in the theme default: a dark background, a large clock on top, the name of the user below and a field with five dots for what was typed."> | <img src="docs/media/users.webp" width="400" alt="The login screen in the theme mac with fourteen users: seven side by side, those without a picture with the first letter of their name, and an arrow at both ends."> |
 
+### Backgrounds that move
+
+```toml
+[[background]]
+shader = "glow"      # or the path of a file
+animate = "ac"       # not on the battery. Or "always", "never"
+fps = 30
+resolution = 1.0     # of the display. 0.5 is a quarter of the pixels, and enough for soft pictures
+```
+
+A shader is a program that says for each pixel which color it has at a time. `glow` comes with greetlock and is the
+background of the theme `mac`, with its lights drifting around. A file is GLSL (OpenGL ES 3.0) with a `mainImage`, as on
+[Shadertoy](https://www.shadertoy.com), and has `iTime` and `iResolution`:
+
+```glsl
+void mainImage(out vec4 color, in vec2 pixel) {
+    vec2 at = pixel / iResolution.xy;
+    color = vec4(0.5 + 0.5 * cos(iTime + at.xyx + vec3(0, 2, 4)), 1.0);
+}
+```
+
+One from there works if it is a single "Image" without channels (textures, sound, other passes). `iMouse` is always 0, and
+the other inputs don't exist. Shaders there have licenses of their own.
+
+- On the battery it stays as it is, and goes on from there once the machine is plugged in. A display that is off costs
+  nothing either.
+- It needs the GPU. The boot splash and the login screen without a compositor draw without one. There, and if the shader
+  doesn't work, `path` or `color` and `glow` of the same background are shown, or else what is behind it: the
+  background of the theme.
+- A shader that is too much for the GPU also makes typing slow. Try a new one with `fps` and `resolution` in mind, and
+  only take files that you trust: the file, and the folder it is in, should belong to root.
+
+### Pictures of the users
+
 Pictures of the users are PNG, JPEG or WebP files in `/var/lib/AccountsService/icons/`, by the login name and without an
 extension. The settings of GNOME and KDE put them there, or you do:
 
@@ -259,7 +293,8 @@ All but the background have `at = { anchor = "bottom", x = 0, y = "12%" }`: the 
 `previous-session`, `suspend`, `reboot`, `power-off`.
 
 - **background**: `color`, also a gradient, `glow = [{ x, y, size, color }]`, lights on it with places and sizes in percent, `path` (PNG, JPEG or WebP, or `"screenshot"` for the desktop), `blur = { passes, size, noise,
-  contrast, brightness, vibrancy, vibrancy_darkness }`.
+  contrast, brightness, vibrancy, vibrancy_darkness }`. `shader`, `animate`, `fps` and `resolution` are for one that
+  [moves](#backgrounds-that-move).
 - **shape**: `width`, `height`, `color`, `radius` (or `"round"`), `border`, `border_color`, `shadow = { size, color, x, y }`.
 - **image**: `path` (`{user}` is the login name), `size` of the shorter side, `radius`, `border`, `border_color`, `shadow`.
 - **avatar**: the picture of the selected user in a circle. `size`, `border`, `border_color`, `font`, `shadow`.

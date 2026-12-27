@@ -195,7 +195,7 @@ fn paint(target: &mut Target, rows: &[Range<usize>], ops: &[Op]) {
                 pixels: None,
                 gradient: border_color.colors().iter().map(|c| to_oklab(*c)).collect(),
             },
-            Op::Shadow { .. } | Op::Blurred { .. } => Prepared {
+            Op::Shadow { .. } | Op::Blurred { .. } | Op::Shader { .. } => Prepared {
                 op,
                 area: op.area().unwrap_or_default(),
                 pixels: None,
@@ -298,7 +298,7 @@ fn share<'a>(prepared: &'a Prepared) -> Option<Shared<'a>> {
             color: premultiplied(*color),
             size: *size,
         },
-        Op::Blurred { .. } => return None,
+        Op::Blurred { .. } | Op::Shader { .. } => return None,
     };
     Some(Shared {
         op,
