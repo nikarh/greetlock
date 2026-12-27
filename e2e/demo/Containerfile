@@ -1,0 +1,5 @@
+# What compose.py needs
+FROM docker.io/library/archlinux:base
+RUN sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf && \
+	pacman -Syu --noconfirm --needed inter-font libwebp-utils python-pillow ttf-jetbrains-mono && \
+	rm -rf /var/cache/pacman/pkg/*
