@@ -68,10 +68,15 @@ impl Secret {
         Self::default()
     }
 
-    /// Whether what is typed from the next time on, when it is empty, is out of reach for root and the kernel. The machine
-    /// can't hibernate while there is something in it then.
+    /// Whether what is typed is out of reach for root and the kernel. The machine can't hibernate while there is something
+    /// in it then. What is there already moves. When there is no memory for that it is lost.
     pub fn set_unreachable(&mut self, unreachable: bool) {
+        if self.unreachable == unreachable {
+            return;
+        }
+        let old = self.take();
         self.unreachable = unreachable;
+        let _ = self.extend(old.bytes());
     }
 
     /// What was typed, and leaves this one empty.
@@ -234,6 +239,24 @@ mod tests {
             assert!(secret.push('x'));
             assert_eq!(taken.bytes(), b"hunter2");
         }
+    }
+
+    #[test]
+    fn what_was_typed_moves_to_the_other_kind() {
+        let mut secret = Secret::new();
+        assert!(secret.extend(b"hunter2"));
+        for unreachable in [true, false, false] {
+            let before = secret.page.as_ref().map(|(page, _)| page.as_ptr());
+            let same = secret.unreachable == unreachable;
+            secret.set_unreachable(unreachable);
+            assert_eq!(secret.bytes(), b"hunter2");
+            let after = secret.page.as_ref().map(|(page, _)| page.as_ptr());
+            // The old one is still there while the new one is made
+            assert_eq!(before == after, same);
+        }
+        secret.clear();
+        secret.set_unreachable(true);
+        assert!(secret.page.is_none(), "there is one for nothing");
     }
 
     #[test]

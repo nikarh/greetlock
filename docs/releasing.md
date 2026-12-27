@@ -8,7 +8,8 @@
 2. Review and merge it. The **Release** workflow tags the merge commit, creates the GitHub release with the notes,
    and starts Publish.
 3. The **Publish** workflow builds greetlock for x86_64 and aarch64, on Ubuntu 24.04 runners of that architecture, with
-   cargo-auditable, which embeds the list of crates in the binary. It checks that the binary needs no glibc newer than
+   cargo-auditable, which embeds the list of crates in the binary. Nothing of that comes from a cache, so that no earlier
+   run can leave something in a release. It checks that the binary needs no glibc newer than
    2.39 and links only the libraries in `scripts/package.sh`. It packs each into a `.tar.gz` with its SBOM, signs GitHub
    attestations of the provenance and the SBOM of each archive, writes `SHA256SUMS` and its GPG signature, and uploads
    them to the release.

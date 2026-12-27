@@ -7,6 +7,9 @@ theme = "default"
 # font = "sans-serif"
 ignore_empty = true
 renderer = "auto"
+# For the pixels of a picture at most, in MiB. The second one is for the pictures of the users
+# picture_memory = 512
+# avatar_memory = 64
 
 [lock]
 pam_service = "greetlock"

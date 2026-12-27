@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::MetadataExt;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use greetlock_bus::Path;
@@ -266,7 +267,9 @@ pub fn watch_lock_requests(lock: impl Fn()) -> Result<()> {
     let own: Path = reply.read1()?;
     bus.subscribe(SERVICE, SESSION, "Lock")?;
     loop {
-        let signal = bus.next_signal()?;
+        let Some(signal) = bus.next_signal(None)? else {
+            continue;
+        };
         let wanted = |s: &greetlock_bus::Message| {
             s.interface().is_some_and(|i| &*i == SESSION)
                 && s.member().is_some_and(|m| &*m == "Lock")
@@ -278,20 +281,25 @@ pub fn watch_lock_requests(lock: impl Fn()) -> Result<()> {
     }
 }
 
+/// Until `Held`, and again after `Soon` and `Unknown`, the machine may sleep without waiting for anybody.
 pub enum Sleep {
+    /// From now on it waits, until `Soon` was answered. Once this is dropped logind is asked whether it can hibernate,
+    /// which the kernel denies while anybody has memory that can't get into the picture of it
+    Held(mpsc::Sender<()>),
     /// Whether the machine can hibernate
     CanHibernate(bool),
-    /// It sleeps once this is dropped, or after a few seconds
-    Soon(OwnedFd),
+    /// It sleeps once this is dropped, or after a few seconds. Without one it doesn't wait
+    Soon(Option<OwnedFd>),
     Over,
-    /// Until `CanHibernate` comes again it may sleep without a word
+    /// The connection is lost
     Unknown,
 }
 
+const PAUSE: Duration = Duration::from_millis(250);
+const LONGEST_PAUSE: Duration = Duration::from_mins(1);
+
 /// Connects again when that is lost.
 pub fn watch_sleep(say: impl Fn(Sleep)) {
-    const PAUSE: Duration = Duration::from_millis(250);
-    const LONGEST: Duration = Duration::from_secs(60);
     let (mut pause, mut told) = (PAUSE, false);
     loop {
         let known = Cell::new(false);
@@ -310,7 +318,7 @@ pub fn watch_sleep(say: impl Fn(Sleep)) {
             told = true;
         }
         std::thread::sleep(pause);
-        pause = (pause * 2).min(LONGEST);
+        pause = (pause * 2).min(LONGEST_PAUSE);
     }
 }
 
@@ -321,27 +329,52 @@ fn follow_sleep(say: impl Fn(Sleep)) -> Result<()> {
     let mut bus = Bus::connect()?;
     bus.subscribe(SERVICE, MANAGER, "PrepareForSleep")?;
     loop {
-        let reasons = ("sleep", "greetlock", "Forget what was typed", "delay");
-        // The answer has the file too, and the machine sleeps once nobody has it any more
-        let delay: OwnedFd = bus
-            .call(SERVICE, MANAGER_PATH, MANAGER, "Inhibit", reasons)?
-            .read1()?;
-        let reply = bus.call(SERVICE, MANAGER_PATH, MANAGER, "CanHibernate", ())?;
-        say(Sleep::CanHibernate(reply.read1::<&str>()? != "na"));
-        wait_for_sleep(&mut bus, true)?;
+        let delay = inhibit_or_sleep(&mut bus)?;
+        if delay.is_some() {
+            let (asked, answered) = mpsc::channel();
+            say(Sleep::Held(asked));
+            // Nobody sends anything
+            let _ = answered.recv();
+            let reply = bus.call(SERVICE, MANAGER_PATH, MANAGER, "CanHibernate", ())?;
+            say(Sleep::CanHibernate(reply.read1::<&str>()? != "na"));
+            wait_for_sleep(&mut bus, true, None)?;
+        }
         say(Sleep::Soon(delay));
-        wait_for_sleep(&mut bus, false)?;
+        wait_for_sleep(&mut bus, false, None)?;
         say(Sleep::Over);
     }
 }
 
-fn wait_for_sleep(bus: &mut Bus, starts: bool) -> Result<()> {
+/// logind only has so many of them for everybody, so it may take some time to get one. None: the machine sleeps before
+/// that.
+fn inhibit_or_sleep(bus: &mut Bus) -> Result<Option<OwnedFd>> {
+    let mut pause = PAUSE;
     loop {
-        let signal = bus.next_signal()?;
+        let reasons = ("sleep", "greetlock", "Forget what was typed", "delay");
+        // The answer has the file too, and the machine sleeps once nobody has it any more
+        let inhibited = bus.call(SERVICE, MANAGER_PATH, MANAGER, "Inhibit", reasons);
+        match inhibited.and_then(|reply| Ok(reply.read1()?)) {
+            Ok(delay) => return Ok(Some(delay)),
+            Err(error) if pause == PAUSE => {
+                tracing::warn!("the machine won't wait for this before it sleeps: {error}");
+            }
+            Err(_) => {}
+        }
+        if wait_for_sleep(bus, true, Some(Instant::now() + pause))? {
+            return Ok(None);
+        }
+        pause = (pause * 2).min(LONGEST_PAUSE);
+    }
+}
+
+/// False: not until then.
+fn wait_for_sleep(bus: &mut Bus, starts: bool, until: Option<Instant>) -> Result<bool> {
+    while let Some(signal) = bus.next_signal(until)? {
         if signal.read1::<bool>().is_ok_and(|s| s == starts) {
-            return Ok(());
+            return Ok(true);
         }
     }
+    Ok(false)
 }
 
 /// The kernel's number for graphics cards.

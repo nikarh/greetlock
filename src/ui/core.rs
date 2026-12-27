@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use greetlock_bus as bus;
@@ -144,6 +145,8 @@ pub struct Core {
     asleep: bool,
     /// The machine waits with that until this is gone
     delay: Option<bus::arg::OwnedFd>,
+    /// logind is asked whether the machine can hibernate once this is gone
+    held: Option<mpsc::Sender<()>>,
     pub auth: Auth,
     pub people: People,
     /// What PAM or greetd said besides the result
@@ -179,7 +182,9 @@ impl Core {
         mailbox: Mailbox<Message>,
     ) -> Self {
         let sender = mailbox.clone();
-        let images = Images::new(move |decoded| sender.send(Message::Image(decoded)));
+        let images = Images::new(&config.general, move |decoded| {
+            sender.send(Message::Image(decoded));
+        });
         let stages = Stages::new(&config, mode);
         // Who came from somebody's session has said who they are
         let choosing = mode == Mode::Greeter && people.from.is_none() && people.users.len() > 1;
@@ -188,6 +193,9 @@ impl Core {
             Stages { idle: true, .. } if mode == Mode::Lock => Stage::Idle,
             _ => Stage::Asking,
         };
+        // logind hasn't said anything yet
+        let mut secret = Secret::new();
+        secret.set_unreachable(true);
         Self {
             mode,
             fade: Fade::None,
@@ -210,9 +218,10 @@ impl Core {
                 time: LocalTime::now(),
                 motion: Motion::default(),
             },
-            secret: Secret::new(),
+            secret,
             asleep: false,
             delay: None,
+            held: None,
             auth,
             people,
             said: String::new(),
@@ -655,19 +664,32 @@ impl Core {
     /// logind doesn't wait any longer.
     pub fn sleep(&mut self, sleep: Sleep) {
         match sleep {
-            Sleep::CanHibernate(can) => self.secret.set_unreachable(!can),
+            Sleep::Held(held) => {
+                self.keep_unreachable(false);
+                // What greetd gets may still be on its way
+                self.held = self.is_checking().then_some(held);
+            }
+            Sleep::CanHibernate(can) => self.keep_unreachable(!can),
             Sleep::Soon(delay) => {
                 self.asleep = true;
-                self.delay = self.is_checking().then_some(delay);
                 self.forget_typed();
+                self.keep_unreachable(true);
+                self.delay = delay.filter(|_| self.is_checking());
             }
             Sleep::Over => (self.asleep, self.delay) = (false, None),
             // Nobody would say when it has to be forgotten
             Sleep::Unknown => {
-                (self.asleep, self.delay) = (false, None);
+                (self.asleep, self.delay, self.held) = (false, None, None);
                 self.forget_typed();
+                self.keep_unreachable(true);
             }
         }
+    }
+
+    /// As long as nobody waits for this before the machine sleeps, only memory that can't get into the picture will do.
+    fn keep_unreachable(&mut self, unreachable: bool) {
+        self.secret.set_unreachable(unreachable);
+        self.state.field.typed = self.secret.count();
     }
 
     fn forget_typed(&mut self) {
@@ -954,7 +976,7 @@ impl Core {
             }
         }
         if !self.is_checking() {
-            self.delay = None;
+            (self.delay, self.held) = (None, None);
         }
         self.redraw();
     }

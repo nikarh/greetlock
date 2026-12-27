@@ -1,12 +1,15 @@
 //! Images from files, decoded on threads of their own: a slow disk or a huge file must not hold up the lock screen.
 
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc;
 
 use greetlock_render::style::Color;
-use greetlock_render::{Bitmap, Pixels, icon::Icon};
+use greetlock_render::{Bitmap, Pixels, decode, icon::Icon};
 
+use crate::config::General;
 use crate::manifest;
 
 /// Pictures of users are kept as squares with no more pixels than this at a side.
@@ -24,20 +27,46 @@ struct Wanted {
     file: PathBuf,
     path: String,
     portrait: bool,
+    /// Of the pixels in bytes
+    most: usize,
 }
 
 impl Wanted {
     fn read(self) -> Decoded {
-        let pixels = match Pixels::open(&self.file) {
-            Ok(pixels) if self.portrait => Some(pixels.square(PORTRAIT)),
+        self.read_with(Pixels::open)
+    }
+
+    fn read_with(self, open: impl Fn(&Path, usize) -> Result<Pixels, decode::Error>) -> Decoded {
+        let read = || {
+            let pixels = open(&self.file, self.most)?;
+            Ok(if self.portrait {
+                pixels.square(PORTRAIT)
+            } else {
+                pixels
+            })
+        };
+        // Otherwise a decoder that panics would leave everybody waiting for it
+        let read = catch_unwind(AssertUnwindSafe(read))
+            .unwrap_or_else(|_| Err("the decoder crashed".into()));
+        let file = self.file.display();
+        let pixels = match read {
             Ok(pixels) => Some(pixels),
+            Err(error @ decode::Error::TooLarge { .. }) => {
+                let setting = if self.portrait {
+                    "avatar_memory"
+                } else {
+                    "picture_memory"
+                };
+                tracing::warn!("{file}: {error}, see {setting} in [general]");
+                None
+            }
             // Not everybody has a picture
             Err(error) if self.portrait => {
-                tracing::debug!("{error}");
+                tracing::debug!("{file}: {error}");
                 None
             }
             Err(error) => {
-                tracing::warn!("{error}");
+                tracing::warn!("{file}: {error}");
                 None
             }
         };
@@ -73,27 +102,42 @@ pub struct Images {
     images: HashMap<String, Image>,
     faces: HashMap<String, Face>,
     icons: Vec<(Icon, u32, Color, Rc<Bitmap>)>,
+    /// Of the pixels of a picture and of a portrait in bytes
+    limits: (usize, usize),
     /// Hands it over right away, or later
     deliver: Box<dyn Fn(Wanted) -> Option<Decoded>>,
 }
 
 impl Images {
-    pub fn new<F>(deliver: F) -> Self
+    pub fn new<F>(config: &General, deliver: F) -> Self
     where
         F: Fn(Decoded) + Clone + Send + 'static,
     {
-        Self::with(move |wanted: Wanted| {
-            let deliver = deliver.clone();
-            std::thread::spawn(move || deliver(wanted.read()));
+        // One after the other, as there can be many of them
+        let (portraits, queue) = mpsc::channel::<Wanted>();
+        let deliver_portrait = deliver.clone();
+        std::thread::spawn(move || {
+            for wanted in queue {
+                deliver_portrait(wanted.read());
+            }
+        });
+        Self::with(config, move |wanted: Wanted| {
+            if wanted.portrait {
+                let _ = portraits.send(wanted);
+            } else {
+                let deliver = deliver.clone();
+                std::thread::spawn(move || deliver(wanted.read()));
+            }
             None
         })
     }
 
-    fn with(deliver: impl Fn(Wanted) -> Option<Decoded> + 'static) -> Self {
+    fn with(config: &General, deliver: impl Fn(Wanted) -> Option<Decoded> + 'static) -> Self {
         Self {
             images: HashMap::new(),
             faces: HashMap::new(),
             icons: Vec::new(),
+            limits: (config.picture_limit(), config.avatar_limit()),
             deliver: Box::new(deliver),
         }
     }
@@ -101,17 +145,10 @@ impl Images {
     /// Reads them when they are first needed, for where the files are in memory anyway: in this directory, which is laid out
     /// like `/`.
     #[must_use]
-    pub fn waiting(root: PathBuf) -> Self {
-        Self::with(move |mut wanted: Wanted| {
+    pub fn waiting(config: &General, root: PathBuf) -> Self {
+        Self::with(config, move |mut wanted: Wanted| {
             wanted.file = manifest::within(&root, &wanted.file);
-            let (path, portrait) = (wanted.path.clone(), wanted.portrait);
-            // A decoder that panics only ends its thread
-            let thread = std::thread::spawn(move || wanted.read());
-            Some(thread.join().unwrap_or(Decoded {
-                path,
-                portrait,
-                pixels: None,
-            }))
+            Some(wanted.read())
         })
     }
 
@@ -165,7 +202,9 @@ impl Images {
     }
 
     fn read(&mut self, path: &str, portrait: bool) {
+        let (picture, avatar) = self.limits;
         let decoded = (self.deliver)(Wanted {
+            most: if portrait { avatar } else { picture },
             file: expand_home(path),
             path: path.into(),
             portrait,
@@ -201,7 +240,7 @@ impl Images {
     #[cfg(test)]
     #[must_use]
     pub fn for_tests() -> Self {
-        Self::with(|_| None)
+        Self::with(&General::default(), |_| None)
     }
 }
 
@@ -209,5 +248,142 @@ fn expand_home(path: &str) -> PathBuf {
     match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
         (Some(rest), Some(home)) => Path::new(&home).join(rest),
         _ => path.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wanted(file: &Path, portrait: bool) -> Wanted {
+        Wanted {
+            file: file.into(),
+            path: "/picture".into(),
+            portrait,
+            most: 1 << 20,
+        }
+    }
+
+    #[test]
+    fn a_decoder_that_panics_is_not_waited_for() {
+        for portrait in [false, true] {
+            let mut images = Images::for_tests();
+            if portrait {
+                let _ = images.portrait(&["/picture".into()], 1);
+            } else {
+                assert!(images.get("/picture").is_none());
+            }
+            assert!(images.are_loading());
+            let wanted = wanted(Path::new("/picture"), portrait);
+            images.loaded(wanted.read_with(|_, _| panic!("a picture it can't cope with")));
+            assert!(!images.are_loading());
+        }
+    }
+
+    #[test]
+    fn portraits_have_a_limit_of_their_own() {
+        let limits = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = limits.clone();
+        let mut images = Images::with(&General::default(), move |wanted| {
+            seen.borrow_mut().push(wanted.most >> 20);
+            None
+        });
+        images.get("/a");
+        let _ = images.portrait(&["/b".into()], 1);
+        assert_eq!(*limits.borrow(), [512, 64]);
+    }
+
+    /// Gray, with something in it that doesn't compress to nothing.
+    fn noise(width: u32, height: u32) -> Vec<u8> {
+        let mut random = Random(1);
+        (0..width * height * 3).map(|_| random.byte() / 8).collect()
+    }
+
+    struct Random(u32);
+
+    impl Random {
+        /// The usual constants of a linear congruential generator, of which the upper bits are better.
+        fn next(&mut self) -> u32 {
+            self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            self.0 >> 12
+        }
+
+        fn byte(&mut self) -> u8 {
+            self.next().to_le_bytes()[0]
+        }
+
+        fn below(&mut self, end: usize) -> usize {
+            self.next() as usize % end
+        }
+    }
+
+    /// A PNG says what each part adds up to. Without this the decoder would only ever see that this is wrong.
+    fn repair(png: &mut [u8]) {
+        let mut at = 8;
+        while let Some(length) = png.get(at..at + 4) {
+            let length = u32::from_be_bytes(length.try_into().unwrap()) as usize;
+            let end = at + 8 + length;
+            let Some(part) = png.get(at + 4..end) else {
+                return;
+            };
+            let sum = part.iter().fold(u32::MAX, |sum, byte| {
+                (0..8).fold(sum ^ u32::from(*byte), |sum, _| {
+                    (sum >> 1) ^ (0xEDB8_8320 & (sum & 1).wrapping_neg())
+                })
+            });
+            if let Some(place) = png.get_mut(end..end + 4) {
+                place.copy_from_slice(&(!sum).to_be_bytes());
+            }
+            at = end + 4;
+        }
+    }
+
+    #[test]
+    fn broken_pictures_are_only_missing() {
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, 40, 30);
+        encoder.set_color(png::ColorType::Rgb);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&noise(40, 30)).unwrap();
+        writer.finish().unwrap();
+        let mut webp = Vec::new();
+        image_webp::WebPEncoder::new(&mut webp)
+            .encode(&noise(40, 30), 40, 30, image_webp::ColorType::Rgb8)
+            .unwrap();
+        let jpegs = [
+            &include_bytes!("../../render/src/test/rgb.jpg")[..],
+            include_bytes!("../../render/src/test/progressive.jpg"),
+            include_bytes!("../../render/src/test/cmyk.jpg"),
+        ];
+        let path = std::env::temp_dir().join(format!("greetlock-broken-{}", std::process::id()));
+        let read = |content: &[u8]| {
+            std::fs::write(&path, content).unwrap();
+            wanted(&path, true).read().pixels
+        };
+        let mut random = Random(7);
+        for whole in [&png[..], &webp].into_iter().chain(jpegs) {
+            assert!(read(whole).is_some());
+            for turn in 0..600 {
+                let mut broken = whole.to_vec();
+                if turn % 3 == 0 {
+                    broken.truncate(random.below(whole.len()));
+                } else {
+                    // The start, with the sizes, as often as all of the rest
+                    let end = if turn % 2 == 0 { 40 } else { whole.len() };
+                    for _ in 0..=random.below(3) {
+                        let at = random.below(end);
+                        broken[at] = random.byte();
+                    }
+                }
+                if whole == png {
+                    repair(&mut broken);
+                }
+                if let Some(pixels) = read(&broken) {
+                    let (width, height) = (pixels.width as usize, pixels.height as usize);
+                    assert_eq!(pixels.data.len(), width * height * 4);
+                }
+            }
+        }
+        std::fs::remove_file(path).unwrap();
     }
 }

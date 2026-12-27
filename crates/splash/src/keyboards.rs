@@ -6,7 +6,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::rc::Rc;
 
 use greetlock_display::{Devices, Open};
-use greetlock_keys::{Key, Keys};
+use greetlock_keys::Keys;
 use greetlock_os::input::{self, EV_KEY, EV_LED, EV_SYN, Event, SYN_DROPPED, SYN_REPORT};
 use zeroize::Zeroize;
 
@@ -26,9 +26,10 @@ const LIGHTS: [(u16, &str, &str); 3] = [
 ];
 
 /// What somebody did with a keyboard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Pressed {
-    Key(Key),
+    /// Not in a queue, where they would stay in memory
+    Keys(greetlock_keys::Pressed),
     Power,
     /// Ctrl+Alt+Del
     Reboot,
@@ -124,18 +125,19 @@ impl Keyboards {
         self.keyboards.iter().map(|k| k.file.as_fd())
     }
 
-    /// What was pressed on one of them since the last time.
-    pub fn read(&mut self, index: usize) -> Vec<Pressed> {
-        let mut pressed = Vec::new();
-        let mut buffer = [0; Event::SIZE * 64];
+    /// The next that was pressed on one of them, until there is nothing more for now.
+    pub fn read(&mut self, index: usize) -> Option<Pressed> {
+        let mut buffer = [0; Event::SIZE];
         let mut gone = None;
         while let Some(keyboard) = self.keyboards.get_mut(index) {
             match keyboard.file.read(&mut buffer) {
+                // Always whole ones
                 Ok(length) if length > 0 => {
-                    let events = buffer.get(..length).unwrap_or_default();
-                    let (events, _) = events.as_chunks::<{ Event::SIZE }>();
-                    for event in events.iter().filter_map(|e| Event::read(e)) {
-                        keyboard.take(event, &mut self.keys, &mut pressed);
+                    let event = Event::read(&buffer);
+                    buffer.zeroize();
+                    let pressed = event.and_then(|event| keyboard.take(event, &mut self.keys));
+                    if pressed.is_some() {
+                        return pressed;
                     }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
@@ -146,7 +148,6 @@ impl Keyboards {
                 }
             }
         }
-        buffer.zeroize();
         if let Some(gone) = gone {
             self.remove(&gone);
         }
@@ -157,7 +158,7 @@ impl Keyboards {
                 keyboard.show(lights);
             }
         }
-        pressed
+        None
     }
 
     fn lights_now(&self) -> [bool; LIGHTS.len()] {
@@ -170,7 +171,7 @@ impl Keyboards {
 }
 
 impl Keyboard {
-    fn take(&mut self, event: Event, keys: &mut Keys, pressed: &mut Vec<Pressed>) {
+    fn take(&mut self, event: Event, keys: &mut Keys) -> Option<Pressed> {
         match (event.kind, event.code) {
             (EV_SYN, SYN_DROPPED) => self.lost = true,
             (EV_SYN, SYN_REPORT) if self.lost => {
@@ -192,28 +193,32 @@ impl Keyboard {
                 }
                 1 => {
                     let holds = |any: [u16; 2]| any.iter().any(|key| self.down.contains(key));
-                    if code == POWER {
-                        pressed.push(Pressed::Power);
+                    let pressed = if code == POWER {
+                        Pressed::Power
                     } else if [DELETE, KEYPAD_DELETE].contains(&code)
                         && holds(CONTROL)
                         && holds(ALT)
                     {
-                        pressed.push(Pressed::Reboot);
+                        Pressed::Reboot
                     } else {
-                        pressed.extend(keys.press(code.into()).into_iter().map(Pressed::Key));
-                    }
+                        Pressed::Keys(keys.press(code.into()))
+                    };
                     self.down.push(code);
                     keys.moved(code.into(), true);
+                    return Some(pressed);
                 }
                 // The kernel repeats keys that are held
                 _ if self.down.contains(&code) => {
-                    let again = keys.press(code.into()).into_iter().filter(|k| k.repeats());
-                    pressed.extend(again.map(Pressed::Key));
+                    let again = keys.press(code.into());
+                    if again.iter().all(|key| key.repeats()) {
+                        return Some(Pressed::Keys(again));
+                    }
                 }
                 _ => {}
             },
             _ => {}
         }
+        None
     }
 
     fn show(&mut self, lights: [bool; LIGHTS.len()]) {

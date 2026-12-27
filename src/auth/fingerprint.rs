@@ -47,7 +47,9 @@ fn run(say: &dyn Fn(Event)) -> Result<()> {
     say(Event::Status(READY.into()));
 
     loop {
-        let signal = reader.bus.next_signal()?;
+        let Some(signal) = reader.bus.next_signal(None)? else {
+            continue;
+        };
         let (interface, member) = (signal.interface(), signal.member());
         let (Some(interface), Some(member)) = (interface.as_deref(), member.as_deref()) else {
             continue;

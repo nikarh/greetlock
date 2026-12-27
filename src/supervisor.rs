@@ -30,6 +30,7 @@ const NO_COMPOSITOR: i32 = 12;
 const UNSUPPORTED: i32 = 13;
 
 const ASKED: u8 = b'A';
+const REQUESTED: u8 = b'R';
 const LOCKED: u8 = b'L';
 const SHOWN: u8 = b'S';
 const UNLOCKED: u8 = b'U';
@@ -43,8 +44,9 @@ const CRASHES_WITH_CONFIG: u32 = 4;
 const CRASHES_UNLOCKED: u32 = 6;
 /// One that ran this long and then crashed says nothing about the next one.
 const WORKS: Duration = Duration::from_mins(1);
-/// So often in a row, about half a minute, there has to be no compositor if nothing tells whether its process is gone.
-const REFUSALS_WITHOUT_COMPOSITOR: u32 = 30;
+/// After so many in a row, about half a minute, there is no compositor if nothing tells whether its process is gone, and
+/// a screen that may be locked is locked by somebody else.
+const REFUSALS: u32 = 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -58,13 +60,24 @@ pub enum Error {
     NoCompositor,
 }
 
-/// What is known about the lock from the children so far.
+/// What is known about the screen from the children so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Screen {
+    #[default]
+    Unlocked,
+    /// One ended before it knew what came of its request, or logind says so
+    MaybeLocked,
+    Locked,
+    /// The lock screen just unlocked it, and has nothing left to do but to end
+    Over,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Lock {
+    screen: Screen,
     asked: bool,
-    locked: bool,
-    /// The lock screen said so, and has nothing left to do but to end
-    unlocked: bool,
+    /// The one that runs asked the compositor for it, and didn't say yet what came of it
+    requested: bool,
     crashes: u32,
     /// How often in a row it couldn't take over a screen that is locked
     refusals: u32,
@@ -80,16 +93,22 @@ enum Next {
 }
 
 impl Lock {
+    /// Then somebody has to be there who can unlock it.
+    fn may_be_locked(&self) -> bool {
+        self.requested || matches!(self.screen, Screen::MaybeLocked | Screen::Locked)
+    }
+
     fn progress(&mut self, byte: u8) {
         match byte {
             ASKED => self.asked = true,
+            REQUESTED => self.requested = true,
             LOCKED => {
-                self.locked = true;
+                (self.screen, self.requested) = (Screen::Locked, false);
                 self.refusals = 0;
             }
             UNLOCKED => {
                 *self = Self {
-                    unlocked: true,
+                    screen: Screen::Over,
                     ..Self::default()
                 };
             }
@@ -101,7 +120,7 @@ impl Lock {
     ///
     /// The code alone never says that the screen was locked or unlocked: some library can have ended the process.
     fn ended(&mut self, code: Option<i32>) -> Next {
-        if self.unlocked {
+        if self.screen == Screen::Over {
             let again = code == Some(LOCK_AGAIN);
             *self = Self {
                 asked: again,
@@ -113,10 +132,16 @@ impl Lock {
                 Next::Over
             };
         }
+        let (refused, locked) = (code == Some(REFUSED), self.screen == Screen::Locked);
+        // A refusal is an answer, but maybe only because the compositor still thought that the last one is there
+        if std::mem::take(&mut self.requested) && !refused && !locked {
+            self.screen = Screen::MaybeLocked;
+        }
+        let is_theirs = refused && !locked && self.refusals >= REFUSALS;
         match code {
             // The compositor may need a moment to notice that the last one is gone, or can't be reached for a while.
             // Without a lock screen nobody could unlock it afterwards
-            Some(REFUSED | NO_COMPOSITOR | UNSUPPORTED) if self.locked => {
+            Some(REFUSED | NO_COMPOSITOR | UNSUPPORTED) if self.may_be_locked() && !is_theirs => {
                 self.refusals += 1;
                 Next::Again(Duration::from_millis(200) * self.refusals.min(5))
             }
@@ -128,7 +153,7 @@ impl Lock {
             }
             _ => {
                 self.crashes += 1;
-                if !self.locked && self.crashes >= CRASHES_UNLOCKED {
+                if !self.may_be_locked() && self.crashes >= CRASHES_UNLOCKED {
                     return Next::Failed(Error::Crashed);
                 }
                 let pause = match self.crashes {
@@ -144,7 +169,7 @@ impl Lock {
 /// Whether the compositor has ended, and the lock with it.
 fn is_gone(compositor: Option<&OwnedFd>, code: Option<i32>, lock: &Lock) -> bool {
     let Some(process) = compositor else {
-        return code == Some(NO_COMPOSITOR) && lock.refusals >= REFUSALS_WITHOUT_COMPOSITOR;
+        return code == Some(NO_COMPOSITOR) && lock.refusals >= REFUSALS;
     };
     let mut poll = [PollFd::new(process, PollFlags::IN)];
     rustix::event::poll(&mut poll, Some(&Timespec::default())).is_ok_and(|ended| ended > 0)
@@ -166,7 +191,7 @@ pub struct Supervisor {
 pub struct Standby {
     path: PathBuf,
     listener: UnixListener,
-    /// The lock screen of another one was there, and left the screen locked
+    /// Another one was there, and left the screen locked
     left_locked: bool,
     /// Locked for as long as any process that was forked from this one lives
     _turn: std::fs::File,
@@ -181,12 +206,12 @@ impl Standby {
             .truncate(false)
             .write(true)
             .open(path.with_extension("lock"))?;
-        let mut left_locked = false;
         if let Err(TryLockError::WouldBlock) = turn.try_lock() {
             tracing::info!("another one is there, waiting for its end");
             turn.lock()?;
-            left_locked = login1::is_locked();
         }
+        // Also if nobody was there: all of them can have been killed at once
+        let left_locked = login1::is_locked();
         match std::fs::remove_file(path) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
             _ => {}
@@ -281,9 +306,11 @@ impl Supervisor {
         let left_locked = self.standby.as_ref().is_some_and(|s| s.left_locked);
         let mut lock = Lock {
             asked: self.standby.is_none() || left_locked,
-            locked: left_locked,
             ..Lock::default()
         };
+        if left_locked {
+            lock.screen = Screen::MaybeLocked;
+        }
         loop {
             let (code, lived) = match self.child(&mut lock) {
                 Ok(ended) => ended,
@@ -295,7 +322,7 @@ impl Supervisor {
             if lived > WORKS {
                 lock.crashes = 0;
             }
-            if lock.locked && is_gone(self.compositor.as_ref(), code, &lock) {
+            if lock.may_be_locked() && is_gone(self.compositor.as_ref(), code, &lock) {
                 return Err(Error::NoCompositor);
             }
             match lock.ended(code) {
@@ -392,7 +419,7 @@ impl Supervisor {
         let options = ui::Options {
             files: std::iter::once(self.config.clone()).chain(others).collect(),
             config,
-            relock: lock.locked,
+            relock: lock.may_be_locked(),
             waits,
             requests: self
                 .standby
@@ -406,6 +433,7 @@ impl Supervisor {
                         return;
                     }
                     Progress::Asked => ASKED,
+                    Progress::Requested => REQUESTED,
                     Progress::Locked => LOCKED,
                     Progress::Shown => SHOWN,
                     Progress::Unlocked => UNLOCKED,
@@ -676,11 +704,52 @@ mod tests {
         let codes = [101, DONE, LOCK_AGAIN, REFUSED, NO_COMPOSITOR, UNSUPPORTED].map(Some);
         for code in [&codes[..], &[None]].concat().repeat(50) {
             assert!(matches!(lock.ended(code), Next::Again(_)));
-            assert!(lock.asked && lock.locked);
+            assert!(lock.asked && lock.screen == Screen::Locked);
             // The next one took over, and crashes as well
             lock.progress(LOCKED);
         }
         assert!(lock.crashes >= CRASHES_WITH_CONFIG, "{lock:?}");
+    }
+
+    #[test]
+    fn a_crash_after_the_request_is_like_one_while_locked() {
+        let mut lock = Lock::default();
+        lock.progress(ASKED);
+        for code in [None, Some(1), Some(DONE), Some(NO_COMPOSITOR)].repeat(20) {
+            lock.progress(REQUESTED);
+            assert!(matches!(lock.ended(code), Next::Again(_)), "{code:?}");
+            // The next one crashes before it gets there
+            assert!(matches!(lock.ended(None), Next::Again(_)));
+            assert!(lock.asked);
+            assert_eq!(lock.screen, Screen::MaybeLocked);
+        }
+        // The compositor hasn't noticed yet that the last one is gone
+        lock.refusals = 0;
+        lock.progress(REQUESTED);
+        assert!(matches!(lock.ended(Some(REFUSED)), Next::Again(_)));
+        lock.progress(REQUESTED);
+        lock.progress(LOCKED);
+        lock.progress(UNLOCKED);
+        assert_eq!(lock.ended(Some(DONE)), Next::Over);
+        assert_eq!(lock, Lock::default());
+    }
+
+    #[test]
+    fn a_screen_that_somebody_else_locked_is_left_to_them() {
+        let mut lock = Lock {
+            asked: true,
+            screen: Screen::MaybeLocked,
+            ..Lock::default()
+        };
+        let ends = std::iter::from_fn(|| {
+            lock.progress(REQUESTED);
+            Some(lock.ended(Some(REFUSED)))
+        });
+        let ends: Vec<_> = ends.take(REFUSALS as usize + 1).collect();
+        let (last, before) = ends.split_last().unwrap();
+        assert!(before.iter().all(|next| matches!(next, Next::Again(_))));
+        assert_eq!(*last, Next::Failed(Error::Refused));
+        assert_eq!(lock, Lock::default());
     }
 
     #[test]
@@ -697,7 +766,7 @@ mod tests {
         let mut lock = Lock::default();
         lock.progress(ASKED);
         assert_eq!(lock.ended(None), NOW);
-        assert!(lock.asked && !lock.locked);
+        assert!(lock.asked && lock.screen == Screen::Unlocked);
     }
 
     #[test]
@@ -730,7 +799,7 @@ mod tests {
         let mut lock = Lock::default();
         lock.progress(UNLOCKED);
         assert_eq!(lock.ended(Some(LOCK_AGAIN)), NOW);
-        assert!(lock.asked && !lock.locked && !lock.unlocked);
+        assert!(lock.asked && lock.screen == Screen::Unlocked);
     }
 
     #[test]
@@ -760,7 +829,7 @@ mod tests {
         let handle = rustix::process::pidfd_open(Pid::from_raw(pid).unwrap(), PidfdFlags::empty());
         let handle = handle.unwrap();
         let mut lock = Lock {
-            locked: true,
+            screen: Screen::Locked,
             refusals: 1000,
             ..Lock::default()
         };
@@ -787,6 +856,7 @@ mod tests {
     fn a_refusal_counts_only_without_a_lock() {
         let mut lock = Lock::default();
         lock.progress(ASKED);
+        lock.progress(REQUESTED);
         assert_eq!(lock.ended(Some(REFUSED)), Next::Failed(Error::Refused));
         lock.progress(LOCKED);
         assert!(matches!(lock.ended(Some(REFUSED)), Next::Again(_)));

@@ -32,7 +32,14 @@ systemd's escaping, with the whole path if the compositor's socket is somewhere 
 When the service is stopped or its supervisor dies while the screen is locked, the lock screen stays, and goes on taking
 requests over the socket. A new supervisor waits for its end (a file lock that ends with the last process of the old one)
 and then takes the socket over. Its watcher listens to logind from the start. If logind says that the screen is still
-locked then, the old lock screen didn't end by unlocking, and the new one locks at once.
+locked then, the old lock screen didn't end by unlocking, and the new one locks at once. The same when there was nobody to
+wait for, as when all processes of the service were killed. logind only knows what it was told last, so this can lock once
+more than needed. When another lock screen has the lock the compositor refuses, and after half a minute of that the
+new one waits for requests like any other.
+
+The compositor may have locked the screen before the lock screen hears of it. So one that crashes between its request and
+the answer counts as one that crashed while the screen was locked: there is always another one, until the compositor
+refuses, for as long as above, or is gone.
 
 ## Locking
 
@@ -82,16 +89,29 @@ which the log says. That is no reason not to be able to unlock.
 
 A process with such a page can't be forked, since the child would have something else in its place.
 
+That is about the text. The keys come as numbers, in messages that the kernel, the compositor and libwayland keep in
+buffers of their own until newer ones take their place, so the last ones can be found there also after the field
+was emptied. libwayland's is in greetlock's process: closed to other programs of the user, but not to root, and it can be
+swapped out or get into the picture of the memory when the machine hibernates. greetlock itself passes keys on without
+the heap, where they would stay until something else needs the place.
+
 If the machine can't hibernate, the page of the field comes from `memfd_secret` (Linux 6.5): the kernel takes it out of its
 own page tables, so not even root can read it from outside. But the kernel doesn't hibernate while there is such a page,
 and logind then refuses without telling anybody, so there is no moment to empty the field. Where logind says that the
 machine can hibernate, the page is an ordinary one. There, as before any sleep, logind waits until the field is empty
-(an inhibitor with `delay`), so nothing that was typed is written to the disk. If the connection to the system bus is lost,
-nobody would say when that is: the field is emptied at once, and greetlock connects again.
+(an inhibitor with `delay`), so that this page is empty when the memory is written to the disk. If the connection to the
+system bus is lost, nobody would say when that is: the field is emptied at once, and greetlock connects again.
+
+Until logind has given out that inhibitor, at the start as after a loss, the page comes from `memfd_secret` everywhere, and
+the machine can't hibernate while something is typed. Then what is there moves to an ordinary page, and only after that
+logind is asked whether the machine can hibernate, since the kernel denies it while there is such a page. If logind gives
+out no inhibitor, greetlock goes on asking, and still empties the field when it hears that the machine sleeps. One gap is
+left: without `memfd_secret` (an older kernel, or a limit on locked memory that is too low) and without an
+inhibitor, the machine may be faster than that.
 
 PAM's modules, and greetd, have copies in ordinary memory while they check it. The machine doesn't sleep before they are
 done, for as long as logind waits for that: 5 seconds, unless `InhibitDelayMaxSec=` says something else. What greetd leaves
-in its memory after that, and the kernel's and libwayland's buffers with the key codes are out of reach.
+in its memory after that is out of reach.
 
 The boot splash can show what is typed, with Tab. The text and its picture are wiped when that is over, or sent. The last
 pictures of the whole screen are in the memory of the graphics card until others take their place.

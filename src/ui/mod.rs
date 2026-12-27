@@ -69,6 +69,8 @@ pub enum Progress {
     Connected(rustix::process::Pid),
     /// Somebody wants the screen to be locked: from here on it has to be, whatever happens
     Asked,
+    /// The compositor is asked for it, and may have locked the screen from here on
+    Requested,
     /// Nothing of the desktop can be seen or used any more
     Locked,
     /// And the lock screen is there completely

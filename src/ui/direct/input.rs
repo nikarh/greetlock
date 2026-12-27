@@ -7,7 +7,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use greetlock_keys::{Key, Keys, Layout};
+use greetlock_keys::{Key, Keys, Layout, Pressed};
 use greetlock_scene::config::Config;
 use input::event::device::DeviceEvent;
 use input::event::keyboard::{KeyState, KeyboardEventTrait};
@@ -33,9 +33,10 @@ const AXES: [Axis; 2] = [Axis::Vertical, Axis::Horizontal];
 const DELAY: Duration = Duration::from_millis(400);
 const INTERVAL: Duration = Duration::from_millis(40);
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Keys don't go through a queue, where they would stay in memory.
+#[allow(clippy::large_enum_variant)]
 pub enum Event {
-    Key(Key),
+    Keys(Pressed),
     /// Caps lock or the layout may be another one
     Layout,
     /// Ctrl+Alt+F1 and so on. The kernel leaves that to who draws
@@ -45,8 +46,8 @@ pub enum Event {
     /// To a place between 0 and 1
     MovedTo((f32, f32)),
     Clicked,
-    /// So many steps down or to the right
-    Scrolled(isize),
+    /// So many steps down and to the right
+    Scrolled([isize; 2]),
     /// At a place between 0 and 1
     Touched((f32, f32)),
 }
@@ -80,6 +81,8 @@ pub struct Input {
     keys: Keys,
     repeat: Option<Repeat>,
     scroll: Scroll,
+    /// Is to be told next
+    layout_changed: bool,
 }
 
 impl Input {
@@ -94,6 +97,7 @@ impl Input {
             keys: keys(config),
             repeat: None,
             scroll: Scroll::default(),
+            layout_changed: false,
         })
     }
 
@@ -124,14 +128,20 @@ impl Input {
         Some(repeat.key)
     }
 
-    pub fn read(&mut self) -> io::Result<Vec<Event>> {
-        self.context.dispatch()?;
-        let mut events = Vec::new();
-        while let Some(event) = self.context.next() {
-            match event {
+    /// Gets what is there for `next_event`.
+    pub fn read(&mut self) -> io::Result<()> {
+        self.context.dispatch()
+    }
+
+    pub fn next_event(&mut self) -> Option<Event> {
+        loop {
+            if std::mem::take(&mut self.layout_changed) {
+                return Some(Event::Layout);
+            }
+            match self.context.next()? {
                 input::Event::Device(DeviceEvent::Added(event)) => {
                     self.added(event.device());
-                    events.push(Event::Layout);
+                    return Some(Event::Layout);
                 }
                 input::Event::Device(DeviceEvent::Removed(event)) => {
                     let gone = event.device();
@@ -140,47 +150,43 @@ impl Input {
                 }
                 input::Event::Keyboard(KeyboardEvent::Key(event)) => {
                     let down = event.key_state() == KeyState::Pressed;
-                    self.key(event.key(), down, &mut events);
+                    if let Some(event) = self.key(event.key(), down) {
+                        return Some(event);
+                    }
                 }
                 input::Event::Pointer(PointerEvent::Motion(event)) => {
-                    events.push(Event::Moved((event.dx() as f32, event.dy() as f32)));
+                    return Some(Event::Moved((event.dx() as f32, event.dy() as f32)));
                 }
                 input::Event::Pointer(PointerEvent::MotionAbsolute(event)) => {
                     let x = event.absolute_x_transformed(1) as f32;
                     let y = event.absolute_y_transformed(1) as f32;
-                    events.push(Event::MovedTo((x, y)));
+                    return Some(Event::MovedTo((x, y)));
                 }
                 input::Event::Pointer(PointerEvent::Button(event))
                     if event.button() == LEFT_BUTTON
                         && event.button_state() == ButtonState::Pressed =>
                 {
-                    events.push(Event::Clicked);
+                    return Some(Event::Clicked);
                 }
                 input::Event::Pointer(PointerEvent::ScrollWheel(event)) => {
                     let by = |axis| event.has_axis(axis).then(|| event.scroll_value_v120(axis));
-                    self.scrolled(AXES.map(by), Scroll::NOTCH, &mut events);
+                    return Some(self.scrolled(AXES.map(by), Scroll::NOTCH));
                 }
                 input::Event::Pointer(PointerEvent::ScrollFinger(event)) => {
                     let by = |axis| event.has_axis(axis).then(|| event.scroll_value(axis));
-                    self.scrolled(AXES.map(by), Scroll::FINGERS, &mut events);
+                    return Some(self.scrolled(AXES.map(by), Scroll::FINGERS));
                 }
                 input::Event::Touch(TouchEvent::Down(event)) => {
                     let (x, y) = (event.x_transformed(1), event.y_transformed(1));
-                    events.push(Event::Touched((x as f32, y as f32)));
+                    return Some(Event::Touched((x as f32, y as f32)));
                 }
                 _ => {}
             }
         }
-        Ok(events)
     }
 
-    fn scrolled(&mut self, by: [Option<f64>; 2], step: f64, events: &mut Vec<Event>) {
-        for by in by.into_iter().flatten() {
-            let steps = self.scroll.add(by, step);
-            if steps != 0 {
-                events.push(Event::Scrolled(steps));
-            }
-        }
+    fn scrolled(&mut self, by: [Option<f64>; 2], step: f64) -> Event {
+        Event::Scrolled(by.map(|by| by.map_or(0, |by| self.scroll.add(by, step))))
     }
 
     fn added(&mut self, mut device: Device) {
@@ -206,16 +212,17 @@ impl Input {
         lights
     }
 
-    fn key(&mut self, code: u32, down: bool, events: &mut Vec<Event>) {
+    fn key(&mut self, code: u32, down: bool) -> Option<Event> {
         let before = self.lights();
+        let mut event = None;
         if down {
             if let Some(number) = self.terminal(code) {
-                events.push(Event::Terminal(number));
+                event = Some(Event::Terminal(number));
             } else {
                 let keys = self.keys.press(code);
                 // A modifier doesn't end the repeating of another key
                 if !keys.is_empty() {
-                    self.repeat = match keys.as_slice() {
+                    self.repeat = match &keys[..] {
                         [key] if key.repeats() => Some(Repeat {
                             code,
                             key: *key,
@@ -223,8 +230,8 @@ impl Input {
                         }),
                         _ => None,
                     };
+                    event = Some(Event::Keys(keys));
                 }
-                events.extend(keys.into_iter().map(Event::Key));
             }
         } else {
             self.repeat.take_if(|repeat| repeat.code == code);
@@ -237,9 +244,8 @@ impl Input {
                 keyboard.led_update(after);
             }
         }
-        if before != after || layout != self.keys.layout() {
-            events.push(Event::Layout);
-        }
+        self.layout_changed = before != after || layout != self.keys.layout();
+        event
     }
 
     fn terminal(&self, code: u32) -> Option<u32> {

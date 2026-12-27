@@ -176,6 +176,38 @@ def a_restarted_service_takes_over(d):
     d.unlock()
 
 
+@test("service", keeps_clean=False)
+def the_service_takes_over_after_all_of_it_was_killed(d):
+    """Nobody has the lock of the file any more, and only logind knows that the screen is locked."""
+    start_service(d)
+    expect(d.vm.screen().count(COLORS["alice"]), "it locked an unlocked screen when it started")
+    lock_by_logind(d)
+    old = d.processes()
+    d.run("systemctl --user kill -s KILL greetlock-standby")
+    d.vm.wait_for(f"! kill -0 {' '.join(map(str, old))} 2> /dev/null && pgrep -u alice -x greetlock", 15)
+    d.assert_locked()
+    d.wait_for_color(BACKGROUND)
+    d.unlock()
+    lock_by_logind(d)
+    d.unlock()
+
+
+@test("service", keeps_clean=False)
+def a_service_leaves_another_lock_screen_alone(d):
+    """logind says that the screen is locked, and the compositor that somebody else did it."""
+    d.lock()
+    start_service(d)
+    time.sleep(3)
+    d.assert_locked()
+    d.enter("alice-pass")
+    time.sleep(3)
+    # The service can't know that this wasn't a lock screen that died, so it may lock once more
+    if not d.vm.screen().count(COLORS["alice"]):
+        d.unlock()
+    lock_by_logind(d)
+    d.unlock()
+
+
 @test("process", keeps_clean=False)
 def an_unreachable_compositor_is_tried_again(d):
     """The screen stays locked meanwhile, so somebody has to be there afterwards who can unlock it."""
@@ -230,6 +262,45 @@ def says_that_it_locked_only_if_it_did(d):
         expect(code != "0", f"`greetlock{foreground}` says that the screen was locked")
     # One time is no reason not to lock
     d.lock(f"E2E_ONCE=/tmp/once {preload} greetlock")
+    d.unlock()
+
+
+# Ends the lock screen when the compositor has locked the screen and it doesn't know yet, as a broken driver can when it
+# prepares the surfaces. Seven times, which is more often than something that never worked is tried
+ENDS_WHILE_ASKING = r"""
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+struct wl_interface { const char *name; };
+void *wl_proxy_marshal_array_flags(void *, unsigned, const struct wl_interface *, unsigned, unsigned, void *);
+void *wl_proxy_get_display(void *);
+int wl_display_flush(void *);
+void *wl_proxy_marshal_array_constructor_versioned(void *proxy, unsigned opcode, void *args,
+                                                   const struct wl_interface *interface, unsigned version) {
+    if (interface && !strcmp(interface->name, "ext_session_lock_surface_v1")) {
+        for (int i = 0; i < 7; i++) {
+            char path[32];
+            snprintf(path, sizeof path, "/tmp/ended-%d", i);
+            if (open(path, O_CREAT | O_EXCL, 0600) < 0) continue;
+            wl_display_flush(wl_proxy_get_display(proxy));
+            usleep(300000);
+            _exit(1);
+        }
+    }
+    return wl_proxy_marshal_array_flags(proxy, opcode, interface, version, 0, args);
+}
+"""
+
+
+@test("process", keeps_clean=False)
+def crashes_before_the_compositor_answers_are_not_the_end(d):
+    """It may have locked the screen, and then somebody has to be there who can unlock it."""
+    d.vm.put_library("ends_while_asking", ENDS_WHILE_ASKING)
+    d.run("LD_PRELOAD=/opt/e2e/ends_while_asking.so greetlock > /dev/null 2>&1", check=False)
+    expect(d.vm.root("ls /tmp/ended-* | wc -l", check=False) != "0", "it never crashed, so this shows nothing")
+    d.assert_locked()
+    expect(d.processes(), "the screen is locked, and nobody is left who could unlock it")
     d.unlock()
 
 
@@ -475,26 +546,60 @@ def forged_signals_cost_nothing(d):
     d.unlock()
 
 
-DENY_HINT = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+DENY = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig>
   <policy context="mandatory">
-    <deny send_destination="org.freedesktop.login1" send_member="SetLockedHint"/>
+    <deny send_destination="org.freedesktop.login1" send_member="%s"/>
   </policy>
 </busconfig>
 """
 
 
 @contextlib.contextmanager
-def logind_unreachable(d):
-    """For the word whether the session is locked."""
+def logind_refuses(d, call):
     path, reload = "/etc/dbus-1/system.d/e2e.conf", "busctl call org.freedesktop.DBus / org.freedesktop.DBus ReloadConfig"
-    d.vm.write(path, DENY_HINT)
+    d.vm.write(path, DENY % call)
     d.vm.root(reload)
     try:
         yield
     finally:
         d.vm.root(f"rm {path}; {reload}")
+
+
+@test("bus", keeps_clean=False)
+def without_an_inhibitor_nothing_typed_is_stored(d):
+    """logind only gives out so many. Then nobody would empty the field before the machine sleeps."""
+    with hibernation(d):
+        with logind_refuses(d, "Inhibit"):
+            d.lock()
+            time.sleep(1)
+            d.vm.type("kfhwq")
+            expect(copies(d, "kfhwq") == 0, "it is where hibernating writes it to the disk")
+            expect(not can_hibernate(d), "it isn't where the kernel can't write it to the disk")
+        d.vm.wait_for("systemd-inhibit --list | grep -q 'greetlock.*sleep'", 15)
+        time.sleep(0.5)
+        expect(can_hibernate(d), "what was typed keeps the machine from hibernating")
+        d.vm.type("pzmtb")
+        expect(copies(d, "kfhwqpzmtb") == 1, "what was typed before is lost")
+        hibernate(d)
+        d.assert_locked()
+        d.unlock()
+
+
+@test("bus", keeps_clean=False)
+def hears_that_the_machine_sleeps_without_an_inhibitor(d):
+    """Too late for some, but nothing that was typed stays for the next time."""
+    with hibernation(d), logind_refuses(d, "Inhibit"):
+        # So little that it has to be in memory that is written to the disk
+        d.lock("ulimit -l 0; greetlock")
+        time.sleep(1)
+        d.vm.type("kfhwqpzmtb")
+        expect(copies(d, "kfhwqpzmtb") == 1, "it should be in memory once, or this finds nothing")
+        d.vm.root("systemctl hibernate")
+        d.vm.wait_for("test -s /tmp/hibernated && ! systemctl is-active -q hibernate.target", 15)
+        expect(copies(d, "kfhwqpzmtb") == 0, "it is still there after the machine slept")
+        d.unlock()
 
 
 @test("bus", keeps_clean=False)
@@ -505,12 +610,12 @@ def logind_learns_it_later(d):
     def says(locked):
         return f"loginctl show-session {session} -p LockedHint | grep -q {'yes' if locked else 'no'}"
 
-    with logind_unreachable(d):
+    with logind_refuses(d, "SetLockedHint"):
         d.lock()
         time.sleep(1)
         d.vm.root(says(False))
     d.vm.wait_for(says(True), 10)
-    with logind_unreachable(d):
+    with logind_refuses(d, "SetLockedHint"):
         d.unlock()
         time.sleep(1)
         d.vm.root(says(True))
@@ -1038,33 +1143,66 @@ def comes_back_after_a_crash(d):
         d.unlock()
 
 
-@test("greeter", ["direct", "sway"], keeps_clean=False, prepare=lambda d: None)
-def a_picture_of_a_user_that_is_too_large(d):
-    """Users may choose their own. It must not take the login screen from everybody."""
-    def chunk(kind, data):
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-
-    width = 40000
-    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, 1, 8, 0, 0, 0, 0))
-           + chunk(b"IDAT", zlib.compress(bytes(width + 1))) + chunk(b"IEND", b""))
-    path = d.vm.dir / "wide.png"
-    path.write_bytes(png)
-    d.vm.put(path, "/opt/e2e/icons/alice", "644")
+@contextlib.contextmanager
+def greeter_showing(d, more):
+    """The login screen with something else in its config."""
     original = d.greeter
 
     def greeter(compositor):
         command = original(compositor)
         config = d.vm.root("cat /etc/greetlock/config.toml")
-        d.vm.write("/etc/greetlock/config.toml", config + '\n\n[[image]]\npath = "/opt/e2e/icons/{user}"\n')
+        d.vm.write("/etc/greetlock/config.toml", f"{config}\n\n{more}\n")
         return command
 
     d.greeter = greeter
     try:
         with greeter_of(d):
-            time.sleep(1)
-            d.unlock()
+            yield
     finally:
         d.greeter = original
+
+
+def black_png(width, height):
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes((width + 1) * height))) + chunk(b"IEND", b""))
+
+
+@test("greeter", ["direct"], keeps_clean=False, prepare=lambda d: None)
+def portraits_need_little_memory(d):
+    """Everybody can choose one that is small as a file, and it is decoded by the login screen and all lock screens."""
+    path = d.vm.dir / "huge.png"
+    path.write_bytes(black_png(11000, 11000))
+    icons = "/var/lib/AccountsService/icons"
+    d.vm.root(f"mkdir -p {icons}")
+    for user in COLORS:
+        d.vm.put(path, f"{icons}/{user}", "644")
+    try:
+        with greeter_showing(d, "[[avatar]]"):
+            time.sleep(4)
+            most = d.vm.root("cat $(pgrep -u greeter -x greetlock | sed 's|.*|/proc/&/status|') | awk '/VmHWM/ {print $2}'")
+            most = max(map(int, most.split())) // 1024
+            print(f"the login screen needed {most} MiB at most")
+            expect(most < 400, f"it needed {most} MiB")
+            said = d.vm.root("grep avatar_memory /tmp/greeter.log", check=False).splitlines()
+            expect(len(said) == len(COLORS), f"nobody is told why, or more than once: {said}")
+            d.unlock()
+    finally:
+        d.vm.root(f"rm {icons}/*")
+
+
+@test("greeter", ["direct", "sway"], keeps_clean=False, prepare=lambda d: None)
+def a_picture_of_a_user_that_is_too_large(d):
+    """Users may choose their own. It must not take the login screen from everybody."""
+    png = black_png(40000, 1)
+    path = d.vm.dir / "wide.png"
+    path.write_bytes(png)
+    d.vm.put(path, "/opt/e2e/icons/alice", "644")
+    with greeter_showing(d, '[[image]]\npath = "/opt/e2e/icons/{user}"'):
+        time.sleep(1)
+        d.unlock()
 
 
 @test("greeter", ["direct", "sway"], keeps_clean=False, prepare=lambda d: None)

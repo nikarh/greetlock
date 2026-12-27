@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks that every action in .github/workflows is pinned to a full commit SHA (with its version in a comment, which
-# Dependabot keeps up to date) and is either GitHub's own (actions/*) or listed in .github/allowed-actions.txt.
+# Dependabot keeps up to date) and is either GitHub's own (actions/*) or listed in .github/allowed-actions.txt. And that
+# releases are built without anything from a cache.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -23,4 +24,14 @@ while IFS= read -r line; do
     failed=1
   fi
 done < <(grep -nH -E '^\s*-?\s*uses:' .github/workflows/*.yml)
+
+release=.github/workflows/publish.yml
+if grep -nE '^[^#]*uses:.*cache' "$release" >&2; then
+  echo "$release: a release is built with a cache" >&2
+  failed=1
+fi
+if (($(grep -c 'uses: jdx/mise-action' "$release") != $(grep -cE '^ +cache: false$' "$release"))); then
+  echo "$release: mise-action has a cache unless it says \`cache: false\`" >&2
+  failed=1
+fi
 exit $failed

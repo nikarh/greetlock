@@ -402,6 +402,8 @@ dependencies = [
  "greetlock-fontconfig",
  "greetlock-os",
  "greetlock-render",
+ "image-webp",
+ "png",
  "serde",
  "thiserror",
  "toml",
@@ -413,6 +415,7 @@ dependencies = [
 name = "greetlock-secret"
 version = "0.1.0"
 dependencies = [
+ "greetlock-keys",
  "greetlock-os",
  "libc",
  "memmap2",
