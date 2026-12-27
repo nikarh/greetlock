@@ -117,6 +117,29 @@ def standby_locks_fast_and_again(d):
 # Whatever happens to the processes, a locked screen can be unlocked again
 
 
+@test("process", keeps_clean=False)
+def an_unreachable_compositor_is_tried_again(d):
+    """The screen stays locked meanwhile, so somebody has to be there afterwards who can unlock it."""
+    d.lock()
+    d.vm.root("mv /run/user/1001/wayland-1 /run/user/1001/away")
+    d.vm.root(f"kill -KILL {d.processes()[1]}")
+    time.sleep(5)
+    d.vm.root("mv /run/user/1001/away /run/user/1001/wayland-1")
+    expect(d.processes(), "nobody is left who could unlock it")
+    d.wait_for_color(BACKGROUND)
+    d.assert_locked()
+    d.unlock()
+
+
+@test("process", keeps_clean=False)
+def nothing_stays_when_the_compositor_dies(d):
+    for command in ["greetlock", "setsid greetlock standby > /tmp/lock.log 2>&1 & sleep 2; greetlock"]:
+        d.start()
+        d.lock(command)
+        d.vm.root("pkill -KILL -u alice -x sway")
+        d.vm.wait_for("! pgrep -u alice -x greetlock", 10)
+
+
 # Ends the lock screen as if all was well, before it locked. Only it asks who it is for, not who started it
 ENDS_EARLY = r"""
 #include <fcntl.h>

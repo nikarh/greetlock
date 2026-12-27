@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use greetlock_os::process::{self, Fork};
-use rustix::event::{PollFd, PollFlags};
+use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::process::{Pid, PidfdFlags, WaitOptions, WaitStatus};
 
 use crate::login1;
@@ -32,6 +32,8 @@ const ASKED: u8 = b'A';
 const LOCKED: u8 = b'L';
 const SHOWN: u8 = b'S';
 const UNLOCKED: u8 = b'U';
+/// The number of the compositor's process follows
+const COMPOSITOR: u8 = b'C';
 
 /// After so many crashes in a row it is tried without the GPU, and then without the config.
 const CRASHES_WITH_GPU: u32 = 2;
@@ -40,6 +42,8 @@ const CRASHES_WITH_CONFIG: u32 = 4;
 const CRASHES_UNLOCKED: u32 = 6;
 /// One that ran this long and then crashed says nothing about the next one.
 const WORKS: Duration = Duration::from_mins(1);
+/// So often in a row, about half a minute, there has to be no compositor if nothing tells whether its process is gone.
+const REFUSALS_WITHOUT_COMPOSITOR: u32 = 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -61,6 +65,7 @@ struct Lock {
     /// The lock screen said so, and has nothing left to do but to end
     unlocked: bool,
     crashes: u32,
+    /// How often in a row it couldn't take over a screen that is locked
     refusals: u32,
 }
 
@@ -108,8 +113,9 @@ impl Lock {
             };
         }
         match code {
-            // The compositor may need a moment to notice that the last one is gone
-            Some(REFUSED) if self.locked => {
+            // The compositor may need a moment to notice that the last one is gone, or can't be reached for a while.
+            // Without a lock screen nobody could unlock it afterwards
+            Some(REFUSED | NO_COMPOSITOR | UNSUPPORTED) if self.locked => {
                 self.refusals += 1;
                 Next::Again(Duration::from_millis(200) * self.refusals.min(5))
             }
@@ -134,6 +140,15 @@ impl Lock {
     }
 }
 
+/// Whether the compositor has ended, and the lock with it.
+fn is_gone(compositor: Option<&OwnedFd>, code: Option<i32>, lock: &Lock) -> bool {
+    let Some(process) = compositor else {
+        return code == Some(NO_COMPOSITOR) && lock.refusals >= REFUSALS_WITHOUT_COMPOSITOR;
+    };
+    let mut poll = [PollFd::new(process, PollFlags::IN)];
+    rustix::event::poll(&mut poll, Some(&Timespec::default())).is_ok_and(|ended| ended > 0)
+}
+
 pub struct Supervisor {
     pub config: PathBuf,
     /// Where requests to lock arrive. None: locks right away, once
@@ -142,6 +157,8 @@ pub struct Supervisor {
     pub waiting: Option<OwnedFd>,
     /// Asks for a lock when logind wants one, only with `standby`
     pub watcher: Option<Watcher>,
+    /// The process of the compositor, readable once it has ended
+    pub compositor: Option<OwnedFd>,
 }
 
 /// A process that waits for `loginctl lock-session` and asks for the lock like everybody else, over the socket. So no
@@ -219,6 +236,9 @@ impl Supervisor {
             if lived > WORKS {
                 lock.crashes = 0;
             }
+            if lock.locked && is_gone(self.compositor.as_ref(), code, &lock) {
+                return Err(Error::NoCompositor);
+            }
             match lock.ended(code) {
                 Next::Over if self.standby.is_none() => return Ok(()),
                 Next::Over => {}
@@ -255,6 +275,9 @@ impl Supervisor {
                 break;
             }
             lock.progress(byte[0]);
+            if byte[0] == COMPOSITOR {
+                self.compositor = compositor(&mut progress);
+            }
             if byte[0] == SHOWN
                 && let Some(waiting) = self.waiting.take()
             {
@@ -315,6 +338,11 @@ impl Supervisor {
             requests: self.standby.as_ref().and_then(|s| s.try_clone().ok()),
             progress: Box::new(move |progress| {
                 let byte = match progress {
+                    Progress::Connected(compositor) => {
+                        let [a, b, c, d] = compositor.as_raw_pid().to_ne_bytes();
+                        let _ = rustix::io::write(says.as_fd(), &[COMPOSITOR, a, b, c, d]);
+                        return;
+                    }
                     Progress::Asked => ASKED,
                     Progress::Locked => LOCKED,
                     Progress::Shown => SHOWN,
@@ -337,6 +365,14 @@ impl Supervisor {
             }
         }
     }
+}
+
+/// The process whose number the lock screen writes.
+fn compositor(from: &mut std::fs::File) -> Option<OwnedFd> {
+    let mut number = [0; 4];
+    from.read_exact(&mut number).ok()?;
+    let pid = Pid::from_raw(i32::from_ne_bytes(number))?;
+    rustix::process::pidfd_open(pid, PidfdFlags::empty()).ok()
 }
 
 fn config_after(crashes: u32, file: &Path) -> Config {
@@ -491,6 +527,7 @@ pub fn lock_in_background(config: PathBuf) -> Result<(), Error> {
                     standby: None,
                     waiting: Some(writer),
                     watcher: None,
+                    compositor: None,
                 };
                 let result = supervisor.run();
                 let byte = result.map_or_else(error_byte, |()| UNLOCKED);
@@ -556,7 +593,7 @@ mod tests {
         lock.progress(ASKED);
         lock.progress(LOCKED);
         assert_eq!(lock.ended(None), NOW);
-        let codes = [101, DONE, LOCK_AGAIN, REFUSED].map(Some);
+        let codes = [101, DONE, LOCK_AGAIN, REFUSED, NO_COMPOSITOR, UNSUPPORTED].map(Some);
         for code in [&codes[..], &[None]].concat().repeat(50) {
             assert!(matches!(lock.ended(code), Next::Again(_)));
             assert!(lock.asked && lock.locked);
@@ -614,6 +651,31 @@ mod tests {
         lock.progress(UNLOCKED);
         assert_eq!(lock.ended(Some(LOCK_AGAIN)), NOW);
         assert!(lock.asked && !lock.locked && !lock.unlocked);
+    }
+
+    #[test]
+    fn a_compositor_is_gone_when_its_process_is() {
+        let mut process = std::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = i32::try_from(process.id()).unwrap();
+        let handle = rustix::process::pidfd_open(Pid::from_raw(pid).unwrap(), PidfdFlags::empty());
+        let handle = handle.unwrap();
+        let mut lock = Lock {
+            locked: true,
+            refusals: 1000,
+            ..Lock::default()
+        };
+        let code = Some(NO_COMPOSITOR);
+        assert!(!is_gone(Some(&handle), code, &lock));
+        process.kill().unwrap();
+        process.wait().unwrap();
+        assert!(is_gone(Some(&handle), None, &lock));
+        // Without knowing the process
+        assert!(is_gone(None, code, &lock) && !is_gone(None, None, &lock));
+        lock.refusals = 1;
+        assert!(!is_gone(None, code, &lock));
     }
 
     #[test]

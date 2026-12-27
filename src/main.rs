@@ -154,6 +154,7 @@ fn lock(config: PathBuf, foreground: bool) -> Result<(), Error> {
         standby: None,
         waiting: None,
         watcher: None,
+        compositor: None,
     };
     Ok(supervisor.run()?)
 }
@@ -167,6 +168,7 @@ fn standby(config: PathBuf) -> Result<(), Error> {
         standby: Some(supervisor::listen(&path)?),
         waiting: None,
         watcher: Some(Watcher::new(path.clone())),
+        compositor: None,
     };
     let result = supervisor.run();
     let _ = std::fs::remove_file(path);
