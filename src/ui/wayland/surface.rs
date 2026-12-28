@@ -588,7 +588,7 @@ impl App {
 
     fn draw(&mut self, id: u32, size: Size, now: Instant) -> Result<(), Error> {
         let opacity = self.core.opacity(now);
-        let fading = self.core.is_fading();
+        let fading = self.core.is_fading(now);
         let lock = self.core.is_lock();
         let shm = self.globals.shm.clone();
         let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) else {

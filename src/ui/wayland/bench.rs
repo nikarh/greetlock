@@ -624,6 +624,32 @@ fn bench_no_picture_is_asked_for_in_vain() {
     locked("", Copies::NotOffered);
 }
 
+/// A frame that begins before the end of the fade and is drawn after it still has the desktop in it: there is another one.
+#[test]
+#[ignore = "mise run bench"]
+fn bench_the_last_frame_is_without_the_desktop() {
+    greetlock_bench::check_environment();
+    let mut bench = Bench::locked("[general]\ntheme = \"default\"\n");
+    let fade = Duration::from_millis(bench.ui.app.core.config.animation.fade_in.ms.into());
+    let (qh, begins) = (
+        bench.ui.queue.handle(),
+        Instant::now().checked_sub(fade / 2),
+    );
+    bench.app().core.shown = begins.unwrap().checked_sub(fade / 4);
+    bench.app().core.redraw();
+    // It takes this long until the first display is drawn
+    std::thread::sleep(fade / 2);
+    bench.app().render(begins.unwrap(), &qh).unwrap();
+    bench.settle();
+    let is_over = |app: &App| {
+        let mut views = app.outputs.iter().filter_map(|o| o.view.as_ref());
+        views.all(|view| !view.shows_desktop)
+    };
+    assert!(!is_over(&bench.ui.app), "it was drawn as if it was later");
+    bench.app().render(Instant::now(), &qh).unwrap();
+    assert!(is_over(&bench.ui.app), "the desktop stays");
+}
+
 /// With a compositor that shows the desktop behind a translucent lock screen: once it said that the screen is locked, nothing
 /// of the desktop is ever visible again. No password counts before that, and others may let the machine sleep after it.
 #[test]
