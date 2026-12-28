@@ -39,6 +39,7 @@ use wayland_protocols::wp::alpha_modifier::v1::client::wp_alpha_modifier_v1::WpA
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1;
+use wayland_protocols::wp::presentation_time::client::wp_presentation::WpPresentation;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
@@ -99,6 +100,7 @@ struct Globals {
     screencopy: Option<ZwlrScreencopyManagerV1>,
     dmabuf: Option<ZwpLinuxDmabufV1>,
     power: Option<ZwlrOutputPowerManagerV1>,
+    presentation: Option<WpPresentation>,
 }
 
 struct Output {
@@ -527,16 +529,19 @@ impl Ui {
         Ok(exit)
     }
 
-    /// The login screen without what was typed. Whether the compositor has drawn it.
+    /// The login screen without what was typed. Whether it is on all displays.
     fn draw_last(&mut self) -> Result<bool, Error> {
-        let drawn = |app: &App| {
+        let all = |app: &App, how: fn(&View) -> bool| {
             let mut views = app.outputs.iter().filter_map(|o| o.view.as_ref());
-            views.all(View::is_complete)
+            views.all(how)
         };
-        self.app.start_scenes_over();
-        self.app.render(Instant::now(), &self.queue.handle())?;
-        self.wait_until(Instant::now() + LAST_TIMEOUT, drawn)?;
-        Ok(drawn(&self.app))
+        let qh = self.queue.handle();
+        self.app.start_scenes_over(&qh);
+        self.app.render(Instant::now(), &qh)?;
+        self.wait_until(Instant::now() + LAST_TIMEOUT, |app| {
+            all(app, View::is_last_over)
+        })?;
+        Ok(all(&self.app, View::is_last_shown))
     }
 
     /// greetd starts the session when the login screen is gone, with the compositor it runs in.
@@ -929,6 +934,11 @@ impl App {
             layer_shell: ZwlrLayerShellV1, 4;
             xdg_shell: XdgWmBase, 1;
             power: ZwlrOutputPowerManagerV1, 1;
+        }
+        if !self.core.is_lock() {
+            bind! {
+                presentation: WpPresentation, 1;
+            }
         }
         // Only what is needed, so that a compositor can refuse a lock screen that never looks at the desktop to do so
         if self.takes_pictures() {

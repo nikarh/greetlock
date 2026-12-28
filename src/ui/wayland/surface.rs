@@ -24,6 +24,10 @@ use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
     wp_fractional_scale_v1::{self, WpFractionalScaleV1},
 };
+use wayland_protocols::wp::presentation_time::client::{
+    wp_presentation::WpPresentation,
+    wp_presentation_feedback::{self, WpPresentationFeedback},
+};
 use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
@@ -85,6 +89,8 @@ pub struct View {
     pub shows_desktop: bool,
     /// A frame that isn't faded was handed over, and the compositor drew it
     complete: Complete,
+    /// The last picture of the login screen, if the compositor says when it is on the display
+    last: Option<Last>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -94,9 +100,29 @@ enum Complete {
     Drawn,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Last {
+    HandedOver,
+    Presented,
+    /// Something else is there instead
+    Discarded,
+}
+
 impl View {
     pub fn is_complete(&self) -> bool {
         self.complete == Complete::Drawn
+    }
+
+    /// Whether the last picture is on the display. A compositor says that it drew a frame before the display has it, and
+    /// that may never come if the compositor ends first.
+    pub fn is_last_shown(&self) -> bool {
+        self.last
+            .map_or_else(|| self.is_complete(), |last| last == Last::Presented)
+    }
+
+    /// Whether there is nothing more to wait for.
+    pub fn is_last_over(&self) -> bool {
+        self.is_last_shown() || self.last == Some(Last::Discarded)
     }
 
     /// Not while the compositor has to do something first: show the last frame, or say how large the next one is.
@@ -279,6 +305,7 @@ impl App {
             opacity: 0.0,
             shows_desktop: false,
             complete: Complete::No,
+            last: None,
         });
     }
 
@@ -503,7 +530,7 @@ impl App {
     }
 
     /// The next picture shows everything as it is, and nothing on its way there. The compositor gets it at once.
-    pub fn start_scenes_over(&mut self) {
+    pub fn start_scenes_over(&mut self, qh: &QueueHandle<Self>) {
         for output in &mut self.outputs {
             if let Some(view) = &mut output.view {
                 view.scene = Scene::new(&self.core.config, self.core.mode, &output.name);
@@ -511,6 +538,11 @@ impl App {
                 view.drawn = None;
                 view.waiting = false;
                 view.complete = Complete::No;
+                // About the next frame that is handed over
+                view.last = self.globals.presentation.as_ref().map(|presentation| {
+                    presentation.feedback(&view.surface, qh, output.id);
+                    Last::HandedOver
+                });
             }
         }
     }
@@ -937,6 +969,29 @@ impl Dispatch<WlCallback, FrameOf> for App {
     }
 }
 
+impl Dispatch<WpPresentationFeedback, u32> for App {
+    fn event(
+        app: &mut Self,
+        _: &WpPresentationFeedback,
+        event: wp_presentation_feedback::Event,
+        id: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let last = match event {
+            wp_presentation_feedback::Event::Presented { .. } => Last::Presented,
+            wp_presentation_feedback::Event::Discarded => Last::Discarded,
+            _ => return,
+        };
+        let output = app.outputs.iter_mut().find(|o| o.id == *id);
+        if let Some(view) = output.and_then(|output| output.view.as_mut()) {
+            view.last = Some(last);
+        }
+    }
+}
+
+// Which clock its times are of
+delegate_noop!(App: ignore WpPresentation);
 delegate_noop!(App: ignore WlSurface);
 delegate_noop!(App: wayland_client::protocol::wl_region::WlRegion);
 delegate_noop!(App: WpViewporter);
