@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks that every action in .github/workflows is pinned to a full commit SHA (with its version in a comment, which
 # Dependabot keeps up to date) and is either GitHub's own (actions/*) or listed in .github/allowed-actions.txt. And that
-# releases are built without anything from a cache.
+# releases are built without anything from a cache, and that CI runs every group of the end-to-end tests.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -34,4 +34,11 @@ if (($(grep -c 'uses: jdx/mise-action' "$release") != $(grep -cE '^ +cache: fals
   echo "$release: mise-action has a cache unless it says \`cache: false\`" >&2
   failed=1
 fi
+
+while IFS= read -r group; do
+  if ! grep -qE "groups:.* $group/ " .github/workflows/ci.yml; then
+    echo ".github/workflows/ci.yml: no part runs the end-to-end tests of $group/" >&2
+    failed=1
+  fi
+done < <(sed -nE 's/^@test\("([a-z]+)".*/\1/p' e2e/tests.py | sort -u)
 exit $failed

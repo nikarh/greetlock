@@ -116,6 +116,8 @@ def install(vm, binary):
     vm.root("faillock --user alice --reset; faillock --user bob --reset")
     vm.root("systemd-tmpfiles --create greetlock.conf; systemctl daemon-reload; systemctl restart polkit; "
             "systemctl enable --now greetlock-handover.socket")
+    # For half a minute it would ask for the rules of a wireless network that isn't there, and everybody hears each time
+    vm.root("modprobe -r cfg80211")
 
 
 def install_module(vm):

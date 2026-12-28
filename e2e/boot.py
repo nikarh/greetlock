@@ -4,8 +4,8 @@
     python3 -B e2e/boot.py wrong tpm  those with this in their name
 
 The films, small pictures of everything that was on the screen, are in ~/.cache/greetlock-e2e/films. Environment:
-GREETLOCK_TARGET (default: target/release), GREETLOCK_JOBS (default 3),
-GREETLOCK_PART (1/2 for the first half of them).
+GREETLOCK_TARGET (default: target/release), GREETLOCK_JOBS (default: what this machine has room for),
+GREETLOCK_PART (1/2 for one half of them).
 """
 
 import concurrent.futures
@@ -22,13 +22,30 @@ import traceback
 from pathlib import Path
 
 from desktop import config
-from vm import STATE, VM, Failed, field, log, millimeters
+from vm import CHECKOUT, STATE, VM, Failed, field, jobs, log, millimeters
 
 ROOT = Path(__file__).parent.parent
 TARGET = Path(os.environ.get("GREETLOCK_TARGET", ROOT / "target/release"))
 FILMS = STATE / "films"
 PASSWORD = "kfhwqpzmtb"
 PIN = "4711"
+# How many seconds the long ones take. Only for sharing them out: a wrong one costs time, nothing else
+SECONDS = {
+    "the_bar_knows_the_last_boot": 238,
+    "nothing_changes_its_size_with_the_driver": 139,
+    "after_wrong_pins_the_passphrase": 135,
+    "the_theme_dusk": 134,
+    "wrong_and_right_password": 126,
+    "a_crash_leaves_the_console": 116,
+    "two_cards": 88,
+    "a_pin_of_the_tpm": 85,
+    "an_image_of_dracut": 82,
+    "ctrl_alt_del_does_what_systemd_is_told": 26,
+    "a_shown_passphrase_is_forgotten": 22,
+    "the_plymouth_command": 15,
+    "only_roots_questions_are_shown": 15,
+}
+OTHERS = 60
 CMDLINE = "quiet console=ttyS0,115200 console=tty0"
 
 
@@ -922,10 +939,10 @@ def prepare():
     for part in parts:
         digest.update(part.read_bytes())
     digest.update("".join(inspect.getsource(f) for f in [install, greeter]).encode())
-    image = STATE / f"boot-{digest.hexdigest()[:16]}.qcow2"
+    image = STATE / f"boot-{CHECKOUT}-{digest.hexdigest()[:16]}.qcow2"
     if image.exists():
         return image
-    for old in STATE.glob("boot-*.qcow2"):
+    for old in STATE.glob(f"boot-{CHECKOUT}-*.qcow2"):
         old.unlink()
     with VM("boot-base") as vm:
         install(vm)
@@ -960,14 +977,27 @@ def run_test(image, function, options):
     return error
 
 
+def share(some, parts):
+    """In as many parts, which take about as long as each other."""
+    found = [[] for _ in range(parts)]
+
+    def seconds(tests):
+        return sum(SECONDS.get(function.__name__, OTHERS) for function, _ in tests)
+
+    # The long ones first, also within each: one that starts last is what everything else waits for
+    for test in sorted(some, key=lambda test: -seconds([test])):
+        min(found, key=seconds).append(test)
+    return found
+
+
 def main(wanted):
     chosen = [t for t in TESTS if not wanted or any(w in t[0].__name__ for w in wanted)]
     part, parts = map(int, (os.environ.get("GREETLOCK_PART") or "1/1").split("/"))
-    chosen = chosen[part - 1::parts]
+    chosen = share(chosen, parts)[part - 1]
     FILMS.mkdir(parents=True, exist_ok=True)
     image = prepare()
     log("prepared")
-    with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("GREETLOCK_JOBS", "3"))) as pool:
+    with concurrent.futures.ThreadPoolExecutor(jobs()) as pool:
         failed = [e for e in pool.map(lambda t: run_test(image, *t), chosen) if e]
     if failed or not chosen:
         sys.exit(f"{len(failed)} of {len(chosen)} failed")
