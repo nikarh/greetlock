@@ -24,6 +24,7 @@ BINARY = os.environ.get("GREETLOCK_BINARY", ROOT / "target/debug/greetlock")
 # How many seconds the long ones take in CI. Only for sharing them out: a wrong one costs time, nothing else
 SECONDS = {
     "wrong_passwords_elsewhere_count": 64,
+    "pam_asks_for_a_code": 50,
     "back_to_the_lock_screen_if_no_login_screen_comes": 52,
     "only_answers_are_counted": 51,
     "there_is_a_way_out_of_a_kept_picture": 34,
