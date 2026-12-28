@@ -1,4 +1,4 @@
-"""The boot splash: every test boots a virtual machine of its own and looks at its screen from outside.
+"""The boot splash: every test restarts a virtual machine of its own and looks at its screen from outside.
 
     python3 -B e2e/boot.py            all of them, several at once
     python3 -B e2e/boot.py wrong tpm  those with this in their name
@@ -10,8 +10,6 @@ GREETLOCK_PART (1/2 for one half of them).
 
 import concurrent.futures
 import contextlib
-import hashlib
-import inspect
 import os
 import shlex
 import shutil
@@ -22,7 +20,7 @@ import traceback
 from pathlib import Path
 
 from desktop import config
-from vm import CHECKOUT, STATE, VM, Failed, field, jobs, log, millimeters, share
+from vm import STATE, VM, Failed, Once, field, jobs, log, millimeters, share
 
 ROOT = Path(__file__).parent.parent
 TARGET = Path(os.environ.get("GREETLOCK_TARGET", ROOT / "target/release"))
@@ -298,15 +296,16 @@ class Film:
 TESTS = []
 
 
-def test(**options):
+def test(**hardware):
     def add(function):
-        TESTS.append((function, options))
+        # Two disks don't disturb who needs none, and so one machine is enough for most
+        TESTS.append((function, {"disks": 2} | hardware))
         return function
 
     return add
 
 
-@test(disks=1)
+@test()
 def wrong_and_right_password(vm, film):
     encrypt(vm, [PASSWORD])
     build_image(vm)
@@ -325,7 +324,7 @@ def wrong_and_right_password(vm, film):
     assert "wrong" not in vm.root("journalctl -b -o cat -u greetlock-splash")
 
 
-@test(disks=1)
+@test()
 def nothing_flickers_until_the_login_screen(vm, film):
     """From the first picture on there is only the splash and then the login screen, and the card is set up once."""
     encrypt(vm, [PASSWORD])
@@ -344,7 +343,7 @@ def nothing_flickers_until_the_login_screen(vm, film):
     assert "disabling [CRTC" not in kernel, "the screen was turned off"
 
 
-@test(disks=1)
+@test()
 def the_theme_dusk(vm, film):
     """Its background is the same from the splash to the login screen, pixel by pixel."""
     vm.write("/etc/greetlock/config.toml", config("dusk"))
@@ -383,7 +382,7 @@ def the_theme_dusk(vm, film):
     assert len(pictures) > 2 and len(seen) == 1, f"{len(seen)} backgrounds in {len(pictures)} pictures"
 
 
-@test(disks=1)
+@test()
 def an_image_of_dracut(vm, film):
     encrypt(vm, [PASSWORD])
     vm.root("dracut --force --quiet --add crypt /boot/initramfs-linux.img $(uname -r)", timeout=120)
@@ -394,7 +393,7 @@ def an_image_of_dracut(vm, film):
     vm.wait_for("test -b /dev/mapper/secret0")
 
 
-@test(disks=1)
+@test()
 def the_bar_knows_the_last_boot(vm, film):
     encrypt(vm, [PASSWORD])
     slow = "[Unit]\nDescription=Something slow\nBefore=greetd.service\n"
@@ -426,7 +425,7 @@ def seal(vm):
     vm.root("sed -i 's/x-initrd.attach/tpm2-device=auto,x-initrd.attach/' /etc/crypttab")
 
 
-@test(disks=1, tpm=True)
+@test(tpm=True)
 def a_pin_of_the_tpm(vm, film):
     encrypt(vm, [PASSWORD])
     seal(vm)
@@ -442,7 +441,7 @@ def a_pin_of_the_tpm(vm, film):
     assert "falling back" not in log_of_unit, log_of_unit
 
 
-@test(disks=1, tpm=True)
+@test(tpm=True)
 def after_wrong_pins_the_passphrase(vm, film):
     encrypt(vm, [PASSWORD])
     seal(vm)
@@ -462,7 +461,7 @@ def after_wrong_pins_the_passphrase(vm, film):
     vm.wait_for("test -b /dev/mapper/secret0")
 
 
-@test(disks=2)
+@test()
 def two_disks(vm, film):
     encrypt(vm, [PASSWORD, PASSWORD + "2"])
     build_image(vm)
@@ -479,7 +478,7 @@ def two_disks(vm, film):
     vm.wait_for("test -b /dev/mapper/secret0 && test -b /dev/mapper/secret1")
 
 
-@test(disks=1)
+@test()
 def a_crash_leaves_the_console(vm, film):
     encrypt(vm, [PASSWORD])
     unit(vm, "crash.service", "[Unit]\nDefaultDependencies=no\nAfter=greetlock-splash.service\n"
@@ -496,7 +495,7 @@ def a_crash_leaves_the_console(vm, film):
     vm.wait_for("test -b /dev/mapper/secret0")
 
 
-@test(disks=1)
+@test()
 def a_hang_leaves_the_console(vm, film):
     """The watchdog of systemd ends a splash that doesn't answer."""
     encrypt(vm, [PASSWORD])
@@ -512,7 +511,7 @@ def a_hang_leaves_the_console(vm, film):
     film.until(is_login, 40, "the login screen")
 
 
-@test(disks=1, cards=())
+@test(cards=())
 def without_a_display_the_console_asks(vm, film):
     """Nobody would see the question of the splash."""
     encrypt(vm, [PASSWORD])
@@ -527,7 +526,7 @@ def without_a_display_the_console_asks(vm, film):
         time.sleep(0.5)
 
 
-@test(disks=1)
+@test()
 def the_console_can_ask_as_well(vm, film):
     vm.write("/etc/greetlock/config.toml", config() + '\n[splash]\nconsole_prompt = "always"\n')
     encrypt(vm, [PASSWORD])
@@ -539,7 +538,7 @@ def the_console_can_ask_as_well(vm, film):
     film.until(is_login, 40, "the login screen")
 
 
-@test(disks=1)
+@test()
 def without_a_splash(vm, film):
     encrypt(vm, [PASSWORD])
     build_image(vm)
@@ -690,7 +689,7 @@ def late_driver(vm):
     build_image(vm)
 
 
-@test(disks=1, cards=("VGA",))
+@test(cards=("VGA",))
 def the_driver_replaces_the_firmware(vm, film):
     """In the middle of the password. What was typed stays."""
     vm.root("sed -i 's/gfxpayload=keep/gfxpayload=1280x800x32/' /boot/grub/grub.cfg")
@@ -708,7 +707,7 @@ def the_driver_replaces_the_firmware(vm, film):
     assert displays.count("1280x800") == 2, displays
 
 
-@test(disks=1, cards=("VGA",))
+@test(cards=("VGA",))
 def nothing_changes_its_size_with_the_driver(vm, film):
     """The firmware's picture says nothing about the size of the display, but the image knows it. The field of 500 is 10 cm
     wide from the first picture to the login screen."""
@@ -730,7 +729,7 @@ def nothing_changes_its_size_with_the_driver(vm, film):
     assert all(abs(width - expected) <= 2 for width in [first, second, third]), (first, second, third, expected, displays)
 
 
-@test(disks=1, cards=("VGA",))
+@test(cards=("VGA",))
 def there_is_no_display_at_first(vm, film):
     late_driver(vm)
     film.restart()
@@ -739,7 +738,7 @@ def there_is_no_display_at_first(vm, film):
     handed_over(vm)
 
 
-@test(disks=1, cards=("virtio-gpu-pci", "virtio-gpu-pci"))
+@test(cards=("virtio-gpu-pci", "virtio-gpu-pci"))
 def two_cards(vm, film):
     encrypt(vm, [PASSWORD])
     build_image(vm)
@@ -752,7 +751,7 @@ def two_cards(vm, film):
     film.pictures.append((99, second))
 
 
-@test(disks=1)
+@test()
 def a_panel_on_its_side(vm, film):
     encrypt(vm, [PASSWORD])
     kernel_options(vm, "video=Virtual-1:panel_orientation=left_side_up")
@@ -937,7 +936,7 @@ def ctrl_alt_del_does_what_systemd_is_told(vm, film):
     film.until(lambda _: "RESET" in vm.events, 40, "the restart")
 
 
-@test(disks=1)
+@test()
 def ctrl_alt_del_restarts_at_the_question(vm, film):
     encrypt(vm, [PASSWORD])
     build_image(vm)
@@ -980,34 +979,24 @@ def a_broken_initramfs_leads_to_the_shell(vm, film):
     film.during(3)
 
 
-def prepare():
-    """What all tests start from. Made again when something in it changes."""
-    digest = hashlib.sha256()
-    parts = [TARGET / "greetlock", TARGET / "greetlock-splash", Path(__file__).with_name("vm.py")]
-    parts += sorted(p for p in (ROOT / "dist").rglob("*") if p.is_file())
-    for part in parts:
-        digest.update(part.read_bytes())
-    digest.update("".join(inspect.getsource(f) for f in [install, greeter]).encode())
-    image = STATE / f"boot-{CHECKOUT}-{digest.hexdigest()[:16]}.qcow2"
-    if image.exists():
-        return image
-    for old in STATE.glob(f"boot-{CHECKOUT}-*.qcow2"):
-        old.unlink()
-    with VM("boot-base") as vm:
+@Once
+def installed(hardware):
+    """What all tests with this hardware start from: a machine that runs."""
+    name = "".join(c if c.isalnum() else "-" for c in str(hardware))
+    with VM(f"boot-base{name}", saves=True, **dict(hardware)) as vm:
         install(vm)
         greeter(vm)
-        vm.root("fstrim -a; systemctl poweroff", check=False)
-        vm.process.wait(60)
-        os.rename(vm.disk, image)
-    return image
+        return vm.save()
 
 
-def run_test(image, function, options):
+def run_test(function, options):
     name = function.__name__
     started = time.monotonic()
     film = None
     try:
-        with VM(f"boot-{name[:24]}", backing=image, **options) as vm:
+        start = installed(tuple(options.items()))
+        started = time.monotonic()
+        with VM(f"boot-{name}", start=start) as vm:
             film = Film(vm)
             try:
                 function(vm, film)
@@ -1030,10 +1019,8 @@ def main(wanted):
     chosen = [t for t in TESTS if not wanted or any(w in t[0].__name__ for w in wanted)]
     chosen = share(chosen, lambda test: SECONDS.get(test[0].__name__, OTHERS))
     FILMS.mkdir(parents=True, exist_ok=True)
-    image = prepare()
-    log("prepared")
     with concurrent.futures.ThreadPoolExecutor(jobs()) as pool:
-        failed = [e for e in pool.map(lambda t: run_test(image, *t), chosen) if e]
+        failed = [e for e in pool.map(lambda t: run_test(*t), chosen) if e]
     if failed or not chosen:
         sys.exit(f"{len(failed)} of {len(chosen)} failed")
 

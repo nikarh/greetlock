@@ -331,10 +331,7 @@ def switch(vm):
 
 
 def film_boot():
-    image = boot.prepare()
-    with VM("demo-boot", backing=image, disks=1, cpus=4, cards=CARDS) as vm:
-        # The splash is there already
-        desktop.install(vm, boot.TARGET / "greetlock")
+    with VM("demo-boot", start=boot.installed((("disks", 1), ("cpus", 4), ("cards", CARDS)))) as vm:
         dress(vm)
         vm.write("/etc/greetlock/config.toml", config("dusk"))
         start(vm)

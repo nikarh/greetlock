@@ -1994,7 +1994,7 @@ def switches_there_and_back(d):
     d.vm.press("down")
     d.vm.press("ret")
     wait_for_switch(d, away=True)
-    d.wait_for_color(BACKGROUND)
+    d.wait(boot.is_login, 20, "there is no login screen")
     d.assert_locked()
     # The login screen knows who was asked for
     d.enter("alice-pass")
@@ -2020,6 +2020,7 @@ def switches_there_and_back(d):
     d.vm.press("down")
     d.vm.press("ret")
     wait_for_switch(d, away=True)
+    d.wait(boot.is_login, 20, "there is no login screen")
     d.unlock("bob")
     count = d.vm.root("pgrep -u bob -x sway | wc -l")
     expect(count == "1", f"bob has {count} desktops")
@@ -2096,7 +2097,7 @@ def only_the_picture_of_a_locked_session_stays(d):
         d.run(f"systemctl --no-ask-password --no-block start greetlock-greeter@{session}:bob.service")
         wait_for_switch(d, away=True)
         d.assert_locked()
-        d.wait_for_color(BACKGROUND)
+        d.wait(boot.is_login, 20, "there is no login screen")
         owners = shown()
     expect(owners == ["sway", CONSOLE, "greetlock"], f"the desktop may have stayed: {owners}")
 
@@ -2230,7 +2231,7 @@ def escape_goes_back(d):
     d.vm.press("down")
     d.vm.press("ret")
     wait_for_switch(d, away=True)
-    d.wait_for_color(BACKGROUND)
+    d.wait(boot.is_login, 20, "there is no login screen")
     time.sleep(1)
     d.vm.press("esc")
     wait_for_switch(d, away=False)
@@ -2245,7 +2246,7 @@ def no_console_before_the_session_of_somebody_else(d):
     d.vm.press("down")
     d.vm.press("ret")
     wait_for_switch(d, away=True)
-    d.wait_for_color(BACKGROUND)
+    d.wait(boot.is_login, 20, "there is no login screen")
     time.sleep(1)
     with watched(d) as shown:
         d.unlock("bob")
@@ -2260,7 +2261,7 @@ def escape_does_not_open_an_unlocked_session(d):
     d.vm.press("down")
     d.vm.press("ret")
     wait_for_switch(d, away=True)
-    d.wait_for_color(BACKGROUND)
+    d.wait(boot.is_login, 20, "there is no login screen")
     # alice came back in the meantime, and left without locking
     d.run("busctl call org.freedesktop.login1 /org/freedesktop/login1/session/auto org.freedesktop.login1.Session "
           "SetLockedHint b false")
@@ -2315,7 +2316,7 @@ def only_one_login_screen_waits(d):
     units = [f"greetlock-greeter@{session}:{user}.service" for user in ["alice", "bob", "carol"]]
     d.run(" & ".join(f"systemctl --no-ask-password start {unit}" for unit in units) + " & wait", check=False, timeout=60)
     wait_for_switch(d, away=True)
-    d.wait_for_color(BACKGROUND)
+    d.wait(boot.is_login, 20, "there is no login screen")
     time.sleep(2)
     running = d.vm.root("pgrep -fc '^/usr/bin/greetd --config /run/greetlock-greeter'")
     expect(running == "1", f"{running} login screens were started")
@@ -2328,13 +2329,14 @@ def only_one_login_screen_waits(d):
     d.vm.press("down")
     d.vm.press("ret")
     wait_for_switch(d, away=True)
+    d.wait(boot.is_login, 20, "there is no login screen")
     d.unlock("bob")
     d.wait_for_agent("bob")
     d.vm.root(f"loginctl activate {session}")
     wait_for_switch(d, away=False)
     d.run(f"systemctl --no-ask-password start greetlock-greeter@{session}:carol.service")
     wait_for_switch(d, away=True)
-    d.wait_for_color(BACKGROUND)
+    d.wait(boot.is_login, 20, "there is no login screen")
     d.unlock("carol")
     d.wait_for_agent("carol")
 
