@@ -164,14 +164,17 @@ impl App {
         self.core.stay_on();
     }
 
-    /// Nobody can see anything. Not if the compositor didn't turn off any of them.
+    /// Nobody could see anything when what comes now was pressed: the compositor has said of all displays that they are
+    /// off. Until then a key was pressed in front of the picture, however late it gets here.
     pub fn is_dark(&self) -> bool {
-        let refused = |output: &super::Output| {
-            let power = output.power.as_ref();
-            power.is_some_and(|power| power.state == State::Refused)
-        };
+        let mut powers = self.outputs.iter().filter_map(|o| o.power.as_ref());
         self.core.displays.are_off()
-            && (self.outputs.is_empty() || !self.outputs.iter().all(refused))
+            && !powers.any(|power| {
+                matches!(
+                    power.state,
+                    State::Darkening | State::Asked | State::Refused
+                )
+            })
     }
 
     /// The compositor drew a frame, so this display is on.

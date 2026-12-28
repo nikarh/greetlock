@@ -243,6 +243,8 @@ them off or on has nothing to do with the lock. They go off only once every disp
   counts from the first frame on: compositors that do so for a key pass the key on before that, and it isn't typed.
 - Some displays say that they are unplugged when they are turned off, and come back. One that was there before stays off, any
   other one turns all of them on.
+- A key isn't typed once the compositor has said that all displays are off. One that comes after greetlock asked for that,
+  but before the answer, was pressed in front of the picture.
 - The pointer has to be somewhere else for a movement: compositors also say where it is when something below it changes.
 - With both times `0` none of this happens, and greetlock doesn't even ask how a display is: another program may do it. Only
   when a finger unlocks the screen, all displays that are off are turned on if none is on (`App::light_if_dark`).

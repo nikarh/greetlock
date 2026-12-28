@@ -2240,6 +2240,24 @@ def displays_that_go_when_they_are_turned_off(d):
     d.unlock()
 
 
+@test("rest", keeps_clean=False)
+def keys_from_before_it_was_off_are_typed(d):
+    """The compositor is slow, and passes them on when greetlock already wants the display to be off."""
+    goes_off(d)
+    d.lock()
+    time.sleep(1)
+    d.vm.type("alice-pa")
+    d.vm.root("pkill -STOP -x sway")
+    d.vm.type("ss")
+    time.sleep(4)
+    d.vm.root("pkill -CONT -x sway")
+    time.sleep(0.5)
+    d.vm.press("ret")
+    d.wait_for_desktop()
+    said = d.vm.root("journalctl -b -t greetlock -o cat | grep -c 'while Darkening'")
+    expect(said != "0", "it never wanted to turn the display off, so this shows nothing")
+
+
 @test("rest", keeps_clean=False, prepare=with_frames())
 def leaves_the_displays_to_others(d):
     """With both times 0 another program turns them off and on, and greetlock doesn't even ask how they are. Only a finger
