@@ -121,8 +121,8 @@ jobs:
       matrix:
         include:
           # About the same time for each
-          - { part: lock, groups: lock/ process/ service/ bus/ shader/ }
-          - { part: security, groups: security/ auth/ users/ robust/ dusk/ disk/ }
+          - { part: lock, groups: lock/ process/ service/ shader/ }
+          - { part: security, groups: security/ auth/ users/ bus/ robust/ dusk/ disk/ }
           - { part: others, groups: greeter/ rest/ }
           # The boot splash has a program of its own, e2e/boot.py
           - { part: boot 1, groups: "", boot: 1/2 }

@@ -2682,6 +2682,9 @@ def nothing_happens_once_it_has_turned_the_display_off(d):
     wait_until_lit(d)
     _, frames, runs = at_rest(d, 2)
     expect(frames > 8 and runs >= 1, f"it doesn't go on: {frames} frames, {runs} commands")
+    # It may be off again by now, and then the first key only turns it on
+    d.vm.press("esc")
+    wait_until_lit(d)
     d.unlock()
 
 

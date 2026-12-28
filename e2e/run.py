@@ -37,6 +37,18 @@ SECONDS = {
     "the_display_goes_off": 36,
     "its_display_goes_off": 35,
     "a_restarted_service_goes_on_locking": 30,
+    "no_request_of_logind_is_lost": 26,
+    "a_background_can_always_move": 25,
+    "its_display_comes_back": 25,
+    "a_reader_in_the_list_of_pam": 25,
+    "a_background_moves_without_the_battery": 21,
+    "others_turn_displays_on_as_well": 19,
+    "the_battery_has_a_time_of_its_own": 18,
+    "standby_knows_the_battery": 18,
+    "another_one_takes_over_after_a_crash": 18,
+    "the_lights_of_dusk_start_as_the_picture": 17,
+    "a_broken_shader_locks_as_well": 17,
+    "outputs_come_and_go": 17,
 }
 OTHERS = 10
 # Of a virtual machine, as long as there is more than one test for it. Each takes a quarter of a minute to start
