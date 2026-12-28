@@ -16,6 +16,7 @@ the VM: a test sees and does what a person in front of the machine would, whatev
 import collections
 import contextlib
 import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -189,20 +190,24 @@ class Screen:
         i = (y * self.width + x) * 3
         return tuple(self.pixels[i : i + 3])
 
+    @functools.cached_property
+    def colors(self):
+        """How many pixels there are of each color."""
+        size, found = self.width * 3, collections.Counter()
+        # Python is slow for a million pixels, but most lines are the same as others, and many have only one color
+        for line, times in collections.Counter(self.pixels[i : i + size] for i in range(0, len(self.pixels), size)).items():
+            if line == line[:3] * self.width:
+                found[tuple(line[:3])] += self.width * times
+            else:
+                for color, count in collections.Counter(zip(line[0::3], line[1::3], line[2::3])).items():
+                    found[color] += count * times
+        return found
+
     def count(self, color, tolerance=0):
         """How many pixels have this color."""
         if tolerance == 0:
-            wanted, count, i = bytes(color), 0, self.pixels.find(bytes(color))
-            while i != -1:
-                if i % 3 == 0:
-                    count += 1
-                    i = self.pixels.find(wanted, i + 3)
-                else:
-                    i = self.pixels.find(wanted, i + 1)
-            return count
-        # Python is too slow for a million pixels, but most of them are the same as others
-        colors = collections.Counter(self.pixels[i : i + 3] for i in range(0, len(self.pixels), 3))
-        return sum(n for c, n in colors.items() if all(abs(a - b) <= tolerance for a, b in zip(c, color)))
+            return self.colors[tuple(color)]
+        return sum(n for c, n in self.colors.items() if all(abs(a - b) <= tolerance for a, b in zip(c, color)))
 
 
 class VM:
