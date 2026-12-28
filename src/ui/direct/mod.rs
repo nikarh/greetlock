@@ -475,7 +475,7 @@ impl Direct {
         if std::mem::take(&mut self.core.stale) {
             self.redraw_screens();
         }
-        let (opacity, fading) = (self.core.opacity(now), self.core.is_fading());
+        let (opacity, fading) = (self.core.opacity(now), self.core.is_fading(now));
         let mut number = 0;
         for card in &mut self.cards.cards {
             for index in 0..card.screens.len() {

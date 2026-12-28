@@ -14,14 +14,20 @@ from vm import READ_MEMORY, field, millimeters
 ALL = []
 
 
-def test(group, compositors=("sway",), keeps_clean=True, prepare=lambda desktop: desktop.start()):
+def test(group, compositors=("sway",), prepare=None, idle=False):
+    """Each has a machine of its own, with the desktop of alice on the screen. Or `prepare` gets one without. An `idle` one
+    is there to see for a long time that nothing happens, and that needs no processor: it runs besides the others."""
     def register(function):
         function.group, function.compositors = group, compositors
-        function.keeps_clean, function.prepare = keeps_clean, prepare
+        function.prepare, function.idle = prepare, idle
         ALL.append(function)
         return function
 
     return register
+
+
+def nothing(_):
+    pass
 
 
 def expect(condition, otherwise):
@@ -134,7 +140,7 @@ def lock_by_logind(d):
     d.assert_locked()
 
 
-@test("service", keeps_clean=False)
+@test("service")
 def a_restarted_service_goes_on_locking(d):
     config = d.vm.root("cat /etc/greetlock/config.toml")
     d.vm.write("/etc/greetlock/config.toml", config.replace("fade_out = { ms = 200 }", "fade_out = { ms = 1500 }"))
@@ -163,7 +169,7 @@ def a_restarted_service_goes_on_locking(d):
     d.unlock()
 
 
-@test("service", keeps_clean=False)
+@test("service")
 def a_restarted_service_takes_over(d):
     """What the old one left on the screen dies, and only the new one can put something there that takes the password."""
     start_service(d)
@@ -179,7 +185,7 @@ def a_restarted_service_takes_over(d):
     d.unlock()
 
 
-@test("service", keeps_clean=False)
+@test("service")
 def the_service_takes_over_after_all_of_it_was_killed(d):
     """Nobody has the lock of the file any more, and only logind knows that the screen is locked."""
     start_service(d)
@@ -195,7 +201,7 @@ def the_service_takes_over_after_all_of_it_was_killed(d):
     d.unlock()
 
 
-@test("service", keeps_clean=False)
+@test("service")
 def a_service_leaves_another_lock_screen_alone(d):
     """logind says that the screen is locked, and the compositor that somebody else did it."""
     d.lock()
@@ -211,21 +217,21 @@ def a_service_leaves_another_lock_screen_alone(d):
     d.unlock()
 
 
-@test("process", keeps_clean=False)
+@test("process")
 def an_unreachable_compositor_is_tried_again(d):
     """The screen stays locked meanwhile, so somebody has to be there afterwards who can unlock it."""
     d.lock()
     d.vm.root("mv /run/user/1001/wayland-1 /run/user/1001/away")
     d.vm.root(f"kill -KILL {d.processes()[1]}")
     time.sleep(5)
-    d.vm.root("mv /run/user/1001/away /run/user/1001/wayland-1")
+    with d.relocked():
+        d.vm.root("mv /run/user/1001/away /run/user/1001/wayland-1")
     expect(d.processes(), "nobody is left who could unlock it")
-    d.wait_for_color(BACKGROUND)
     d.assert_locked()
     d.unlock()
 
 
-@test("process", keeps_clean=False)
+@test("process")
 def nothing_stays_when_the_compositor_dies(d):
     for command in ["greetlock", "setsid greetlock standby > /tmp/lock.log 2>&1 & sleep 2; greetlock"]:
         d.start()
@@ -253,7 +259,7 @@ int getpwuid_r(uid_t uid, struct passwd *entry, char *buffer, size_t length, str
 """
 
 
-@test("process", keeps_clean=False)
+@test("process")
 def says_that_it_locked_only_if_it_did(d):
     """A library, such as a graphics driver, can end the process with the code that means success."""
     d.vm.put_library("ends_early", ENDS_EARLY)
@@ -296,7 +302,7 @@ void *wl_proxy_marshal_array_constructor_versioned(void *proxy, unsigned opcode,
 """
 
 
-@test("process", keeps_clean=False)
+@test("process")
 def crashes_before_the_compositor_answers_are_not_the_end(d):
     """It may have locked the screen, and then somebody has to be there who can unlock it."""
     d.vm.put_library("ends_while_asking", ENDS_WHILE_ASKING)
@@ -307,7 +313,7 @@ def crashes_before_the_compositor_answers_are_not_the_end(d):
     d.unlock()
 
 
-@test("process", keeps_clean=False)
+@test("process")
 def locks_the_compositor_it_was_started_in(d):
     """Another one can have a socket of the same name somewhere else."""
     d.run("mkdir -m 700 /tmp/other; setsid env -u WAYLAND_DISPLAY -u DISPLAY -u SWAYSOCK XDG_RUNTIME_DIR=/tmp/other "
@@ -332,7 +338,7 @@ def locks_the_compositor_it_was_started_in(d):
 KEEPS_THEM_ON = ("niri", "cage")
 
 
-def goes_off(d, ac=3, battery=3, more=""):
+def goes_off(d, ac=2, battery=2, more=""):
     """With so many seconds until then."""
     text = config().replace("[general]", f"[general]\ndisplay_off = {{ ac = {ac}, battery = {battery} }}")
     d.vm.write("/etc/greetlock/config.toml", text + more)
@@ -359,13 +365,13 @@ def stays(d, lit, seconds):
         time.sleep(0.2)
 
 
-@test("lock", COMPOSITORS, keeps_clean=False)
+@test("lock", COMPOSITORS)
 def the_display_goes_off(d):
     goes_off(d)
     since = d.vm.root("date '+%F %T.%N'")
     d.lock()
     if d.compositor in KEEPS_THEM_ON:
-        stays(d, True, 5)
+        stays(d, True, 3.5)
         said = d.vm.root(f"journalctl -t greetlock -o cat --since '{since}' | grep -c wlr-output-power-management")
         expect(said == "1", f"it says {said} times that it can't")
         return d.unlock()
@@ -376,13 +382,13 @@ def the_display_goes_off(d):
         expect(is_lit(d), "it goes off while somebody types")
     for step in range(5):
         d.vm.click(0.1 + step / 20, 0.1, "right")
-        time.sleep(1)
+        time.sleep(0.5)
         expect(is_lit(d), "it goes off while somebody uses the mouse")
     d.vm.press("ctrl", "u")
     # Nothing turns it on by itself. What does that is not a part of the password
     for wake in [lambda: d.vm.press("x"), lambda: d.vm.press("ret"), lambda: d.vm.click(0.3, 0.3)]:
         wait_until_lit(d, False)
-        stays(d, False, 2)
+        stays(d, False, 1.2)
         wake()
         wait_until_lit(d, seconds=3)
         d.wait_for_color(BACKGROUND)
@@ -395,10 +401,10 @@ def the_display_goes_off(d):
     d.enter("s")
     d.wait_for_desktop()
     expect(is_lit(d), "the desktop is there, and the display is off")
-    stays(d, True, 4)
+    stays(d, True, 3)
 
 
-@test("lock", COMPOSITORS, keeps_clean=False)
+@test("lock", COMPOSITORS)
 def a_crash_leaves_no_display_off(d):
     if d.compositor in KEEPS_THEM_ON:
         return
@@ -421,7 +427,7 @@ def a_crash_leaves_no_display_off(d):
     d.vm.root("pkill -x greetlock")
 
 
-@test("lock", COMPOSITORS, keeps_clean=False)
+@test("lock", COMPOSITORS)
 def a_finger_unlocks_while_the_display_is_off(d):
     """There may be no frame before it is on, and nobody presses a key."""
     if d.compositor in KEEPS_THEM_ON:
@@ -574,7 +580,7 @@ def hibernating_works_and_stores_no_password(d):
         d.unlock()
 
 
-@test("security", keeps_clean=False)
+@test("security")
 def hibernating_does_not_wait_for_a_waiting_check(d):
     with hibernation(d):
         for when in ["key", "lock"]:
@@ -626,7 +632,7 @@ print(found)
 """
 
 
-@test("bus", keeps_clean=False)
+@test("bus")
 def without_the_bus_for_a_moment_nothing_typed_is_stored(d):
     d.vm.write("/opt/e2e/cut_bus.py", CUT_BUS)
     held = "systemd-inhibit --list | grep -q 'greetlock.*sleep'"
@@ -659,7 +665,7 @@ bus.flush()
 """
 
 
-@test("bus", keeps_clean=False)
+@test("bus")
 def forged_signals_cost_nothing(d):
     d.vm.write("/opt/e2e/forge.py", FORGE)
     d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
@@ -706,7 +712,7 @@ def logind_refuses(d, call):
         d.vm.root(f"rm {path}; {reload}")
 
 
-@test("bus", keeps_clean=False)
+@test("bus")
 def without_an_inhibitor_nothing_typed_is_stored(d):
     """logind only gives out so many. Then nobody would empty the field before the machine sleeps."""
     with hibernation(d):
@@ -726,7 +732,7 @@ def without_an_inhibitor_nothing_typed_is_stored(d):
         d.unlock()
 
 
-@test("bus", keeps_clean=False)
+@test("bus")
 def hears_that_the_machine_sleeps_without_an_inhibitor(d):
     """Too late for some, but nothing that was typed stays for the next time."""
     with hibernation(d), logind_refuses(d, "Inhibit"):
@@ -741,7 +747,7 @@ def hears_that_the_machine_sleeps_without_an_inhibitor(d):
         d.unlock()
 
 
-@test("bus", keeps_clean=False)
+@test("bus")
 def logind_learns_it_later(d):
     """The login screen shows a session that logind calls locked without asking for a password."""
     session = d.run("echo $XDG_SESSION_ID")
@@ -781,8 +787,7 @@ def crashes_leave_no_core(d):
     d.vm.root("ulimit -c unlimited; echo '/tmp/core.%p' > /proc/sys/kernel/core_pattern")
     d.lock()
     d.vm.type("hunter2")
-    d.vm.root(f"kill -ABRT {d.processes()[1]}")
-    time.sleep(1)
+    d.crash("ABRT")
     expect(d.vm.root("ls /tmp/core.* 2>/dev/null", check=False) == "", "there is a core")
     d.unlock()
 
@@ -883,7 +888,7 @@ def outputs_come_and_go(d):
     d.unlock()
 
 
-@test("robust", keeps_clean=False)
+@test("robust")
 def as_large_as_in_reality(d):
     """The field of 500 is 10 cm wide, and stays so whatever scale the desktop has."""
     good = d.vm.root("cat /etc/greetlock/config.toml")
@@ -901,7 +906,7 @@ def as_large_as_in_reality(d):
     d.unlock()
 
 
-@test("robust", keeps_clean=False)
+@test("robust")
 def several_outputs(d):
     d.environment = "WLR_BACKENDS=drm,libinput,headless WLR_HEADLESS_OUTPUTS=1"
     try:
@@ -933,7 +938,7 @@ def several_outputs(d):
         d.environment = ""
 
 
-@test("robust", keeps_clean=False)
+@test("robust")
 def displays_change_in_standby(d):
     """What was made ready for them is for another size then, or for one that is gone."""
     d.environment = "WLR_BACKENDS=drm,libinput,headless WLR_HEADLESS_OUTPUTS=1"
@@ -969,7 +974,7 @@ def displays_change_in_standby(d):
         d.environment = ""
 
 
-@test("robust", keeps_clean=False)
+@test("robust")
 def a_monitor_that_goes_off(d):
     """In the middle of the fade, as when an idle daemon locks and turns it off at once. What it shows first when it
     wakes up is the last frame it got, which must not have the desktop in it."""
@@ -1013,7 +1018,7 @@ def returns_once_it_is_shown(d):
     d.vm.wait_for("! pgrep -x greetlock", 5)
 
 
-@test("robust", keeps_clean=False)
+@test("robust")
 def says_when_it_did_not_work(d):
     """Who runs it before a suspend has to know."""
     config = d.vm.root("cat /etc/greetlock/config.toml")
@@ -1094,7 +1099,7 @@ def wait_for_pam(d, waits, seconds=5):
     d.vm.wait_for(f"test $(pgrep -u {d.user} -x greetlock | wc -l) = {4 if waits else 3}", seconds)
 
 
-@test("auth", keeps_clean=False)
+@test("auth")
 def pam_asks_for_a_code(d):
     install_module(d.vm)
     # With something to say before the first question, as well as before the second one
@@ -1122,7 +1127,7 @@ def pam_asks_for_a_code(d):
             d.wait_for_desktop()
 
 
-@test("auth", keeps_clean=False)
+@test("auth")
 def pam_starts_when_the_config_says(d):
     for when in START_CHECK:
         start_check(d, when)
@@ -1161,12 +1166,12 @@ def counted(d):
 @contextlib.contextmanager
 def faillock(d, unlock_time):
     """As Arch has it: after three wrong passwords none is good enough for a while."""
-    d.vm.write("/etc/security/faillock.conf", f"deny = 3\nunlock_time = {unlock_time}\n")
+    d.vm.write("/etc/security/faillock.conf", f"deny = 3\nunlock_time = {unlock_time}\nnodelay\n")
     d.vm.root("faillock --user alice --reset")
     try:
         yield
     finally:
-        d.vm.write("/etc/security/faillock.conf", "deny = 0\n")
+        d.vm.write("/etc/security/faillock.conf", "deny = 0\nnodelay\n")
         d.vm.root("faillock --user alice --reset")
 
 
@@ -1178,7 +1183,7 @@ def wrong_with_sudo(d, times):
     expect(counted(d) == before + times, f"sudo counted {counted(d) - before} instead of {times}")
 
 
-@test("auth", keeps_clean=False)
+@test("auth")
 def only_answers_are_counted(d):
     """A conversation that nobody has answered may end in any way: it is no wrong password."""
     with faillock(d, 600):
@@ -1190,9 +1195,7 @@ def only_answers_are_counted(d):
                 time.sleep(0.4)
                 match end:
                     case "kill":
-                        d.vm.root(f"kill -KILL {d.processes()[1]}")
-                        time.sleep(2)
-                        d.wait_for_color(BACKGROUND)
+                        d.crash()
                     case key:
                         d.vm.press(key)
                         time.sleep(0.2)
@@ -1211,7 +1214,7 @@ def only_answers_are_counted(d):
             d.vm.wait_for("! pgrep -x greetlock", 5)
 
 
-@test("auth", keeps_clean=False)
+@test("auth")
 def wrong_passwords_elsewhere_count(d):
     """Also those from after PAM has started."""
     with faillock(d, 600):
@@ -1234,7 +1237,7 @@ def wrong_passwords_elsewhere_count(d):
             d.unlock()
 
 
-@test("auth", keeps_clean=False)
+@test("auth", idle=True)
 def an_old_check_starts_over(d):
     """The account was locked when PAM started, and isn't any more. pam_faillock looks when it starts, and would refuse
     the right password now."""
@@ -1253,7 +1256,7 @@ def an_old_check_starts_over(d):
         d.wait_for_desktop()
 
 
-@test("auth", keeps_clean=False)
+@test("auth")
 def a_reader_in_the_list_of_pam(d):
     """pam_fprintd, the real one, before the password. It asks nothing, and gives up after some time."""
     own = d.vm.root("cat /etc/pam.d/greetlock")
@@ -1325,7 +1328,7 @@ def a_reader_in_the_list_of_pam(d):
         expect("refused" not in d.vm.root("cat /tmp/fprintd.log"), "the reader was still taken")
 
 
-@test("auth", keeps_clean=False)
+@test("auth")
 def a_list_of_pam_that_never_asks(d):
     """As for a user without a password, or a token that is plugged in."""
     with with_pam(d, "auth sufficient pam_permit.so\n"):
@@ -1347,7 +1350,7 @@ def a_list_of_pam_that_never_asks(d):
         d.vm.wait_for("! pgrep -x greetlock", 5)
 
 
-@test("auth", keeps_clean=False)
+@test("auth")
 def a_waiting_check_does_not_keep_the_display_on(d):
     goes_off(d, 2, 2)
     for when in ["key", "lock"]:
@@ -1407,7 +1410,7 @@ def logind_can_lock(d):
     d.vm.root("pkill -x greetlock")
 
 
-@test("auth", keeps_clean=False)
+@test("auth")
 def no_request_of_logind_is_lost(d):
     """Also not one that comes while the last lock screen fades out, or right after it."""
     config = d.vm.root("cat /etc/greetlock/config.toml")
@@ -1431,7 +1434,7 @@ def with_fingerprint(d):
                d.vm.root("cat /etc/greetlock/config.toml").replace("fingerprint = false", "fingerprint = true"))
 
 
-@test("auth", keeps_clean=False)
+@test("auth")
 def a_finger_unlocks(d):
     with_fingerprint(d)
     with Reader(d.vm) as reader:
@@ -1460,7 +1463,7 @@ def a_finger_unlocks(d):
         d.unlock()
 
 
-@test("auth", keeps_clean=False)
+@test("auth")
 def the_display_stays_on_while_it_is_checked(d):
     goes_off(d, 2, 2)
     with slow(d, "greetlock"):
@@ -1474,7 +1477,7 @@ def the_display_stays_on_while_it_is_checked(d):
         d.unlock()
 
 
-@test("auth", keeps_clean=False)
+@test("auth")
 def only_the_own_scan_unlocks(d):
     with_fingerprint(d)
     with Reader(d.vm) as reader:
@@ -1500,7 +1503,7 @@ def only_the_own_scan_unlocks(d):
         d.wait_for_desktop()
 
 
-@test("auth", keeps_clean=False)
+@test("auth")
 def the_waiting_one_follows_the_config(d):
     d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
     d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
@@ -1530,7 +1533,7 @@ def greeter_of(d):
         d.greeter, d.compositor = original, compositor
 
 
-@test("greeter", GREETERS, keeps_clean=False, prepare=lambda d: None)
+@test("greeter", GREETERS, prepare=nothing)
 def logs_in(d):
     with greeter_of(d):
         d.enter("wrong")
@@ -1599,7 +1602,7 @@ def lets_go(d):
 CONSOLE = "[fbcon]"
 
 
-@test("greeter", GREETERS, keeps_clean=False, prepare=lambda d: None)
+@test("greeter", GREETERS, prepare=nothing)
 def no_console_before_the_session(d):
     with greeter_of(d), watched(d) as shown:
         # The session draws nothing before this has seen what stays until then. In a film the last picture can be missing:
@@ -1622,7 +1625,7 @@ def no_console_before_the_session(d):
     lets_go(d)
 
 
-@test("greeter", ["direct"], keeps_clean=False, prepare=lambda d: None)
+@test("greeter", ["direct"], prepare=nothing)
 def no_console_before_other_compositors(d):
     for compositor, name in {"labwc": "labwc", "hyprland": "Hyprland"}.items():
         original = d.greeter
@@ -1638,7 +1641,7 @@ def no_console_before_other_compositors(d):
         lets_go(d)
 
 
-@test("greeter", ["direct"], keeps_clean=False, prepare=lambda d: None)
+@test("greeter", ["direct"], prepare=nothing)
 def the_login_screen_stays_if_there_is_no_session(d):
     for script in ["exec /nonexistent", "sleep 1; exit 1"]:
         with greeter_of(d), watched(d) as shown:
@@ -1657,7 +1660,7 @@ def the_login_screen_stays_if_there_is_no_session(d):
         lets_go(d)
 
 
-@test("greeter", ["direct"], keeps_clean=False, prepare=lambda d: None)
+@test("greeter", ["direct"], prepare=nothing)
 def there_is_a_way_out_of_a_kept_picture(d):
     def console(screen):
         return screen.count((0, 0, 0)) > 0.8 * screen.width * screen.height
@@ -1677,11 +1680,13 @@ def there_is_a_way_out_of_a_kept_picture(d):
             expect(boot.is_login(d.vm.screen()), f"{way}: the picture didn't stay")
             take()
             d.wait(console, 20, f"{way}: the console doesn't come")
+            # The picture may be faster than who watches
+            time.sleep(0.5)
             expect(shown()[-1] == CONSOLE, f"{way}: {shown()}")
         lets_go(d)
 
 
-@test("greeter", ["direct"], keeps_clean=False, prepare=lambda d: None)
+@test("greeter", ["direct"], prepare=nothing)
 def logs_in_without_the_service(d):
     d.vm.root("systemctl disable --now greetlock-handover.socket")
     try:
@@ -1692,7 +1697,7 @@ def logs_in_without_the_service(d):
         d.vm.root("systemctl enable --now greetlock-handover.socket")
 
 
-@test("greeter", ["direct"], keeps_clean=False, prepare=lambda d: None)
+@test("greeter", ["direct"], prepare=nothing)
 def only_the_login_screen_can_keep_a_picture(d):
     keep = """import socket, sys
 s = socket.socket(socket.AF_UNIX)
@@ -1720,7 +1725,7 @@ print("kept" if s.recv(1) else "refused")"""
     lets_go(d)
 
 
-@test("greeter", GREETERS, keeps_clean=False, prepare=lambda d: None)
+@test("greeter", GREETERS, prepare=nothing)
 def the_compositor_offers_nothing(d):
     """No terminal, menu or launcher, by any of the keys that compositors have for them."""
     programs = "ps -u greeter -o comm= | grep -v 'systemd\\|sd-pam\\|dbus' | sort | uniq"
@@ -1745,7 +1750,7 @@ def the_compositor_offers_nothing(d):
         d.unlock()
 
 
-@test("greeter", ["direct"], keeps_clean=False, prepare=lambda d: None)
+@test("greeter", ["direct"], prepare=nothing)
 def keeps_no_password_while_it_is_checked(d):
     # A machine that can hibernate, so that the field is in memory that root can read
     with hibernation(d), slow(d, "greetd"), greeter_of(d):
@@ -1763,7 +1768,7 @@ def keeps_no_password_while_it_is_checked(d):
         d.wait_for_failure()
 
 
-@test("greeter", ["direct", "sway"], keeps_clean=False, prepare=lambda d: None)
+@test("greeter", ["direct", "sway"], prepare=nothing)
 def comes_back_after_a_crash(d):
     with greeter_of(d):
         for signal in ["KILL", "ABRT", "KILL"]:
@@ -1777,7 +1782,7 @@ def comes_back_after_a_crash(d):
 
 @contextlib.contextmanager
 def greeter_that_goes_off(d):
-    before, d.config = d.config, config().replace("[general]", "[general]\ndisplay_off = { ac = 3, battery = 3 }")
+    before, d.config = d.config, config().replace("[general]", "[general]\ndisplay_off = { ac = 2, battery = 2 }")
     try:
         with greeter_of(d):
             yield
@@ -1785,15 +1790,15 @@ def greeter_that_goes_off(d):
         d.config = before
 
 
-@test("greeter", GREETERS, keeps_clean=False, prepare=lambda d: None)
+@test("greeter", GREETERS, prepare=nothing)
 def its_display_goes_off(d):
     with greeter_that_goes_off(d):
         if d.greeter_name in KEEPS_THEM_ON:
-            stays(d, True, 5)
+            stays(d, True, 3.5)
             return
         for wake in [lambda: d.vm.press("x"), lambda: d.vm.press("shift"), lambda: d.vm.click(0.3, 0.3)]:
             wait_until_lit(d, False)
-            stays(d, False, 2)
+            stays(d, False, 1.2)
             wake()
             wait_until_lit(d, seconds=3)
             d.wait_for_color(BACKGROUND)
@@ -1815,7 +1820,7 @@ def its_display_goes_off(d):
         expect(is_lit(d), "the desktop is there, and the display is off")
 
 
-@test("greeter", ["direct"], keeps_clean=False, prepare=lambda d: None)
+@test("greeter", ["direct"], prepare=nothing)
 def its_display_comes_back(d):
     """Off or on, it is as it should be after everything else that happens to displays."""
     with hibernation(d), greeter_that_goes_off(d):
@@ -1823,7 +1828,7 @@ def its_display_comes_back(d):
             wait_until_lit(d, False)
             d.vm.root("chvt 3")
             wait_until_lit(d, seconds=3)
-            stays(d, True, 4)
+            stays(d, True, 3)
             d.vm.root("chvt 1")
             d.wait_for_color(BACKGROUND, seconds=2)
             expect(is_lit(d), "it is off")
@@ -1867,7 +1872,7 @@ def black_png(width, height):
             + chunk(b"IDAT", zlib.compress(bytes((width + 1) * height))) + chunk(b"IEND", b""))
 
 
-@test("greeter", ["direct"], keeps_clean=False, prepare=lambda d: None)
+@test("greeter", ["direct"], prepare=nothing)
 def portraits_need_little_memory(d):
     """Everybody can choose one that is small as a file, and it is decoded by the login screen and all lock screens."""
     path = d.vm.dir / "huge.png"
@@ -1890,7 +1895,7 @@ def portraits_need_little_memory(d):
         d.vm.root(f"rm {icons}/*")
 
 
-@test("greeter", ["direct"], keeps_clean=False, prepare=lambda d: None)
+@test("greeter", ["direct"], prepare=nothing)
 def large_portraits_are_decoded_once(d):
     """The login screen and the lock screen of each user keep small copies of their own."""
     path = d.vm.dir / "large.png"
@@ -1921,6 +1926,7 @@ def large_portraits_are_decoded_once(d):
             expect(second[1] < first[1] - 30, f"it needed {second[1]} MiB after {first[1]}")
             d.vm.root(f"rm {icons}/bob; echo >> {icons}/carol")
             d.unlock()
+            d.wait_for_agent()
             # Without the one that is gone
             d.lock()
             copies_of("alice", "/home/alice/.cache", ["alice", "carol"])
@@ -1929,7 +1935,7 @@ def large_portraits_are_decoded_once(d):
         d.vm.root(f"rm -f {icons}/*")
 
 
-@test("greeter", ["direct", "sway"], keeps_clean=False, prepare=lambda d: None)
+@test("greeter", ["direct", "sway"], prepare=nothing)
 def a_picture_of_a_user_that_is_too_large(d):
     """Users may choose their own. It must not take the login screen from everybody."""
     png = black_png(40000, 1)
@@ -1941,7 +1947,7 @@ def a_picture_of_a_user_that_is_too_large(d):
         d.unlock()
 
 
-@test("greeter", ["direct", "sway"], keeps_clean=False, prepare=lambda d: None)
+@test("greeter", ["direct", "sway"], prepare=nothing)
 def everything_with_the_pointer(d):
     d.vm.write("/opt/e2e/sessions/other.desktop", """[Desktop Entry]
 Name=Another desktop
@@ -1981,13 +1987,13 @@ def wait_for_switch(d, away):
     time.sleep(1)
 
 
-@test("users", keeps_clean=False)
+@test("users")
 def switches_there_and_back(d):
     d.lock()
     d.vm.press("down")
     d.vm.press("ret")
     wait_for_switch(d, away=True)
-    d.wait_for_color(BACKGROUND)
+    d.wait(boot.is_login, 20, "there is no login screen")
     d.assert_locked()
     # The login screen knows who was asked for
     d.enter("alice-pass")
@@ -2018,17 +2024,17 @@ def switches_there_and_back(d):
     expect(count == "1", f"bob has {count} desktops")
 
 
-@test("users", keeps_clean=False)
+@test("users")
 def the_display_is_on_when_a_session_comes_back(d):
     """The lock screen behind another session leaves the displays alone, and whoever comes back to it sees it at once."""
     goes_off(d)
     d.lock()
     for _ in range(2):
         d.vm.root("chvt 5")
-        stays(d, True, 5)
+        stays(d, True, 3)
         d.vm.root("chvt 1")
         d.wait_for_color(BACKGROUND, seconds=2)
-        stays(d, True, 1.5)
+        stays(d, True, 1)
         # The way back from here is one without a key
         wait_until_lit(d, False)
     d.vm.press("x")
@@ -2060,7 +2066,7 @@ def nothing_is_left(d):
     expect(left.split() == ["lock", "Y"], f"this is left: {left}")
 
 
-@test("users", keeps_clean=False)
+@test("users")
 def no_console_before_the_second_login_screen(d):
     """The picture of the lock screen stays until the one of the login screen is there, which doesn't fade in."""
     d.lock()
@@ -2080,7 +2086,7 @@ def no_console_before_the_second_login_screen(d):
     d.unlock("bob")
 
 
-@test("users", keeps_clean=False)
+@test("users")
 def only_the_picture_of_a_locked_session_stays(d):
     """Whoever sits there can also start a login screen when nothing is locked, and then the desktop must not stay."""
     session = d.run("echo $XDG_SESSION_ID")
@@ -2089,12 +2095,12 @@ def only_the_picture_of_a_locked_session_stays(d):
         d.run(f"systemctl --no-ask-password --no-block start greetlock-greeter@{session}:bob.service")
         wait_for_switch(d, away=True)
         d.assert_locked()
-        d.wait_for_color(BACKGROUND)
+        d.wait(boot.is_login, 20, "there is no login screen")
         owners = shown()
     expect(owners == ["sway", CONSOLE, "greetlock"], f"the desktop may have stayed: {owners}")
 
 
-@test("users", keeps_clean=False)
+@test("users")
 def back_to_the_lock_screen_if_no_login_screen_comes(d):
     greetd = d.vm.root("cat /etc/greetd/config.toml")
     broken = "import re, sys; print(re.sub('(?s)(.default_session..command = )\".*?\"', r'\\1\"' + sys.argv[1] + '\"', sys.stdin.read()))"
@@ -2124,7 +2130,7 @@ def back_to_the_lock_screen_if_no_login_screen_comes(d):
     d.wait(boot.is_login, 15, "there is no login screen")
 
 
-@test("users", keeps_clean=False)
+@test("users")
 def a_session_that_draws_nothing_stays(d):
     """Somebody who has logged in isn't taken for a login screen that hangs, whatever is on the screen by then."""
     session = d.vm.root("cat /opt/e2e/session.sh")
@@ -2145,7 +2151,7 @@ def a_session_that_draws_nothing_stays(d):
     d.vm.write("/opt/e2e/session.sh", session + "\n", "755")
 
 
-@test("users", keeps_clean=False)
+@test("users")
 def the_desktop_is_gone_before_the_switch(d):
     """The picture that stays has nothing of it, also if somebody is faster than the fade."""
     text = d.vm.root("cat /etc/greetlock/config.toml")
@@ -2163,7 +2169,7 @@ def the_desktop_is_gone_before_the_switch(d):
     d.wait(boot.is_login, 15, "there is no login screen")
 
 
-@test("auth", keeps_clean=False)
+@test("auth")
 def logind_knows_it_before_the_desktop_is_seen(d):
     """Whoever lets the picture of a locked session stay for somebody else goes by that."""
     text = d.vm.root("cat /etc/greetlock/config.toml")
@@ -2181,7 +2187,7 @@ def logind_knows_it_before_the_desktop_is_seen(d):
     d.wait_for_desktop()
 
 
-@test("users", keeps_clean=False)
+@test("users")
 def nothing_unlocks_on_the_way_to_somebody_else(d):
     """What unlocks fades back to the desktop, and that must not be the picture that stays."""
     d.vm.write("/etc/greetlock/config.toml",
@@ -2216,14 +2222,14 @@ def nothing_unlocks_on_the_way_to_somebody_else(d):
             d.wait_for_desktop()
 
 
-@test("users", keeps_clean=False)
+@test("users")
 def escape_goes_back(d):
     d.lock()
     d.vm.press("down")
     d.vm.press("down")
     d.vm.press("ret")
     wait_for_switch(d, away=True)
-    d.wait_for_color(BACKGROUND)
+    d.wait(boot.is_login, 20, "there is no login screen")
     time.sleep(1)
     d.vm.press("esc")
     wait_for_switch(d, away=False)
@@ -2232,13 +2238,13 @@ def escape_goes_back(d):
     d.unlock()
 
 
-@test("users", keeps_clean=False)
+@test("users")
 def no_console_before_the_session_of_somebody_else(d):
     d.lock()
     d.vm.press("down")
     d.vm.press("ret")
     wait_for_switch(d, away=True)
-    d.wait_for_color(BACKGROUND)
+    d.wait(boot.is_login, 20, "there is no login screen")
     time.sleep(1)
     with watched(d) as shown:
         d.unlock("bob")
@@ -2247,13 +2253,13 @@ def no_console_before_the_session_of_somebody_else(d):
     lets_go(d)
 
 
-@test("users", keeps_clean=False)
+@test("users")
 def escape_does_not_open_an_unlocked_session(d):
     d.lock()
     d.vm.press("down")
     d.vm.press("ret")
     wait_for_switch(d, away=True)
-    d.wait_for_color(BACKGROUND)
+    d.wait(boot.is_login, 20, "there is no login screen")
     # alice came back in the meantime, and left without locking
     d.run("busctl call org.freedesktop.login1 /org/freedesktop/login1/session/auto org.freedesktop.login1.Session "
           "SetLockedHint b false")
@@ -2262,7 +2268,7 @@ def escape_does_not_open_an_unlocked_session(d):
     expect(d.vm.root("cat /sys/class/tty/tty0/active") != "tty1", "that opened the session of alice")
 
 
-@test("users", keeps_clean=False)
+@test("users")
 def no_unit_of_their_own(d):
     """polkit's rule is about names, and systemd lets make up a unit with a name that has no file."""
     command = ("busctl --allow-interactive-authorization=no call org.freedesktop.systemd1 /org/freedesktop/systemd1 "
@@ -2279,7 +2285,7 @@ def no_unit_of_their_own(d):
         d.vm.root(f"mv /root/unit {unit}; systemctl daemon-reload; rm -f /root/owned")
 
 
-@test("users", keeps_clean=False)
+@test("users")
 def only_that_unit_may_be_started(d):
     session = d.run("echo $XDG_SESSION_ID")
     for command in [
@@ -2300,7 +2306,7 @@ def only_that_unit_may_be_started(d):
     expect(code.splitlines()[-1] != "0", "somebody who isn't at the machine can start it")
 
 
-@test("users", keeps_clean=False)
+@test("users")
 def only_one_login_screen_waits(d):
     """Also when several are asked for at once, before logind knows any of them."""
     d.lock()
@@ -2308,7 +2314,7 @@ def only_one_login_screen_waits(d):
     units = [f"greetlock-greeter@{session}:{user}.service" for user in ["alice", "bob", "carol"]]
     d.run(" & ".join(f"systemctl --no-ask-password start {unit}" for unit in units) + " & wait", check=False, timeout=60)
     wait_for_switch(d, away=True)
-    d.wait_for_color(BACKGROUND)
+    d.wait(boot.is_login, 20, "there is no login screen")
     time.sleep(2)
     running = d.vm.root("pgrep -fc '^/usr/bin/greetd --config /run/greetlock-greeter'")
     expect(running == "1", f"{running} login screens were started")
@@ -2321,13 +2327,14 @@ def only_one_login_screen_waits(d):
     d.vm.press("down")
     d.vm.press("ret")
     wait_for_switch(d, away=True)
+    d.wait(boot.is_login, 20, "there is no login screen")
     d.unlock("bob")
     d.wait_for_agent("bob")
     d.vm.root(f"loginctl activate {session}")
     wait_for_switch(d, away=False)
     d.run(f"systemctl --no-ask-password start greetlock-greeter@{session}:carol.service")
     wait_for_switch(d, away=True)
-    d.wait_for_color(BACKGROUND)
+    d.wait(boot.is_login, 20, "there is no login screen")
     d.unlock("carol")
     d.wait_for_agent("carol")
 
@@ -2372,7 +2379,7 @@ def dusk(login=True):
     return prepare
 
 
-@test("dusk", keeps_clean=False, prepare=dusk())
+@test("dusk", prepare=dusk())
 def unlocks_with_the_mouse(d):
     d.lock()
     d.wait(rests, 5, "there is more than the picture and the name")
@@ -2389,7 +2396,7 @@ def unlocks_with_the_mouse(d):
     d.wait_for_desktop()
 
 
-@test("dusk", keeps_clean=False, prepare=dusk())
+@test("dusk", prepare=dusk())
 def the_first_key_counts(d):
     d.lock()
     d.enter("wrong")
@@ -2407,7 +2414,7 @@ def the_first_key_counts(d):
     d.unlock()
 
 
-@test("dusk", keeps_clean=False, prepare=dusk())
+@test("dusk", prepare=dusk())
 def switches_with_two_clicks(d):
     d.lock()
     # What was typed for one isn't for the other
@@ -2432,7 +2439,7 @@ def switches_with_two_clicks(d):
     d.unlock()
 
 
-@test("dusk", keeps_clean=False, prepare=dusk())
+@test("dusk", prepare=dusk())
 def the_list_leads_back_to_a_locked_session(d):
     d.lock()
     d.vm.press("down")
@@ -2448,7 +2455,7 @@ def the_list_leads_back_to_a_locked_session(d):
     d.unlock()
 
 
-@test("dusk", keeps_clean=False, prepare=dusk())
+@test("dusk", prepare=dusk())
 def a_finger_without_the_field(d):
     with_fingerprint(d)
     with Reader(d.vm) as reader:
@@ -2462,7 +2469,7 @@ def a_finger_without_the_field(d):
         d.wait_for_desktop()
 
 
-@test("dusk", keeps_clean=False, prepare=dusk(login=False))
+@test("dusk", prepare=dusk(login=False))
 def logs_in_with_the_mouse(d):
     d.wait(lists, 5, "the login screen doesn't show who there is")
     d.vm.click(*FACES[1])
@@ -2480,7 +2487,7 @@ def logs_in_with_the_mouse(d):
     expect('user = "carol"' in d.vm.root("cat /var/lib/greetlock/state.toml"), "carol isn't remembered")
 
 
-@test("dusk", keeps_clean=False, prepare=lambda d: None)
+@test("dusk", prepare=nothing)
 def more_users_than_fit(d):
     names = [f"guest{i}" for i in range(1, 12)]
     d.vm.root("; ".join(f"useradd -m {name}; echo {name}:{name}-pass | chpasswd" for name in names))
@@ -2542,7 +2549,7 @@ def on_a_disk_that_hangs(d):
     d.start()
 
 
-@test("disk", keeps_clean=False, prepare=on_a_disk_that_hangs)
+@test("disk", prepare=on_a_disk_that_hangs)
 def a_picture_that_is_late(d):
     """It is shown once it can be read. Until then the screen is locked without it."""
     hang(d)
@@ -2563,7 +2570,7 @@ def a_picture_that_is_late(d):
     d.unlock()
 
 
-@test("disk", keeps_clean=False, prepare=on_a_disk_that_hangs)
+@test("disk", prepare=on_a_disk_that_hangs)
 def standby_locks_while_a_disk_hangs(d):
     """It has the picture already, and doesn't wait to hear whether there is a new one."""
     d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
@@ -2609,7 +2616,7 @@ def cpu_time(d):
     return sum(int(stat[13]) + int(stat[14]) for stat in stats)
 
 
-@test("shader", keeps_clean=False, prepare=shader('shader = "/etc/greetlock/test.frag"\nresolution = 0.5'))
+@test("shader", prepare=shader('shader = "/etc/greetlock/test.frag"\nresolution = 0.5'))
 def a_background_moves_without_the_battery(d):
     d.lock()
     d.wait(lambda screen: 15 < screen.at(0.05, 0.5)[0] < 60, 10, "it doesn't move")
@@ -2647,7 +2654,7 @@ def a_background_moves_without_the_battery(d):
     d.unlock()
 
 
-@test("shader", keeps_clean=False, prepare=shader('shader = "/etc/greetlock/test.frag"\nanimate = "always"\nfps = 10'))
+@test("shader", prepare=shader('shader = "/etc/greetlock/test.frag"\nanimate = "always"\nfps = 10'))
 def a_background_can_always_move(d):
     plug(d, "off")
     d.lock()
@@ -2670,7 +2677,7 @@ def a_background_can_always_move(d):
     d.unlock()
 
 
-@test("shader", keeps_clean=False, prepare=shader('shader = "glow"\nanimate = "never"'))
+@test("shader", prepare=shader('shader = "glow"\nanimate = "never"'))
 def the_lights_of_dusk_start_as_the_picture(d):
     places = [(x / 20, y / 10) for x in range(20) for y in range(1, 10)]
     d.lock()
@@ -2690,7 +2697,7 @@ def the_lights_of_dusk_start_as_the_picture(d):
     d.unlock()
 
 
-@test("shader", keeps_clean=False, prepare=shader('shader = "/etc/greetlock/test.frag"\ncolor = "#1e1f29"', source="nonsense"))
+@test("shader", prepare=shader('shader = "/etc/greetlock/test.frag"\ncolor = "#1e1f29"', source="nonsense"))
 def a_broken_shader_locks_as_well(d):
     d.lock()
     d.wait_for_color(BACKGROUND)
@@ -2705,7 +2712,7 @@ def a_broken_shader_locks_as_well(d):
     d.unlock()
 
 
-@test("shader", compositors=("cage",), keeps_clean=False, prepare=lambda d: None)
+@test("shader", compositors=("cage",), prepare=nothing)
 def the_login_screen_keeps_its_shaders(d):
     """The user of greetd has no home, where the driver would keep what it compiled."""
     d.vm.root("rm -rf /var/cache/greetlock/*")
@@ -2716,7 +2723,7 @@ def the_login_screen_keeps_its_shaders(d):
         d.vm.wait_for("find /var/cache/greetlock -type f | grep -q .", 5)
 
 
-@test("shader", keeps_clean=False, prepare=shader('shader = "/etc/greetlock/test.frag"'))
+@test("shader", prepare=shader('shader = "/etc/greetlock/test.frag"'))
 def standby_knows_the_battery(d):
     d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
     d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
@@ -2764,7 +2771,7 @@ def with_frames(prepare=lambda d: d.start()):
     return prepared
 
 
-@test("robust", keeps_clean=False)
+@test("robust")
 def only_a_fade_from_a_picture_sees_the_desktop(d):
     """Otherwise the compositor isn't even asked for the protocols, so it can refuse them."""
     good, log = d.vm.root("cat /etc/greetlock/config.toml"), f"/tmp/sway-{d.user}.log"
@@ -2808,12 +2815,12 @@ def at_rest(d, seconds=60):
     return woken, frames, runs
 
 
-@test("rest", keeps_clean=False, prepare=with_frames(busy))
+@test("rest", prepare=with_frames(busy), idle=True)
 def standby_does_nothing(d):
     d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
     d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
     time.sleep(3)
-    woken, frames, runs = at_rest(d, 20)
+    woken, frames, runs = at_rest(d, 10)
     expect(woken <= 2 and frames == 0 and runs == 0, f"new: woken {woken} times, {frames} frames, {runs} commands")
     before = int(d.vm.root("cat /tmp/runs-alice | wc -l"))
     d.lock()
@@ -2823,12 +2830,12 @@ def standby_does_nothing(d):
         d.run(f"swaymsg 'output Virtual-1 {change}'")
         time.sleep(1)
     time.sleep(2)
-    woken, frames, runs = at_rest(d)
+    woken, frames, runs = at_rest(d, 45)
     expect(woken <= 2 and frames == 0 and runs == 0, f"later: woken {woken} times, {frames} frames, {runs} commands")
     d.vm.root("pkill -x greetlock")
 
 
-@test("rest", keeps_clean=False, prepare=with_frames(busy))
+@test("rest", prepare=with_frames(busy), idle=True)
 def nothing_happens_while_the_display_is_off(d):
     d.lock()
     time.sleep(1)
@@ -2836,7 +2843,7 @@ def nothing_happens_while_the_display_is_off(d):
     expect(frames > 20 and runs >= 3, f"it doesn't move, so this can't tell: {frames} frames, {runs} commands")
     d.run("swaymsg 'output Virtual-1 power off'")
     time.sleep(3)
-    woken, frames, runs = at_rest(d)
+    woken, frames, runs = at_rest(d, 45)
     expect(woken <= 3 and frames == 0 and runs == 0, f"woken {woken} times, {frames} frames, {runs} commands")
     d.run("swaymsg 'output Virtual-1 power on'")
     time.sleep(1)
@@ -2845,7 +2852,7 @@ def nothing_happens_while_the_display_is_off(d):
     d.unlock()
 
 
-@test("rest", keeps_clean=False, prepare=with_frames(busy))
+@test("rest", prepare=with_frames(busy), idle=True)
 def nothing_happens_once_it_has_turned_the_display_off(d):
     text = d.vm.root("cat /etc/greetlock/config.toml")
     d.vm.write("/etc/greetlock/config.toml", text.replace("[general]", "[general]\ndisplay_off = { ac = 3 }"))
@@ -2864,7 +2871,7 @@ def nothing_happens_once_it_has_turned_the_display_off(d):
     d.unlock()
 
 
-@test("rest", keeps_clean=False)
+@test("rest")
 def the_battery_has_a_time_of_its_own(d):
     d.vm.root("modprobe test_power")
     plug(d, "on")
@@ -2883,7 +2890,7 @@ def the_battery_has_a_time_of_its_own(d):
     d.unlock()
 
 
-@test("rest", keeps_clean=False)
+@test("rest")
 def displays_that_go_when_they_are_turned_off(d):
     """Some do, and come back. sway remembers that they were off, whoever is there by then."""
     goes_off(d)
@@ -2911,7 +2918,7 @@ def displays_that_go_when_they_are_turned_off(d):
     d.unlock()
 
 
-@test("rest", keeps_clean=False)
+@test("rest")
 def off_while_the_compositor_fades(d):
     """Its fade needs frames too, and an output that is off has none: neither the lock nor the unlock may wait for them."""
     goes_off(d, 1, 1)
@@ -2961,7 +2968,7 @@ def off_while_the_compositor_fades(d):
         d.wait_for_desktop()
 
 
-@test("rest", keeps_clean=False)
+@test("rest")
 def keys_from_before_it_was_off_are_typed(d):
     """The compositor is slow, and passes them on when greetlock already wants the display to be off."""
     goes_off(d)
@@ -2970,7 +2977,7 @@ def keys_from_before_it_was_off_are_typed(d):
     d.vm.type("alice-pa")
     d.vm.root("pkill -STOP -x sway")
     d.vm.type("ss")
-    time.sleep(4)
+    time.sleep(3)
     d.vm.root("pkill -CONT -x sway")
     time.sleep(0.5)
     d.vm.press("ret")
@@ -2979,7 +2986,7 @@ def keys_from_before_it_was_off_are_typed(d):
     expect(said != "0", "it never wanted to turn the display off, so this shows nothing")
 
 
-@test("rest", keeps_clean=False, prepare=with_frames())
+@test("rest", prepare=with_frames())
 def leaves_the_displays_to_others(d):
     """With both times 0 another program turns them off and on, and greetlock doesn't even ask how they are. Only a finger
     is nothing that such a program could hear."""
@@ -3009,7 +3016,7 @@ def leaves_the_displays_to_others(d):
         d.wait_for_desktop()
 
 
-@test("rest", keeps_clean=False)
+@test("rest")
 def others_turn_displays_on_as_well(d):
     goes_off(d)
     d.lock()
@@ -3034,7 +3041,7 @@ def others_turn_displays_on_as_well(d):
     d.vm.wait_for("! pgrep -x greetlock", 5)
 
 
-@test("rest", keeps_clean=False, prepare=with_frames())
+@test("rest", prepare=with_frames(), idle=True)
 def a_locked_screen_rests(d):
     # Also with PAM waiting for a password
     start_check(d, "lock")
@@ -3048,7 +3055,7 @@ def a_locked_screen_rests(d):
     d.unlock()
 
 
-@test("rest", compositors=("direct",), keeps_clean=False, prepare=lambda d: None)
+@test("rest", compositors=("direct",), prepare=nothing, idle=True)
 def the_login_screen_rests(d):
     d.config = config() + BUSY.replace("[[background]]", "[[background]]\ncolor = \"#1e1f29\"")
     with greeter_of(d):

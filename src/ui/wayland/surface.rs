@@ -87,42 +87,31 @@ pub struct View {
     opacity: f32,
     /// The last frame that was handed over still shows the desktop
     pub shows_desktop: bool,
-    /// A frame that isn't faded was handed over, and the compositor drew it
+    /// Whether the display has a frame that isn't faded
     complete: Complete,
-    /// The last picture of the login screen, if the compositor says when it is on the display
-    last: Option<Last>,
+    /// The questions about such frames that the compositor hasn't answered
+    asked: Vec<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Complete {
     No,
     HandedOver,
-    Drawn,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Last {
-    HandedOver,
-    Presented,
-    /// Something else is there instead
+    Shown,
+    /// All that were handed over so far never got there
     Discarded,
 }
 
 impl View {
+    /// Whether the display shows it without the desktop. A compositor says that it drew a frame before the display has it,
+    /// and that may never come if the compositor ends first, or another session takes the displays.
     pub fn is_complete(&self) -> bool {
-        self.complete == Complete::Drawn
+        self.complete == Complete::Shown
     }
 
-    /// Whether the last picture is on the display. A compositor says that it drew a frame before the display has it, and
-    /// that may never come if the compositor ends first.
-    pub fn is_last_shown(&self) -> bool {
-        self.last
-            .map_or_else(|| self.is_complete(), |last| last == Last::Presented)
-    }
-
-    /// Whether there is nothing more to wait for.
-    pub fn is_last_over(&self) -> bool {
-        self.is_last_shown() || self.last == Some(Last::Discarded)
+    /// Whether there is nothing more to wait for unless another frame is drawn.
+    pub fn is_answered(&self) -> bool {
+        matches!(self.complete, Complete::Shown | Complete::Discarded)
     }
 
     /// Not while the compositor has to do something first: show the last frame, or say how large the next one is.
@@ -177,7 +166,7 @@ impl Drop for Prelock {
 /// Which frame callback it is.
 pub enum FrameOf {
     View(u32),
-    /// The first one that isn't faded
+    /// One that isn't faded, with the number of the question
     Complete(u32),
     Prelock(u32),
 }
@@ -305,7 +294,7 @@ impl App {
             opacity: 0.0,
             shows_desktop: false,
             complete: Complete::No,
-            last: None,
+            asked: Vec::new(),
         });
     }
 
@@ -530,7 +519,7 @@ impl App {
     }
 
     /// The next picture shows everything as it is, and nothing on its way there. The compositor gets it at once.
-    pub fn start_scenes_over(&mut self, qh: &QueueHandle<Self>) {
+    pub fn start_scenes_over(&mut self) {
         for output in &mut self.outputs {
             if let Some(view) = &mut output.view {
                 view.scene = Scene::new(&self.core.config, self.core.mode, &output.name);
@@ -538,11 +527,7 @@ impl App {
                 view.drawn = None;
                 view.waiting = false;
                 view.complete = Complete::No;
-                // About the next frame that is handed over
-                view.last = self.globals.presentation.as_ref().map(|presentation| {
-                    presentation.feedback(&view.surface, qh, output.id);
-                    Last::HandedOver
-                });
+                view.asked.clear();
             }
         }
     }
@@ -588,7 +573,7 @@ impl App {
 
     fn draw(&mut self, id: u32, size: Size, now: Instant) -> Result<(), Error> {
         let opacity = self.core.opacity(now);
-        let fading = self.core.is_fading();
+        let fading = self.core.is_fading(now);
         let lock = self.core.is_lock();
         let shm = self.globals.shm.clone();
         let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) else {
@@ -707,10 +692,19 @@ impl App {
             view.waiting = true;
             view.surface.frame(qh, FrameOf::View(id));
         }
-        // Not the callback above, which may still be about a frame before this one
-        if !view.shows_desktop && view.complete == Complete::No {
+        if !view.shows_desktop && view.complete != Complete::Shown {
+            // Each of them, since the next one may come before the display has this one, and is there instead
+            if let Some(presentation) = &self.globals.presentation {
+                self.questions += 1;
+                view.asked.push(self.questions);
+                presentation.feedback(&view.surface, qh, self.questions);
+            } else if view.complete == Complete::No {
+                // Not the callback above, which may still be about a frame before this one
+                self.questions += 1;
+                view.asked.push(self.questions);
+                view.surface.frame(qh, FrameOf::Complete(self.questions));
+            }
             view.complete = Complete::HandedOver;
-            view.surface.frame(qh, FrameOf::Complete(id));
         }
         view.drawn = None;
         // A login screen hides all that is behind it, once it has faded in. Compositors that keep a boot splash's picture
@@ -793,6 +787,26 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    /// Whether the display has the frame that was asked about.
+    fn display_has(&mut self, question: u32, shown: bool) {
+        let mut views = self.outputs.iter_mut().filter_map(|o| o.view.as_mut());
+        // It may have been about a frame of before the scenes started over, or of a view that is gone
+        let Some(view) = views.find(|view| view.asked.contains(&question)) else {
+            return;
+        };
+        if shown {
+            view.complete = Complete::Shown;
+            view.asked.clear();
+            return;
+        }
+        view.asked.retain(|asked| *asked != question);
+        if view.asked.is_empty() {
+            view.complete = Complete::Discarded;
+            // Somebody waits for one that gets there
+            view.dirty |= !self.core.said_shown;
+        }
     }
 
     fn configure(&mut self, id: u32, serial: u32, size: (u32, u32)) {
@@ -952,19 +966,16 @@ impl Dispatch<WlCallback, FrameOf> for App {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
-        if let FrameOf::View(id) = of {
-            app.display_shows(*id);
+        match of {
+            FrameOf::View(id) => app.display_shows(*id),
+            FrameOf::Complete(question) => app.display_has(*question, true),
+            FrameOf::Prelock(_) => {}
         }
         for output in &mut app.outputs {
             match of {
                 FrameOf::View(id) if *id == output.id => {
                     if let Some(view) = &mut output.view {
                         view.waiting = false;
-                    }
-                }
-                FrameOf::Complete(id) if *id == output.id => {
-                    if let Some(view) = &mut output.view {
-                        view.complete = Complete::Drawn;
                     }
                 }
                 FrameOf::Prelock(id) if *id == output.id => {
@@ -989,18 +1000,14 @@ impl Dispatch<WpPresentationFeedback, u32> for App {
         app: &mut Self,
         _: &WpPresentationFeedback,
         event: wp_presentation_feedback::Event,
-        id: &u32,
+        question: &u32,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let last = match event {
-            wp_presentation_feedback::Event::Presented { .. } => Last::Presented,
-            wp_presentation_feedback::Event::Discarded => Last::Discarded,
-            _ => return,
-        };
-        let output = app.outputs.iter_mut().find(|o| o.id == *id);
-        if let Some(view) = output.and_then(|output| output.view.as_mut()) {
-            view.last = Some(last);
+        match event {
+            wp_presentation_feedback::Event::Presented { .. } => app.display_has(*question, true),
+            wp_presentation_feedback::Event::Discarded => app.display_has(*question, false),
+            _ => {}
         }
     }
 }

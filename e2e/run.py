@@ -1,4 +1,4 @@
-"""Runs the end-to-end tests in virtual machines, several at once. A long group is split over more than one.
+"""Runs the end-to-end tests, several at once and each in a virtual machine of its own.
 
     python3 -B e2e/run.py               all of them
     python3 -B e2e/run.py lock          the groups or tests with this in their name
@@ -10,7 +10,7 @@ has room for), GREETLOCK_PART (2/7 for the second of seven parts of them, which 
 """
 
 import concurrent.futures
-import math
+import contextlib
 import os
 import sys
 import time
@@ -18,42 +18,64 @@ import traceback
 
 import tests
 from desktop import ROOT, VM, Desktop, install
-from vm import jobs, share
+from vm import Once, arrived, jobs, share
 
 BINARY = os.environ.get("GREETLOCK_BINARY", ROOT / "target/debug/greetlock")
-# How many seconds the long ones take. Only for sharing them out: a wrong one costs time, nothing else
+# How many seconds the long ones take in CI. Only for sharing them out: a wrong one costs time, nothing else
 SECONDS = {
-    "standby_does_nothing": 95,
-    "nothing_happens_while_the_display_is_off": 90,
-    "pam_asks_for_a_code": 80,
-    "an_old_check_starts_over": 78,
-    "the_login_screen_rests": 72,
-    "a_locked_screen_rests": 66,
-    "back_to_the_lock_screen_if_no_login_screen_comes": 64,
-    "wrong_passwords_elsewhere_count": 62,
-    "nothing_happens_once_it_has_turned_the_display_off": 51,
-    "only_answers_are_counted": 47,
-    "pam_starts_when_the_config_says": 38,
-    "wrong_passwords_do_not_unlock": 37,
-    "the_display_goes_off": 36,
-    "its_display_goes_off": 35,
-    "a_restarted_service_goes_on_locking": 30,
-    "no_request_of_logind_is_lost": 26,
-    "a_background_can_always_move": 25,
-    "its_display_comes_back": 25,
-    "a_reader_in_the_list_of_pam": 25,
-    "a_background_moves_without_the_battery": 21,
-    "others_turn_displays_on_as_well": 19,
-    "the_battery_has_a_time_of_its_own": 18,
-    "standby_knows_the_battery": 18,
-    "another_one_takes_over_after_a_crash": 18,
-    "the_lights_of_dusk_start_as_the_picture": 17,
-    "a_broken_shader_locks_as_well": 17,
-    "outputs_come_and_go": 17,
+    "wrong_passwords_elsewhere_count": 64,
+    "pam_asks_for_a_code": 50,
+    "back_to_the_lock_screen_if_no_login_screen_comes": 52,
+    "only_answers_are_counted": 51,
+    "there_is_a_way_out_of_a_kept_picture": 34,
+    "a_restarted_service_goes_on_locking": 34,
+    "the_display_goes_off": 32,
+    "its_display_goes_off": 32,
+    "no_request_of_logind_is_lost": 29,
+    "its_display_comes_back": 28,
+    "a_reader_in_the_list_of_pam": 28,
+    "the_login_screen_stays_if_there_is_no_session": 26,
+    "a_background_moves_without_the_battery": 26,
+    "a_session_that_draws_nothing_stays": 25,
+    "without_an_inhibitor_nothing_typed_is_stored": 24,
+    "pam_starts_when_the_config_says": 24,
+    "the_compositor_offers_nothing": 23,
+    "large_portraits_are_decoded_once": 23,
+    "displays_change_in_standby": 22,
+    "others_turn_displays_on_as_well": 21,
+    "nothing_unlocks_on_the_way_to_somebody_else": 21,
+    "a_background_can_always_move": 21,
+    "the_battery_has_a_time_of_its_own": 20,
+    "everything_with_the_pointer": 20,
+    "the_display_is_on_when_a_session_comes_back": 19,
+    "signals_do_not_unlock": 19,
+    "off_while_the_compositor_fades": 18,
+    "no_console_before_the_session": 18,
+    "displays_that_go_when_they_are_turned_off": 18,
+    "broken_config": 18,
+    "wrong_passwords_do_not_unlock": 17,
+    "the_lights_of_dusk_start_as_the_picture": 16,
+    "portraits_need_little_memory": 16,
+    "keeps_no_password_while_it_is_checked": 16,
+    "hibernating_waits_for_who_checks": 16,
+    "comes_back_after_a_crash": 16,
+    "another_one_takes_over_after_a_crash": 16,
+    "a_picture_of_a_user_that_is_too_large": 16,
+    "a_finger_unlocks_while_the_display_is_off": 16,
+    "a_crash_leaves_no_display_off": 16,
+    "only_the_picture_of_a_locked_session_stays": 15,
+    "no_console_before_the_second_login_screen": 15,
+    "no_console_before_other_compositors": 15,
+    "a_service_leaves_another_lock_screen_alone": 15,
+    "the_display_stays_on_while_it_is_checked": 14,
+    "logs_in_without_the_service": 14,
+    "logs_in": 14,
 }
-OTHERS = 10
-# Of a virtual machine, as long as there is more than one test for it. Each takes a quarter of a minute to start
-LONGEST = 100
+OTHERS = 8
+# So many tests that only wait run besides the others
+IDLE = 4
+# They take a minute or more, but hold nobody up. Enough that no part gets more of them than that
+IDLE_SECONDS = 35
 
 
 def groups():
@@ -65,66 +87,62 @@ def groups():
     return found
 
 
-def seconds(some):
-    return sum(SECONDS.get(test.__name__, OTHERS) for test in some)
+def seconds(test):
+    return IDLE_SECONDS if test.idle else SECONDS.get(test.__name__, OTHERS)
 
 
-def split(some):
-    """A group's tests in parts of about the same length. Each test can be the first one of a virtual machine."""
-    parts = math.ceil(seconds(some) / LONGEST)
-    share, found = seconds(some) / parts, [[]]
-    for test in some:
-        if found[-1] and seconds(found[-1]) + seconds([test]) / 2 > share:
-            found.append([])
-        found[-1].append(test)
-    return found
-
-
-def run_group(name, compositor, selected, attach=None, part=0):
-    results = []
-
-    class Lines(list):
-        """Printed at once, with the name since several groups run."""
-
-        def append(self, line):
-            print(f"{name:16} {line}", flush=True)
-
-    lines = Lines()
-    context = VM.attach(attach) if attach else VM(name.replace("/", "-") + (f"-{part}" if part else ""))
-    try:
-        vm = context if attach else context.__enter__()
+@Once
+def installed():
+    """What all tests start from."""
+    with VM("installed", saves=True) as vm:
+        arrived(BINARY)
         install(vm, BINARY)
-        desktop = Desktop(vm, compositor)
-        clean = False
-        for test in selected:
-            started = time.monotonic()
-            try:
-                if not clean:
-                    test.prepare(desktop)
-                test(desktop)
-                clean = test.keeps_clean
-                results.append((f"{name}/{test.__name__}", None))
-                lines.append(f"ok    {test.__name__} ({time.monotonic() - started:.1f} s)")
-            except Exception as error:  # noqa: BLE001 - whatever it is, the others still run
-                clean = False
-                results.append((f"{name}/{test.__name__}", error))
-                where = traceback.extract_tb(error.__traceback__)
-                line = next((f.lineno for f in reversed(where) if f.filename.endswith("tests.py")), "?")
-                lines.append(f"FAIL  {test.__name__} ({time.monotonic() - started:.1f} s) tests.py:{line}: {error}")
-                log = vm.root("journalctl -n 12 --no-pager -t greetlock -t greetlock-handover -o cat | cut -c1-200; "
-                              "tail -n 6 /tmp/greeter.log | cut -c1-200", check=False)
-                for text in log.splitlines():
-                    lines.append(f"      | {text}")
-                vm.png(vm.dir / f"{test.__name__}.png")
-    except Exception as error:  # noqa: BLE001
-        results.append((name, error))
-        lines.append(f"FAIL  {name}: {error}")
-    finally:
+        return vm.save()
+
+
+@Once
+def logged_in(compositor):
+    with VM(f"logged-in-{compositor}", start=installed(), saves=True) as vm:
+        Desktop(vm, compositor).start()
+        return vm.save()
+
+
+def run_test(group, compositor, test, attach=None):
+    name = f"{group}/{test.__name__}"
+    vm = None
+    started = time.monotonic()
+    try:
         if attach:
-            context.detach()
+            vm = VM.attach(attach)
+            install(vm, BINARY)
         else:
-            context.stop()
-    return results
+            saved = installed() if test.prepare else logged_in(compositor)
+            started = time.monotonic()
+            vm = VM(name.replace("/", "-"), start=saved)
+            vm.boot()
+        desktop = Desktop(vm, compositor)
+        if test.prepare or attach:
+            (test.prepare or Desktop.start)(desktop)
+        test(desktop)
+        print(f"{group:16} ok    {test.__name__} ({time.monotonic() - started:.1f} s, {vm.worked():.1f} s of a processor)",
+              flush=True)
+        return None
+    except Exception as error:  # noqa: BLE001 - whatever it is, the others still run
+        where = traceback.extract_tb(error.__traceback__)
+        line = next((f.lineno for f in reversed(where) if f.filename.endswith("tests.py")), "?")
+        lines = [f"FAIL  {test.__name__} ({time.monotonic() - started:.1f} s) tests.py:{line}: {error}"]
+        with contextlib.suppress(Exception):
+            log = vm.root("journalctl -n 40 --no-pager -t greetlock -t greetlock-handover -o cat | cut -c1-200; "
+                          "tail -n 6 /tmp/greeter.log | cut -c1-200", check=False)
+            lines += [f"      | {text}" for text in log.splitlines()]
+            vm.png(vm.dir / "at-the-end.png")
+        print("\n".join(f"{group:16} {line}" for line in lines), flush=True)
+        return name
+    finally:
+        if attach and vm:
+            vm.detach()
+        elif vm:
+            vm.stop()
 
 
 def main():
@@ -144,17 +162,16 @@ def main():
             print(*(f"{name}/{t.__name__}" for t in some), sep="\n")
         return
     started = time.monotonic()
-    if attach:
-        parts = [(name, *group, attach) for name, group in chosen.items()]
-    else:
-        parts = [(name, compositor, some, None, part) for name, (compositor, tests_of_it) in chosen.items()
-                 for part, some in enumerate(split(tests_of_it))]
-        # Starting a machine and its desktop takes a while too
-        parts = share(parts, lambda part: 20 + seconds(part[2]))
-    with concurrent.futures.ThreadPoolExecutor(1 if attach else jobs()) as pool:
-        running = [pool.submit(run_group, *part) for part in parts]
-        results = [result for group in running for result in group.result()]
-    failed = [name for name, error in results if error]
+    each = [(name, compositor, test, attach) for name, (compositor, some) in chosen.items() for test in some]
+    if not attach:
+        # Most need the desktop of sway, and each of the others only a few
+        each = share(each, lambda one: seconds(one[2]),
+                     lambda one: None if one[2].prepare or one[1] == "sway" else one[1])
+    with (concurrent.futures.ThreadPoolExecutor(1 if attach else jobs()) as pool,
+          concurrent.futures.ThreadPoolExecutor(1 if attach else IDLE) as idle):
+        running = [(idle if one[2].idle else pool).submit(run_test, *one) for one in each]
+        results = [test.result() for test in running]
+    failed = [name for name in results if name]
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed, {time.monotonic() - started:.0f} s")
     if failed or not results:
         sys.exit("\n".join(["failed:", *failed]))

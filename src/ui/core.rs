@@ -702,12 +702,11 @@ impl Core {
         }
     }
 
-    pub fn is_fading(&self) -> bool {
+    /// Whether there is another frame of it after the one of `now`, whose opacity goes by the same time.
+    pub fn is_fading(&self, now: Instant) -> bool {
         match self.phase {
             Phase::Leaving(_) => true,
-            _ => self
-                .shown
-                .is_none_or(|shown| self.fade_in(shown.elapsed()) < 1.0),
+            _ => self.shown.is_none() || self.opacity(now) < 1.0,
         }
     }
 

@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub use report::{Limit, Report, Sample};
-pub use stub::{CAPS_LOCK, Commit, Copies, Locks, Output, Stub};
+pub use stub::{CAPS_LOCK, Commit, Copies, Flips, Locks, Output, Stub};
 
 /// A frame at 90 Hz.
 pub const FRAME: Duration = Duration::from_micros(11_111);
