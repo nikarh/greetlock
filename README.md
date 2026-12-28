@@ -124,6 +124,13 @@ programs into `/usr/bin`, run `dist/splash/install.sh`, and then:
 With `quiet` on the kernel's command line there is no text before it. Build the initramfs again after each change of
 the config. `greetlock.splash=0` on the kernel's command line boots without the splash.
 
+**If the splash starts in a low resolution** and then jumps to the right one: it draws on the firmware's framebuffer
+until the graphics card's driver is there, and some firmware sets that up smaller than the display. Plymouth ignores that
+framebuffer, so you may not have seen it before. To have the splash wait for the card's driver too, add
+`initcall_blacklist=simpledrm_platform_driver_init` to the kernel's command line. The driver has to be in the initramfs
+(mkinitcpio's `kms` hook or `MODULES`). The screen then has nothing from greetlock until the driver is loaded, and
+without a working driver there is no splash at all.
+
 | Key | |
 |---|---|
 | Enter | answer |
