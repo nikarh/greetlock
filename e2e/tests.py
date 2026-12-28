@@ -2241,6 +2241,56 @@ def displays_that_go_when_they_are_turned_off(d):
 
 
 @test("rest", keeps_clean=False)
+def off_while_the_compositor_fades(d):
+    """Its fade needs frames too, and an output that is off has none: neither the lock nor the unlock may wait for them."""
+    goes_off(d, 1, 1)
+    text = d.vm.root("cat /etc/greetlock/config.toml").replace('fade = "capture"', 'fade = "compositor"')
+    text = re.sub(r"\n(fade_in|fade_out) = .*", r"\n\1 = { ms = 1500 }", text)
+    d.vm.write("/etc/greetlock/config.toml", text)
+    with_fingerprint(d)
+    with Reader(d.vm) as reader:
+        # The time is over before the fade is, which is still seen to its end
+        d.run("greetlock > /tmp/lock.log 2>&1 &")
+        d.vm.wait_for("pgrep -x greetlock", 5, 0.05)
+        stays(d, True, 1.4)
+        wait_until_lit(d, False)
+        d.vm.press("x")
+        wait_until_lit(d)
+        d.wait_for_color(BACKGROUND)
+        d.assert_locked()
+        reader.wait_for("VerifyStart")
+        wait_until_lit(d, False)
+        started = time.monotonic()
+        reader.say("signal 0 verify-match")
+        wait_until_lit(d, seconds=1)
+        d.vm.wait_for("! pgrep -x greetlock", 4, 0.05)
+        print(f"unlocked after {time.monotonic() - started:.1f} s, of which the fade is 1.5 s")
+        d.wait_for_desktop()
+
+        # In the middle of the fade, by somebody else. The last frame is the whole lock screen all the same, not one
+        # that the fade got stuck in, and no other can come before the display is on
+        d.run("greetlock > /tmp/lock.log 2>&1 &")
+        time.sleep(0.4)
+        d.run("swaymsg 'output * power off'")
+        reader.wait_for("VerifyStart", 2)
+        time.sleep(1.5)
+        screen = d.processes()[-2]
+        d.vm.root(f"kill -STOP {screen}")
+        d.run("swaymsg 'output * power on'")
+        for _ in range(5):
+            time.sleep(0.1)
+            color = d.vm.screen().at(0.05, 0.6)
+            expect(all(abs(a - b) <= 2 for a, b in zip(color, BACKGROUND)), f"stuck in the fade, with {color}")
+        d.vm.root(f"kill -CONT {screen}")
+        d.run("swaymsg 'output * power off'")
+        time.sleep(1)
+        reader.say("signal 0 verify-match")
+        wait_until_lit(d, seconds=2)
+        d.vm.wait_for("! pgrep -x greetlock", 4, 0.05)
+        d.wait_for_desktop()
+
+
+@test("rest", keeps_clean=False)
 def keys_from_before_it_was_off_are_typed(d):
     """The compositor is slow, and passes them on when greetlock already wants the display to be off."""
     goes_off(d)
