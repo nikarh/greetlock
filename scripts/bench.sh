@@ -14,5 +14,5 @@ fi
 nobody=unix:path=/dev/null/nobody
 exec env -u MESA_SHADER_CACHE_DIR -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u XDG_RUNTIME_DIR -u GREETD_SOCK -u XDG_SESSION_ID \
   DBUS_SYSTEM_BUS_ADDRESS=$nobody DBUS_SESSION_BUS_ADDRESS=$nobody XDG_CACHE_HOME="$PWD/target/bench/cache" \
-  cargo test "${profile[@]}" --locked --no-fail-fast -p greetlock -p greetlock-splash --bins -- \
+  cargo test "${profile[@]}" --locked --no-fail-fast -p greetlock -p greetlock-splash -p greetlock-gl --lib --bins -- \
   --ignored --nocapture --test-threads 1 bench

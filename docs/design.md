@@ -43,11 +43,33 @@ refuses, for as long as above, or is gone.
 
 ## Locking
 
-1. Transparent layer surfaces tell the exact scale of each output, and the desktop is captured for the fade.
-2. The first frame is drawn into surfaces without a role yet, and the GPU finishes it.
-3. After the compositor drew a frame (by a frame callback of the transparent surfaces) the lock is requested, so that the
-   lock surfaces make it into the next one and there is no black frame.
-4. Passwords are checked only after `locked`. Then the compositor guarantees that nothing of the desktop is visible.
+1. Transparent layer surfaces tell the exact scale of each output. They ask for one frame callback after the other: the
+   compositor draws a frame right before each, and shows it at the next refresh of the display before it draws another
+   one. The first callback says nothing about when that is, since an idle compositor draws at once.
+2. The desktop is captured for the fade. The compositor draws it into memory of the GPU that both use, if it can
+   (`crates/gl/src/shared.rs`). Otherwise into memory of the processor, which takes several times as long: the GPU has to
+   finish and send it there, and gets it back from us.
+3. The first frame is the start of the fade, so it is just that picture: the compositor gets its own buffer back, and
+   nothing has to be drawn before the lock. If the picture isn't on the GPU, or there is no fade, the first frame is drawn
+   into surfaces without a role yet, and the GPU finishes it.
+4. After a frame callback that isn't the first, in the first half of the time that a frame has, the lock is requested, so
+   that the lock surfaces make it into the next frame and there is no black one. With `fade = "compositor"` nothing is
+   waited for: such a compositor shows the desktop until the first frame is there, which is a transparent pixel. It
+   says that it is one, and so does each frame until the fade is over: a compositor that shows the desktop behind it only
+   says `locked` after that.
+5. While the first frame is shown there is time to get the memory for those that are drawn, and to draw the first of them.
+6. Passwords are checked only after `locked`. Then the compositor guarantees that nothing of the desktop is visible.
+
+In standby the layer surfaces are there already, the images are on the GPU, and libgbm has opened it. There are no buffers
+of the size of a display, which would take a lot of memory all day long and save little time. Nothing of the desktop is
+captured before somebody asks for the lock, and nothing wakes up for this.
+
+The picture of the desktop only exists from then on, in one buffer per display that only the compositor has a handle of.
+It is used only once the compositor says that it has drawn all of it: one that fails or comes too late is never shown,
+since nobody knows what the memory had in it before. It stays for as long as something needs it: the fade back when the
+screen is unlocked, or a background that is made from it. After the last use it is overwritten (`Gl::wipe`), and so are its
+blurs: right after fading in if nothing needs it later, else when the lock screen ends, also when it ends with an error,
+or when the display is gone. One that is killed can't do that, then the kernel takes the memory back.
 
 Outputs that appear later get a lock surface. Until then the compositor shows them blank.
 

@@ -33,6 +33,15 @@ fn milliseconds(time: Duration) -> String {
     format!("{:.2}", time.as_secs_f64() * 1000.0)
 }
 
+/// How long something may take.
+#[derive(Debug, Clone, Copy)]
+pub enum Limit {
+    /// Each time
+    Always(Duration),
+    /// More than half of the times. For what takes much less than the machine now and then does something else for
+    Usually(Duration),
+}
+
 pub struct Report {
     over: Vec<String>,
     json: Option<std::fs::File>,
@@ -84,6 +93,15 @@ impl Report {
         budget: Option<Duration>,
         measure: impl FnOnce() -> Vec<Sample>,
     ) {
+        self.limited(name, budget.map(Limit::Always), measure);
+    }
+
+    pub fn limited(
+        &mut self,
+        name: &str,
+        limit: Option<Limit>,
+        measure: impl FnOnce() -> Vec<Sample>,
+    ) {
         if !self.wants(name) {
             return;
         }
@@ -98,6 +116,11 @@ impl Report {
         };
         let (cpu, all) = (sorted(|s| s.cpu), sorted(|s| s.all));
         let most = quantile(&all, 1.0);
+        let (budget, counts) = match limit {
+            Some(Limit::Usually(budget)) => (Some(budget), quantile(&all, 0.5)),
+            Some(Limit::Always(budget)) => (Some(budget), most),
+            None => (None, most),
+        };
         let mut line = format!("{name:58} {:6}", all.len());
         for time in [
             quantile(&cpu, 0.5),
@@ -114,10 +137,10 @@ impl Report {
             clock.map_or("-".into(), |clock| clock.to_string())
         );
         if let Some(budget) = budget.filter(|_| !is_trial()) {
-            if most > budget {
+            if counts > budget {
                 line += "  OVER";
                 self.over.push(name.into());
-            } else if most > budget / 2 {
+            } else if counts > budget / 2 {
                 line += "  more than half";
             }
         }

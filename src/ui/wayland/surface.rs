@@ -6,9 +6,10 @@
 )]
 
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use greetlock_render::{Error, Op, Rect, cpu};
+use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::{
     wl_callback, wl_callback::WlCallback, wl_shm, wl_surface::WlSurface,
 };
@@ -36,6 +37,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
 };
 
+use super::capture::OnGpu;
 use super::shm::Buffer;
 use super::{App, Painter};
 use greetlock_scene::config::{Color, Fade};
@@ -67,12 +69,16 @@ pub struct View {
     /// To answer along with the next frame
     configured: Option<u32>,
     /// What was drawn but not shown yet, and how large
-    drawn: Option<Size>,
+    pub drawn: Option<Size>,
     pub dirty: bool,
     /// When a moving background is drawn again, if nothing else is before
     background: Option<Instant>,
     /// The compositor will say when it wants the next frame
     pub waiting: bool,
+    /// The frame of `drawn`, if nothing had to be drawn for it
+    pub first: Option<WlBuffer>,
+    /// A transparent pixel, if that was it
+    nothing: Option<Buffer>,
     /// How opaque the frame of `drawn` is over the picture of the desktop
     opacity: f32,
     /// The last frame that was handed over still shows the desktop
@@ -108,13 +114,27 @@ pub struct Prelock {
     pixel: Buffer,
     configured: bool,
     waiting: bool,
-    /// How many frames were asked for
-    frames: u8,
+    /// How many frames the compositor drew with it
+    frames: u32,
+    /// Not before that it drew the last one
+    drawn: Option<Instant>,
 }
 
 impl Prelock {
-    pub fn is_waiting(&self) -> bool {
-        !self.configured || self.waiting
+    /// The compositor said how large it is.
+    #[cfg(test)]
+    pub fn is_ready(&self) -> bool {
+        self.configured
+    }
+
+    /// The compositor drew a frame a moment ago, and will show it before it draws the next one. When there is enough time
+    /// until then, what it is told now is in that one as a whole.
+    pub fn has_time(&self, now: Instant, refresh: Duration) -> bool {
+        // One that had nothing to do draws the first one at once, at any time between two refreshes of the display
+        let in_step = self.frames >= 2;
+        // Half of it, since it may well draw some time before the display needs it
+        let early = |drawn| now.saturating_duration_since(drawn) < refresh / 2;
+        in_step && self.drawn.is_some_and(early)
     }
 }
 
@@ -147,6 +167,9 @@ impl App {
         let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) else {
             return;
         };
+        if output.prelock.is_some() {
+            return;
+        }
         let Ok(pixel) = Buffer::new(shm, qh, (1, 1), 4, wl_shm::Format::Argb8888) else {
             return;
         };
@@ -180,16 +203,20 @@ impl App {
             configured: false,
             waiting: false,
             frames: 0,
+            drawn: None,
         });
     }
 
-    /// Two of them, one after the other.
+    /// The next frame with the transparent pixels, wherever none is waited for.
     pub fn request_prelock_frames(&mut self, qh: &QueueHandle<Self>) {
+        // Nobody has to know when it draws one if it fades
+        if self.lock.is_some() || self.core.fade == Fade::Compositor {
+            return;
+        }
         for output in &mut self.outputs {
-            let ready = |p: &&mut Prelock| !p.is_waiting() && p.frames < 2;
+            let ready = |p: &&mut Prelock| p.configured && !p.waiting;
             if let Some(prelock) = output.prelock.as_mut().filter(ready) {
                 prelock.waiting = true;
-                prelock.frames += 1;
                 prelock.surface.frame(qh, FrameOf::Prelock(output.id));
                 prelock.surface.attach(Some(&prelock.pixel.buffer), 0, 0);
                 prelock.surface.damage_buffer(0, 0, 1, 1);
@@ -225,6 +252,11 @@ impl App {
             .as_ref()
             .filter(|_| compositor_fades)
             .map(|a| a.get_surface(&surface, qh, ()));
+        // Whatever is shown before the first drawn frame: without this it counts as opaque, and a compositor that waits for
+        // that says that the screen is locked while the desktop is still to fade out
+        if let Some(alpha) = &alpha {
+            alpha.set_multiplier(0);
+        }
         output.view = Some(View {
             surface,
             role: Role::None,
@@ -239,6 +271,8 @@ impl App {
             size: None,
             configured: None,
             drawn: None,
+            first: None,
+            nothing: None,
             dirty: true,
             background: None,
             waiting: false,
@@ -327,6 +361,40 @@ impl App {
         view.surface.destroy();
     }
 
+    /// Whether nothing has to be drawn for the first picture, since the fade hasn't begun in it: it is the picture of the
+    /// desktop as the compositor made it, or nothing if that shows the desktop itself. The memory for the others can wait
+    /// until it is shown.
+    pub fn starts_with_desktop(&mut self, id: u32, now: Instant, qh: &QueueHandle<Self>) -> bool {
+        // Less than any of the 255 steps of a color
+        let begins = self.core.opacity(now) < 1.0 / 512.0;
+        let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) else {
+            return false;
+        };
+        let size = output.size(None, &self.core.config);
+        let (Some(size), Some(view), true) = (size, &mut output.view, begins) else {
+            return false;
+        };
+        view.first = match (self.core.fade, &output.desktop, &view.viewport) {
+            (Fade::Capture, Some(desktop), _) => {
+                let fits = (desktop.width(), desktop.height()) == (size.width, size.height);
+                let there = output.desktop_buffer.as_ref().and_then(OnGpu::buffer);
+                there.filter(|_| fits).cloned()
+            }
+            (Fade::Compositor, _, Some(_)) => {
+                let shm = self.globals.shm.as_ref();
+                let new = |shm| Buffer::new(shm, qh, (1, 1), 4, wl_shm::Format::Argb8888);
+                view.nothing = shm.and_then(|shm| new(shm).ok());
+                view.nothing.as_ref().map(|nothing| nothing.buffer.clone())
+            }
+            _ => None,
+        };
+        if view.first.is_some() {
+            view.drawn = Some(size);
+            view.opacity = 0.0;
+        }
+        view.first.is_some()
+    }
+
     /// Draws the first frame before there is a place for it, which takes the longest: the images go to the GPU and
     /// get blurred. The size is a guess that is almost always right.
     pub fn draw_ahead(&mut self, id: u32, now: Instant) -> Result<(), Error> {
@@ -338,6 +406,10 @@ impl App {
         else {
             return Ok(());
         };
+        self.draw_ahead_of(id, size, now)
+    }
+
+    fn draw_ahead_of(&mut self, id: u32, size: Size, now: Instant) -> Result<(), Error> {
         self.draw(id, size, now)?;
         // The GPU has something to do until it is shown
         if let Painter::Gl(gl) = &self.painter {
@@ -405,6 +477,29 @@ impl App {
         if let Painter::Gl(gl) = &self.painter {
             gl.finish();
         }
+    }
+
+    /// While the compositor shows a first picture that wasn't drawn here, there is time to get the memory for the next one.
+    pub fn prepare_fade(&mut self, now: Instant) -> Result<(), Error> {
+        for id in self.ids() {
+            let Some(output) = self.outputs.iter().find(|o| o.id == id) else {
+                continue;
+            };
+            let Some(view) = &output.view else { continue };
+            let size = view.size.filter(|_| view.waiting && view.canvas.is_none());
+            let Some(size) = size.and_then(|size| output.size(Some(size), &self.core.config))
+            else {
+                continue;
+            };
+            self.draw_ahead_of(id, size, now)?;
+            // Again once it is known when it is shown
+            if let Some(output) = self.outputs.iter_mut().find(|o| o.id == id)
+                && let Some(view) = &mut output.view
+            {
+                view.drawn = None;
+            }
+        }
+        Ok(())
     }
 
     /// Draws what changed, wherever the compositor is ready for it.
@@ -536,6 +631,7 @@ impl App {
             _ => now + pace,
         });
         view.drawn = Some(size);
+        view.first = None;
         view.opacity = opacity;
         Ok(())
     }
@@ -572,6 +668,12 @@ impl App {
             view.surface.frame(qh, FrameOf::Complete(id));
         }
         view.drawn = None;
+        if let Some(first) = view.first.take() {
+            view.surface.attach(Some(&first), 0, 0);
+            view.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            view.surface.commit();
+            return Ok(());
+        }
         match (&view.canvas, &self.painter) {
             (Some(Canvas::Gl(window)), Painter::Gl(gl)) => gl.present(window)?,
             (Some(Canvas::Shm(buffers)), _) => {
@@ -677,7 +779,7 @@ impl Dispatch<ZwlrLayerSurfaceV1, u32> for App {
         event: zwlr_layer_surface_v1::Event,
         id: &u32,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         let Some(output) = app.outputs.iter_mut().find(|o| o.id == *id) else {
             return;
@@ -694,6 +796,9 @@ impl Dispatch<ZwlrLayerSurfaceV1, u32> for App {
                     prelock.configured = true;
                     if width > 0 && height > 0 {
                         output.known_size = Some((width, height));
+                    }
+                    if app.core.phase == crate::ui::core::Phase::Locking {
+                        app.request_prelock_frames(qh);
                     }
                 } else {
                     app.configure(*id, serial, (width, height));
@@ -785,7 +890,7 @@ impl Dispatch<WlCallback, FrameOf> for App {
         _: wl_callback::Event,
         of: &FrameOf,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         for output in &mut app.outputs {
             match of {
@@ -802,10 +907,16 @@ impl Dispatch<WlCallback, FrameOf> for App {
                 FrameOf::Prelock(id) if *id == output.id => {
                     if let Some(prelock) = &mut output.prelock {
                         prelock.waiting = false;
+                        prelock.frames += 1;
+                        prelock.drawn = Some(app.quiet);
                     }
                 }
                 _ => {}
             }
+        }
+        // Until the lock is asked for, which is at most a few of them
+        if matches!(of, FrameOf::Prelock(_)) {
+            app.request_prelock_frames(qh);
         }
     }
 }

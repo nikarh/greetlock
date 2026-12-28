@@ -1,10 +1,19 @@
 //! A picture of the desktop, taken right before locking: to fade from, and to blur behind the lock screen.
+//!
+//! The compositor draws it into memory of the GPU if it can (`greetlock_gl::Shared`), else into memory that both share. That
+//! takes much longer, for it to come from the GPU and for us to send it back.
 
 use std::rc::Rc;
 
-use greetlock_render::{Bitmap, Pixels};
-use wayland_client::protocol::{wl_output, wl_shm};
-use wayland_client::{Connection, Dispatch, QueueHandle, WEnum, delegate_noop};
+use std::os::fd::AsFd;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use greetlock_render::{Bitmap, Error, Pixels};
+use wayland_client::protocol::{wl_buffer::WlBuffer, wl_output, wl_shm};
+use wayland_client::{
+    Connection, Dispatch, QueueHandle, WEnum, delegate_noop, event_created_child,
+};
 use wayland_protocols::ext::image_capture_source::v1::client::{
     ext_image_capture_source_v1::ExtImageCaptureSourceV1,
     ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
@@ -14,12 +23,16 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{
     ext_image_copy_capture_manager_v1::{self, ExtImageCopyCaptureManagerV1},
     ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
 };
+use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+    zwp_linux_buffer_params_v1::{self, ZwpLinuxBufferParamsV1},
+    zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+};
 use wayland_protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_frame_v1::{self, ZwlrScreencopyFrameV1},
     zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
 };
 
-use super::shm::Buffer;
+use super::shm::{Buffer, Release};
 use super::{App, Painter};
 
 /// What the compositor says about the picture while it is taken.
@@ -28,10 +41,37 @@ pub struct Capture {
     frame: Option<Frame>,
     size: (u32, u32),
     format: Option<(wl_shm::Format, u32)>,
+    /// The GPU of the compositor, and what it can draw into there
+    device: Option<u64>,
+    gpu_formats: Vec<greetlock_gl::Format>,
+    /// On the GPU, once that was tried. Without `Ok` it can't be done there
+    on_gpu: Option<Result<OnGpu, ()>>,
     transform: Option<wl_output::Transform>,
     upside_down: bool,
     buffer: Option<Buffer>,
     over: bool,
+}
+
+pub struct OnGpu {
+    picture: Rc<Bitmap>,
+    params: ZwpLinuxBufferParamsV1,
+    /// Once the compositor took it
+    buffer: Option<WlBuffer>,
+}
+
+impl OnGpu {
+    pub fn buffer(&self) -> Option<&WlBuffer> {
+        self.buffer.as_ref()
+    }
+}
+
+impl Drop for OnGpu {
+    fn drop(&mut self) {
+        self.params.destroy();
+        if let Some(buffer) = &self.buffer {
+            buffer.destroy();
+        }
+    }
 }
 
 enum Frame {
@@ -43,18 +83,64 @@ enum Frame {
 }
 
 impl Capture {
+    fn end(&mut self) {
+        match self.frame.take() {
+            Some(Frame::Ext(session, frame)) => {
+                if let Some(frame) = frame {
+                    frame.destroy();
+                }
+                session.destroy();
+            }
+            Some(Frame::Wlr(frame)) => frame.destroy(),
+            None => {}
+        }
+    }
+
     pub fn is_over(&self) -> bool {
         self.over
     }
 
     /// Nothing is left to do but to wait.
     pub fn is_requested(&self) -> bool {
-        self.over || self.buffer.is_some()
+        let on_gpu = |on_gpu: &OnGpu| on_gpu.buffer.is_some();
+        self.over || self.buffer.is_some() || matches!(&self.on_gpu, Some(Ok(b)) if on_gpu(b))
     }
 }
 
 impl App {
-    /// Whether the compositor can do it at all.
+    /// What can be done before somebody asks for the lock. Not the memory for the pictures, which is a lot for all day long
+    /// and takes little time to get.
+    pub fn prepare_captures(&mut self) {
+        let possible = self.globals.dmabuf.is_some() && self.globals.copy.is_some();
+        if let Painter::Gl(gl) = &mut self.painter
+            && possible
+            && self.core.wants_desktop()
+        {
+            gl.prepare_to_share();
+        }
+    }
+
+    /// Nobody needs the pictures any more: they are overwritten, and what was made from them.
+    pub fn forget_desktop(&mut self) {
+        self.forget_desktop_of(None);
+    }
+
+    /// None: of all outputs
+    pub fn forget_desktop_of(&mut self, id: Option<u32>) {
+        let outputs = self.outputs.iter_mut();
+        for output in outputs.filter(|o| id.is_none_or(|id| o.id == id)) {
+            output.desktop_buffer = None;
+            let Some(desktop) = output.desktop.take() else {
+                continue;
+            };
+            if let Painter::Gl(gl) = &mut self.painter {
+                gl.wipe(&desktop);
+            }
+            desktop.wipe();
+        }
+    }
+
+    /// Asks for one, if the compositor can do it at all.
     pub fn start_capture(&mut self, id: u32, qh: &QueueHandle<Self>) {
         let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) else {
             return;
@@ -93,6 +179,91 @@ impl App {
     }
 
     /// Everything about the buffer is known: the compositor can fill one.
+    fn capture_into_any(&mut self, id: u32, qh: &QueueHandle<Self>) {
+        let Some(capture) = self.capture(id) else {
+            return;
+        };
+        if capture.on_gpu.is_none() {
+            let shared = self.share(id, qh);
+            if let Err(error) = &shared {
+                tracing::debug!("no picture of the desktop on the GPU: {error}");
+            }
+            if let Some(capture) = self.capture(id) {
+                capture.on_gpu = Some(shared.map_err(|_| ()));
+            }
+        }
+        // Otherwise the compositor says whether it takes the one on the GPU
+        let refused = |c: &mut Capture| matches!(c.on_gpu, Some(Err(())));
+        if self.capture(id).is_some_and(refused) {
+            self.capture_into_buffer(id, qh);
+        }
+    }
+
+    /// Memory of the GPU for it, which the compositor is told about.
+    fn share(&mut self, id: u32, qh: &QueueHandle<Self>) -> Result<OnGpu, Error> {
+        let not = |why: &str| Error(why.into());
+        let output = self.outputs.iter().find(|o| o.id == id);
+        let output = output.ok_or_else(|| not("the display is gone"))?;
+        let capture = output.capture.as_ref();
+        let capture = capture.ok_or_else(|| not("nobody wants it any more"))?;
+        let dmabuf = self.globals.dmabuf.as_ref();
+        let dmabuf = dmabuf.ok_or_else(|| not("no linux-dmabuf"))?;
+        let device = capture.device.ok_or_else(|| not("not offered"))?;
+        if output.transform != wl_output::Transform::Normal {
+            return Err(not("the display is turned"));
+        }
+        let Painter::Gl(gl) = &mut self.painter else {
+            return Err(not("drawing without the GPU"));
+        };
+        let shared = gl.share(capture.size, device, &capture.gpu_formats)?;
+        let params = dmabuf.create_params(qh, id);
+        let [high, low] = [shared.modifier >> 32, shared.modifier & 0xffff_ffff]
+            .map(|half| u32::try_from(half).unwrap_or_default());
+        for (index, plane) in (0..).zip(&shared.planes) {
+            let (offset, stride) = (plane.offset, plane.stride);
+            params.add(plane.file.as_fd(), index, offset, stride, high, low);
+        }
+        let (width, height) = (capture.size.0.cast_signed(), capture.size.1.cast_signed());
+        let flags = zwp_linux_buffer_params_v1::Flags::empty();
+        params.create(width, height, shared.format, flags);
+        Ok(OnGpu {
+            picture: shared.bitmap,
+            params,
+            buffer: None,
+        })
+    }
+
+    /// The compositor took the memory of the GPU, or didn't.
+    fn shared(&mut self, id: u32, buffer: Option<WlBuffer>, qh: &QueueHandle<Self>) {
+        let Some(capture) = self.capture(id) else {
+            return;
+        };
+        let size = capture.size;
+        if let (Some(buffer), Some(Frame::Ext(session, frame)), Some(Ok(on_gpu))) =
+            (buffer, &mut capture.frame, &mut capture.on_gpu)
+        {
+            *frame = Some(ask(session, &buffer, size, qh, id));
+            on_gpu.buffer = Some(buffer);
+        } else {
+            self.not_on_gpu(id, qh);
+        }
+    }
+
+    /// Takes it the other way.
+    fn not_on_gpu(&mut self, id: u32, qh: &QueueHandle<Self>) {
+        tracing::debug!("the compositor doesn't draw the desktop on the GPU for us");
+        if let Some(capture) = self.capture(id) {
+            capture.on_gpu = Some(Err(()));
+            // There can only be one at a time
+            if let Some(Frame::Ext(_, frame)) = &mut capture.frame
+                && let Some(frame) = frame.take()
+            {
+                frame.destroy();
+            }
+        }
+        self.capture_into_buffer(id, qh);
+    }
+
     fn capture_into_buffer(&mut self, id: u32, qh: &QueueHandle<Self>) {
         let Some(shm) = self.globals.shm.clone() else {
             return;
@@ -121,12 +292,8 @@ impl App {
         };
         match &mut capture.frame {
             Some(Frame::Ext(session, frame)) => {
-                let new = session.create_frame(qh, id);
-                new.attach_buffer(&buffer.buffer);
-                let (width, height) = (buffer.width.cast_signed(), buffer.height.cast_signed());
-                new.damage_buffer(0, 0, width, height);
-                new.capture();
-                *frame = Some(new);
+                let size = (buffer.width, buffer.height);
+                *frame = Some(ask(session, &buffer.buffer, size, qh, id));
             }
             Some(Frame::Wlr(frame)) => frame.copy(&buffer.buffer),
             None => return,
@@ -142,6 +309,7 @@ impl App {
             capture.over = true;
             if !good {
                 capture.buffer = None;
+                capture.on_gpu = None;
             }
         }
     }
@@ -153,23 +321,43 @@ impl App {
             let Some(mut capture) = output.capture.take() else {
                 continue;
             };
-            match capture.frame.take() {
-                Some(Frame::Ext(session, frame)) => {
-                    if let Some(frame) = frame {
-                        frame.destroy();
-                    }
-                    session.destroy();
-                }
-                Some(Frame::Wlr(frame)) => frame.destroy(),
-                None => {}
-            }
+            capture.end();
             if !capture.over {
                 tracing::warn!("a picture of the desktop took too long");
+                if let (Some(Ok(on_gpu)), Painter::Gl(gl)) = (&capture.on_gpu, &mut self.painter) {
+                    gl.wipe(&on_gpu.picture);
+                }
                 continue;
             }
-            output.desktop = capture.picture(on_gpu).map(Rc::new);
+            if let Some(Ok(on_gpu)) = capture.on_gpu.take() {
+                output.desktop = Some(on_gpu.picture.clone());
+                output.desktop_buffer = Some(on_gpu);
+            } else {
+                output.desktop = capture.picture(on_gpu).map(Rc::new);
+            }
         }
     }
+}
+
+/// For the next picture of the output, all of it.
+fn ask(
+    session: &ExtImageCopyCaptureSessionV1,
+    buffer: &WlBuffer,
+    (width, height): (u32, u32),
+    qh: &QueueHandle<App>,
+    id: u32,
+) -> ExtImageCopyCaptureFrameV1 {
+    let frame = session.create_frame(qh, id);
+    frame.attach_buffer(buffer);
+    frame.damage_buffer(0, 0, width.cast_signed(), height.cast_signed());
+    frame.capture();
+    frame
+}
+
+/// Without an alpha channel, which would make the desktop transparent. What the compositor likes most comes first.
+fn is_opaque(format: u32) -> bool {
+    // "XR24" and so on
+    format.to_le_bytes().first() == Some(&b'X')
 }
 
 impl Capture {
@@ -259,9 +447,10 @@ fn turn(pixels: Pixels, transform: wl_output::Transform) -> Pixels {
         Transform::_180 => (2, false),
         Transform::_270 => (3, false),
         Transform::Flipped => (0, true),
-        Transform::Flipped90 => (1, true),
+        // Mirrored after it was turned, which is turned the other way after it was mirrored
+        Transform::Flipped90 => (3, true),
         Transform::Flipped180 => (2, true),
-        Transform::Flipped270 => (3, true),
+        Transform::Flipped270 => (1, true),
         _ => return pixels,
     };
     let (width, height) = (pixels.width as usize, pixels.height as usize);
@@ -314,7 +503,19 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, u32> for App {
                 }
             }
             Event::ShmFormat { format } => app.capture_format(*id, format, 0),
-            Event::Done => app.capture_into_buffer(*id, qh),
+            Event::DmabufDevice { device } => {
+                if let Some(capture) = app.capture(*id) {
+                    capture.device = device.try_into().ok().map(u64::from_ne_bytes);
+                }
+            }
+            Event::DmabufFormat { format, modifiers } if is_opaque(format) => {
+                let modifiers = modifiers.as_chunks::<8>().0.iter();
+                let modifiers = modifiers.map(|m| u64::from_ne_bytes(*m)).collect();
+                if let Some(capture) = app.capture(*id) {
+                    capture.gpu_formats.push((format, modifiers));
+                }
+            }
+            Event::Done => app.capture_into_any(*id, qh),
             Event::Stopped => app.capture_done(*id, false),
             _ => {}
         }
@@ -328,7 +529,7 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, u32> for App {
         event: ext_image_copy_capture_frame_v1::Event,
         id: &u32,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         use ext_image_copy_capture_frame_v1::Event;
         match event {
@@ -340,10 +541,39 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, u32> for App {
                 }
             }
             Event::Ready => app.capture_done(*id, true),
-            Event::Failed { .. } => app.capture_done(*id, false),
+            Event::Failed { .. } => {
+                if app.capture(*id).is_some_and(|c| c.buffer.is_none()) {
+                    app.not_on_gpu(*id, qh);
+                } else {
+                    app.capture_done(*id, false);
+                }
+            }
             _ => {}
         }
     }
+}
+
+impl Dispatch<ZwpLinuxBufferParamsV1, u32> for App {
+    fn event(
+        app: &mut Self,
+        _: &ZwpLinuxBufferParamsV1,
+        event: zwp_linux_buffer_params_v1::Event,
+        id: &u32,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_linux_buffer_params_v1::Event::Created { buffer } => {
+                app.shared(*id, Some(buffer), qh);
+            }
+            _ => app.shared(*id, None, qh),
+        }
+    }
+
+    event_created_child!(App, ZwpLinuxBufferParamsV1, [
+        zwp_linux_buffer_params_v1::EVT_CREATED_OPCODE =>
+            (WlBuffer, Release::new(Arc::new(AtomicBool::new(false)))),
+    ]);
 }
 
 impl Dispatch<ZwlrScreencopyFrameV1, u32> for App {
@@ -396,6 +626,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, u32> for App {
 }
 
 delegate_noop!(App: ExtImageCopyCaptureManagerV1);
+delegate_noop!(App: ignore ZwpLinuxDmabufV1);
 delegate_noop!(App: ExtOutputImageCaptureSourceManagerV1);
 delegate_noop!(App: ExtImageCaptureSourceV1);
 delegate_noop!(App: ZwlrScreencopyManagerV1);
@@ -429,5 +660,8 @@ mod tests {
         assert_eq!(turned(Transform::_180), (3, vec![5, 4, 3, 2, 1, 0]));
         assert_eq!(turned(Transform::_270), (2, vec![2, 5, 1, 4, 0, 3]));
         assert_eq!(turned(Transform::Flipped), (3, vec![2, 1, 0, 5, 4, 3]));
+        assert_eq!(turned(Transform::Flipped90), (2, vec![0, 3, 1, 4, 2, 5]));
+        assert_eq!(turned(Transform::Flipped180), (3, vec![3, 4, 5, 0, 1, 2]));
+        assert_eq!(turned(Transform::Flipped270), (2, vec![5, 2, 4, 1, 3, 0]));
     }
 }
