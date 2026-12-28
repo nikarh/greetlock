@@ -1,0 +1,16 @@
+# From the login screen to the session without the text console in between, see src/handover.rs
+
+[Unit]
+Description=Hand the screen over from the login screen to the session
+Documentation=https://github.com/nikarh/greetlock/blob/main/docs/design.md
+
+[Socket]
+ListenStream=/run/greetlock-handover.sock
+Accept=yes
+# As in greetd's config
+SocketUser=greeter
+SocketMode=0600
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

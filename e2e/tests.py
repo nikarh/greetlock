@@ -6,6 +6,7 @@ import struct
 import time
 import zlib
 
+import boot
 from desktop import BACKGROUND, COLORS, COMPOSITORS, FAILED, GREETERS, SCALE, Failed, Reader, config, install_module
 from vm import READ_MEMORY, field, millimeters
 
@@ -1257,6 +1258,174 @@ def logs_in(d):
         d.vm.wait_for("! pgrep -u greeter 'greetlock|sway|Hyprland|labwc|cage'", 10)
 
 
+# From the login screen to the session. Whose picture is on the display is what the kernel says: a console that is only
+# there for a moment would not be in every film
+
+WATCH = """import re, subprocess, time
+seen, end = None, time.monotonic() + 60
+while time.monotonic() < end:
+    with open("/sys/kernel/debug/dri/0000:00:05.0/state") as state:
+        plane = state.read().split("plane[")[1]
+    owner = re.search("allocated by = (.*)", plane)
+    owner = owner[1].strip() if owner and "fb=0\\n" not in plane else "nobody"
+    if owner != seen:
+        print(f"{time.monotonic():.3f} {owner}", flush=True)
+        seen = owner
+"""
+
+
+@contextlib.contextmanager
+def watched(d):
+    """Gives a function that says whose pictures were on the display since then, one after the other."""
+    d.vm.root("mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug; "
+              "ls -d /sys/kernel/debug/dri/0000:00:05.0")
+    d.vm.write("/opt/e2e/watch.py", WATCH)
+    d.vm.root("rm -f /tmp/shown; systemctl stop watch 2> /dev/null; systemd-run -q --collect --unit watch "
+              "-p StandardOutput=file:/tmp/shown python3 -I /opt/e2e/watch.py")
+    d.vm.wait_for("test -s /tmp/shown")
+    try:
+        yield lambda: [line.split(maxsplit=1)[1] for line in d.vm.root("cat /tmp/shown").splitlines()]
+    finally:
+        d.vm.root("systemctl stop watch", check=False)
+
+
+def instead_of_the_session(d, script):
+    d.vm.write("/opt/e2e/session.sh", f"#!/bin/sh\n{script}\n", "755")
+
+
+def film(d, seconds, until=lambda screen: False):
+    """The pictures that differ from the one before."""
+    pictures, deadline = [d.vm.screen()], time.monotonic() + seconds
+    while time.monotonic() < deadline and not until(pictures[-1]):
+        screen = d.vm.screen()
+        if screen.pixels != pictures[-1].pixels:
+            pictures.append(screen)
+    return pictures
+
+
+def lets_go(d):
+    """Nothing of the service is left, and the kernel has its console again."""
+    d.vm.wait_for("! systemctl list-units --no-legend 'greetlock-handover@*' | grep .", 15)
+    left = d.vm.root("ls /run/greetlock-handover 2> /dev/null; cat /sys/module/drm_kms_helper/parameters/fbdev_emulation")
+    expect(left == "Y", f"this is left: {left}")
+
+
+CONSOLE = "[fbcon]"
+
+
+@test("greeter", GREETERS, keeps_clean=False, prepare=lambda d: None)
+def no_console_before_the_session(d):
+    with greeter_of(d), watched(d) as shown:
+        d.enter("alice-pass")
+        pictures = film(d, 30, lambda screen: screen.count(COLORS["alice"]) > 500_000)
+        owners = shown()
+    expect(pictures[-1].count(COLORS["alice"]) > 500_000, "there is no desktop")
+    expect(CONSOLE not in owners, f"the console was there: {owners}")
+    if d.greeter_name == "direct":
+        expect(owners == ["greetlock", "sway"], f"there was something in between: {owners}")
+    logins = [screen for screen in pictures if boot.is_login(screen)]
+    expect(logins and boot.dots(logins[-1]) == 0, "what stays says how much was typed")
+    lets_go(d)
+
+
+@test("greeter", ["direct"], keeps_clean=False, prepare=lambda d: None)
+def no_console_before_other_compositors(d):
+    for compositor, name in {"labwc": "labwc", "hyprland": "Hyprland"}.items():
+        original = d.greeter
+        with greeter_of(d):
+            # The desktop of `greeter_of` is sway
+            d.compositor, d.greeter = compositor, lambda: original("direct")
+            d.start(login=False)
+            with watched(d) as shown:
+                d.enter("alice-pass")
+                d.wait_for_desktop()
+                owners = shown()
+        expect([owner.lower() for owner in owners] == ["greetlock", name.lower()], f"{compositor}: {owners}")
+        lets_go(d)
+
+
+@test("greeter", ["direct"], keeps_clean=False, prepare=lambda d: None)
+def the_login_screen_stays_if_there_is_no_session(d):
+    for script in ["exec /nonexistent", "sleep 1; exit 1"]:
+        with greeter_of(d), watched(d) as shown:
+            instead_of_the_session(d, script)
+            before = d.vm.root("pgrep -o -u greeter -x greetlock")
+            d.enter("alice-pass")
+            d.vm.wait_for(f"pid=$(pgrep -o -u greeter -x greetlock) && test $pid != {before}")
+            pictures = film(d, 2)
+            owners = shown()
+            expect(set(owners) == {"greetlock"}, f"{script}: there was something else: {owners}")
+            expect(all(boot.is_login(screen) for screen in pictures), f"{script}: it wasn't there all the time")
+            # And it works
+            d.greeter()
+            d.enter("alice-pass")
+            d.wait_for_desktop()
+        lets_go(d)
+
+
+@test("greeter", ["direct"], keeps_clean=False, prepare=lambda d: None)
+def there_is_a_way_out_of_a_kept_picture(d):
+    def console(screen):
+        return screen.count((0, 0, 0)) > 0.8 * screen.width * screen.height
+
+    ways = {
+        "another terminal": lambda: d.vm.press("ctrl", "alt", "f2"),
+        "the service crashes": lambda: d.vm.root("systemctl kill -s KILL 'greetlock-handover@*'"),
+        # Which may be what it is there for
+        "a session that only writes": lambda: None,
+    }
+    for way, take in ways.items():
+        with greeter_of(d), watched(d) as shown:
+            instead_of_the_session(d, "echo something; sleep 40")
+            d.enter("alice-pass")
+            d.vm.wait_for("pgrep -u alice sleep")
+            time.sleep(1)
+            expect(boot.is_login(d.vm.screen()), f"{way}: the picture didn't stay")
+            take()
+            d.wait(console, 20, f"{way}: the console doesn't come")
+            expect(shown()[-1] == CONSOLE, f"{way}: {shown()}")
+        lets_go(d)
+
+
+@test("greeter", ["direct"], keeps_clean=False, prepare=lambda d: None)
+def logs_in_without_the_service(d):
+    d.vm.root("systemctl disable --now greetlock-handover.socket")
+    try:
+        with greeter_of(d):
+            d.enter("alice-pass")
+            d.wait_for_desktop()
+    finally:
+        d.vm.root("systemctl enable --now greetlock-handover.socket")
+
+
+@test("greeter", ["direct"], keeps_clean=False, prepare=lambda d: None)
+def only_the_login_screen_can_keep_a_picture(d):
+    keep = """import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(5)
+s.connect("/run/greetlock-handover.sock")
+s.sendall(bytes([int(sys.argv[1])]))
+print("kept" if s.recv(1) else "refused")"""
+    d.vm.write("/opt/e2e/keep.py", keep)
+
+    def ask(user, terminal):
+        return d.vm.root(f"runuser -u {user} -- python3 -I /opt/e2e/keep.py {terminal} 2>&1 | tail -n 1", check=False)
+
+    with greeter_of(d):
+        expect("PermissionError" in ask("alice", 1), "alice can connect")
+        # Not the one on the screen, and none at all
+        for terminal in [2, 0, 255]:
+            answer = ask("greeter", terminal)
+            expect(answer == "refused" or "ConnectionReset" in answer, f"terminal {terminal}: {answer}")
+        expect(ask("greeter", 1) == "kept", "not even the login screen can, so this shows nothing")
+        d.unlock()
+        d.wait_for_agent()
+        # It is the terminal of alice now
+        answer = ask("greeter", 1)
+        expect(answer == "refused" or "ConnectionReset" in answer, f"on the desktop of alice: {answer}")
+    lets_go(d)
+
+
 @test("greeter", GREETERS, keeps_clean=False, prepare=lambda d: None)
 def the_compositor_offers_nothing(d):
     """No terminal, menu or launcher, by any of the keys that compositors have for them."""
@@ -1600,6 +1769,21 @@ def escape_goes_back(d):
     d.assert_locked()
     d.vm.wait_for("! systemctl list-units --no-legend 'greetlock-greeter@*' | grep .", 15)
     d.unlock()
+
+
+@test("users", keeps_clean=False)
+def no_console_before_the_session_of_somebody_else(d):
+    d.lock()
+    d.vm.press("down")
+    d.vm.press("ret")
+    wait_for_switch(d, away=True)
+    d.wait_for_color(BACKGROUND)
+    time.sleep(1)
+    with watched(d) as shown:
+        d.unlock("bob")
+        owners = shown()
+    expect(owners == ["greetlock", "sway"], f"there was something in between: {owners}")
+    lets_go(d)
 
 
 @test("users", keeps_clean=False)

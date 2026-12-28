@@ -98,6 +98,8 @@ def install(vm, binary):
     for name, path in {
         "greetlock.pam": "/etc/pam.d/greetlock",
         "greetlock-greeter@.service": "/usr/lib/systemd/system/greetlock-greeter@.service",
+        "greetlock-handover.socket": "/usr/lib/systemd/system/greetlock-handover.socket",
+        "greetlock-handover@.service": "/usr/lib/systemd/system/greetlock-handover@.service",
         "greetlock.rules": "/usr/share/polkit-1/rules.d/50-greetlock.rules",
         "greetlock.tmpfiles": "/usr/lib/tmpfiles.d/greetlock.conf",
         "greetlock-standby.service": "/usr/lib/systemd/user/greetlock-standby.service",
@@ -112,7 +114,8 @@ def install(vm, binary):
     # Otherwise three wrong passwords lock the account for ten minutes
     vm.write("/etc/security/faillock.conf", "deny = 0\n")
     vm.root("faillock --user alice --reset; faillock --user bob --reset")
-    vm.root("systemd-tmpfiles --create greetlock.conf; systemctl daemon-reload; systemctl restart polkit")
+    vm.root("systemd-tmpfiles --create greetlock.conf; systemctl daemon-reload; systemctl restart polkit; "
+            "systemctl enable --now greetlock-handover.socket")
 
 
 def install_module(vm):

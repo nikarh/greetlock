@@ -442,7 +442,7 @@ impl Supervisor {
             }),
         };
         match ui::lock(options) {
-            Ok(Exit::Done) => DONE,
+            Ok(Exit::Done | Exit::Session) => DONE,
             Ok(Exit::LockAgain) => LOCK_AGAIN,
             Ok(Exit::Refused) => REFUSED,
             Err(error) => {

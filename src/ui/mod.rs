@@ -55,8 +55,10 @@ impl From<wayland_client::backend::WaylandError> for Error {
 /// Why it ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
-    /// The right password, or a session was started
+    /// The right password, or the login screen isn't needed any more
     Done,
+    /// The login screen makes room for a session, which draws next
+    Session,
     /// There was a request to lock again meanwhile, or the config changed while waiting for one
     LockAgain,
     /// Another lock screen is there already, or the compositor doesn't want one

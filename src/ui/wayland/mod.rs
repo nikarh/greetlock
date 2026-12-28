@@ -49,7 +49,7 @@ use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::Z
 use self::power::Power;
 use self::seat::{Repeat, Seat};
 use self::surface::{Prelock, View};
-use super::core::{Auth, Core, IMAGES_TIMEOUT, Message, People, Phase};
+use super::core::{Auth, Core, IMAGES_TIMEOUT, LAST_TIMEOUT, Message, People, Phase};
 use super::hint;
 use super::{Error, Exit, Options, Progress};
 use crate::auth::fingerprint;
@@ -509,10 +509,31 @@ impl Ui {
                 drop(hint);
                 let _ = thread.join();
             }
-        } else if self.app.core.mode == Mode::Greeter && exit == Exit::Done {
+        } else if self.app.core.mode == Mode::Greeter && matches!(exit, Exit::Done | Exit::Session)
+        {
+            if exit == Exit::Session {
+                self.app.core.forget_for_last();
+                let shown = self.draw_last().unwrap_or_else(|error| {
+                    tracing::warn!("can't draw the last picture: {error}");
+                    false
+                });
+                self.app.core.hand_over(shown);
+            }
             self.end_compositor()?;
         }
         Ok(exit)
+    }
+
+    /// The login screen without what was typed. Whether the compositor has drawn it.
+    fn draw_last(&mut self) -> Result<bool, Error> {
+        let drawn = |app: &App| {
+            let mut views = app.outputs.iter().filter_map(|o| o.view.as_ref());
+            views.all(View::is_complete)
+        };
+        self.app.start_scenes_over();
+        self.app.render(Instant::now(), &self.queue.handle())?;
+        self.wait_until(Instant::now() + LAST_TIMEOUT, drawn)?;
+        Ok(drawn(&self.app))
     }
 
     /// greetd starts the session when the login screen is gone, with the compositor it runs in.

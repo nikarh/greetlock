@@ -211,10 +211,18 @@ and Plymouth's command.
 
 ## What still turns black
 
-- **Before the splash**: firmware and boot loader draw what they want. Some drivers show garbage or nothing for a moment
-  when they take the display over from the firmware; the splash is there again with their first picture.
-- **From the login screen to the desktop**: greetd ends one before it starts the other, and the desktop's compositor starts
-  with a black picture.
+- **Before the splash**: firmware and boot loader draw what they want, and a menu usually leaves a black screen behind.
+  With `quiet` on the kernel's command line the kernel then leaves the screen alone (Linux 4.19, with
+  `CONFIG_FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER`): what the firmware or the boot loader showed last stays until the splash
+  has its first picture, about 0.3 seconds after systemd starts in the initramfs. That needs UEFI and `simpledrm`, which
+  has to be built into the kernel. Without them the screen is black or has text on it until the card's own driver is
+  there, so that belongs into the initramfs (`kms` in mkinitcpio).
+- **When the card's driver takes over from the firmware**, some show garbage or nothing for a moment. The splash is there
+  again with their first picture.
+- **From the login screen to the desktop**: most compositors start with a black picture. What was before that is
+  [gone](design.md#to-the-desktop).
+- **From the desktop to the login screen**: the text console for about a quarter of a second, and then the login screen
+  fades in.
 - **At the very end**: the kernel turns the card off just before the machine.
 
 ## Not there

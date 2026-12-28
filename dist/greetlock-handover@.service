@@ -1,0 +1,44 @@
+# One for each login screen where somebody logs in. It ends when the session has drawn its first picture
+
+[Unit]
+Description=Keep the login screen's last picture until the session draws
+Documentation=https://github.com/nikarh/greetlock/blob/main/docs/design.md
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/bin/greetlock keep-picture
+ExecStopPost=/usr/bin/greetlock keep-picture --end
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=greetlock-handover
+# The login screen looks in there
+RuntimeDirectory=greetlock-handover/%i
+RuntimeDirectoryMode=0755
+# Root, but only for what it is there for: the mode of the terminal on the screen, whether the kernel draws its console,
+# and which picture is on the displays
+CapabilityBoundingSet=CAP_SYS_TTY_CONFIG
+NoNewPrivileges=yes
+DevicePolicy=closed
+DeviceAllow=/dev/tty0 rw
+DeviceAllow=char-drm r
+ProtectSystem=strict
+ReadWritePaths=-/sys/module/drm_kms_helper/parameters/fbdev_emulation
+ProtectHome=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
