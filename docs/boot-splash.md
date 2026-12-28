@@ -37,23 +37,22 @@ look. Without a keymap the splash doesn't start, as nobody could type.
 
 ## The console's prompt
 
-systemd's prompt on the console (`systemd-ask-password-console`) is not held back while the splash runs, so that there
-is a way to answer if the splash dies or hangs. It has a price: its text is the first thing that is written to the
-console. Where the kernel had left the screen to the firmware until then (`quiet`), the console takes it over at that
-moment, and the firmware's logo can give way to a black screen before the splash has its first picture.
+systemd also asks on the console (`systemd-ask-password-console`). Its text is the first thing that is written there,
+and where the kernel had left the screen to the firmware until then (`quiet`), the console takes the screen over at that
+moment: the firmware's logo gives way to a black screen before the splash has its first picture.
 
-Plymouth does the opposite: the console's prompt is skipped while `/run/plymouth/pid` exists. The logo stays, and a
-Plymouth that crashes usually leaves nothing that asks.
+So the splash holds that prompt back, the way Plymouth does: it writes `/run/plymouth/pid` before it says that it is
+ready, and the prompt's units are skipped while that file exists. Unlike Plymouth it gives the prompt back when it can't
+ask any more. `greetlock-splash.service` removes the file and starts the prompt:
 
-To have no black screen, at the price of having no prompt if the splash fails, put both of these on the kernel's command
-line:
+- when the splash ends, however it does, also with a crash,
+- when it hangs: systemd's watchdog ends it after 30 seconds,
+- when there is a question and no display to show it on for 5 seconds, which ends the splash.
 
-```text
-rd.systemd.mask=systemd-ask-password-console.path rd.systemd.mask=systemd-ask-password-console.service
-```
+A splash that doesn't start never writes the file.
 
-Try the splash without them first. With them, a splash that doesn't come up leaves an encrypted disk with nobody asking
-for its password, so keep a boot entry without them.
+`console_prompt = "always"` under `[splash]` leaves the console's prompt running behind the splash, where it can be
+typed into as soon as the splash is gone, at the price of the black screen.
 
 ## The screen
 
@@ -166,8 +165,6 @@ PackageKit, and login managers for the handoff. The splash therefore
 The address of the socket has no owner while no splash runs, so any program can take it. The command and the login
 screen therefore only talk to a process of root's, and otherwise go on as if there was no splash. The splash itself then
 starts without the socket.
-
-It doesn't write `/run/plymouth/pid`, which would turn off systemd's prompt on the console: the way out if the splash dies.
 
 ## To the login screen
 

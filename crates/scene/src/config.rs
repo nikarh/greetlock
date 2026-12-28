@@ -226,6 +226,18 @@ pub struct Splash {
     pub options: Option<String>,
     /// Whether the picture stays until greetlock's login screen says that it is there
     pub handover: bool,
+    /// When systemd asks on the console as well
+    pub console_prompt: ConsolePrompt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConsolePrompt {
+    /// Once the splash has ended with an error
+    #[default]
+    OnFailure,
+    /// Also behind the splash
+    Always,
 }
 
 impl Default for Splash {
@@ -235,6 +247,7 @@ impl Default for Splash {
             variant: None,
             options: None,
             handover: true,
+            console_prompt: ConsolePrompt::default(),
         }
     }
 }

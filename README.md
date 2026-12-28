@@ -154,7 +154,7 @@ without a working driver there is no splash at all.
 | Escape, Ctrl+U | delete everything |
 | Escape on an empty field, or without one | the log, and back |
 
-If the firmware's logo turns black for a moment before the splash is there, see
+While it asks, systemd doesn't ask on the console as well, and does again if the splash fails: see
 [The console's prompt](docs/boot-splash.md#the-consoles-prompt).
 
 The bar and the time that is left come from the last five boots, so the first one has none. If the splash ever fails,
@@ -443,6 +443,7 @@ There are two ways to unlock with a finger. They use the same reader, so take on
 |---|---|---|
 | `layout`, `variant`, `options` | of the console | the keyboard, by xkb's names, also on the login screen. Needed if `KEYMAP` in `/etc/vconsole.conf` is one that xkb doesn't have |
 | `handover` | `true` | leave the last picture until the login screen is there |
+| `console_prompt` | `"on-failure"` | when systemd asks on the console as well: once the splash has failed, or `"always"`, see [there](docs/boot-splash.md#the-consoles-prompt) |
 
 ### `[animation]`
 
