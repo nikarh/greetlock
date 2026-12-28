@@ -892,6 +892,9 @@ impl Dispatch<WlCallback, FrameOf> for App {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
+        if let FrameOf::View(id) = of {
+            app.display_shows(*id);
+        }
         for output in &mut app.outputs {
             match of {
                 FrameOf::View(id) if *id == output.id => {

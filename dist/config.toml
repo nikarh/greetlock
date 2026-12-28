@@ -11,6 +11,8 @@ renderer = "auto"
 # For the pixels of a picture at most, in MiB. The second one is for the pictures of the users
 # picture_memory = 512
 # avatar_memory = 64
+# Seconds without anybody there until the displays are turned off, 0: never
+# display_off = { ac = 600, battery = 60 }
 
 [lock]
 pam_service = "greetlock"

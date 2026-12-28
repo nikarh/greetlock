@@ -303,6 +303,18 @@ impl<T> Cards<T> {
         }
     }
 
+    /// Until the next picture, which turns each of them on again.
+    pub fn turn_off(&mut self) {
+        for card in &mut self.cards {
+            for screen in card.screens.iter_mut().filter(|screen| screen.lit) {
+                if let Err(error) = card.device.set_crtc(screen.crtc, None, (0, 0), &[], None) {
+                    tracing::warn!("can't turn {} off: {error}", screen.name.name);
+                }
+                (screen.stale, screen.lit, screen.flipping) = (true, false, false);
+            }
+        }
+    }
+
     /// The pictures stay even when the cards are closed, until somebody draws.
     pub fn leave_pictures(&mut self) {
         for card in &self.cards {

@@ -6,6 +6,7 @@
 
 mod core;
 mod direct;
+mod displays;
 mod hint;
 mod wayland;
 

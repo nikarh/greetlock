@@ -21,7 +21,7 @@ use rustix::event::{PollFd, PollFlags, Timespec};
 
 use self::cursor::Cursor;
 use self::input::Input;
-use super::core::{Auth, Core, IMAGES_TIMEOUT, Message, People, Phase};
+use super::core::{Auth, Core, IMAGES_TIMEOUT, Message, People};
 use super::{Error, Exit, Options};
 use crate::login1::{self, Turn};
 use crate::mailbox::{Inbox, Mailbox};
@@ -79,6 +79,8 @@ pub struct Direct {
     cursor: Cursor,
     /// This session is the one on the screen
     active: bool,
+    /// While the displays are off: their names
+    off: Option<Vec<String>>,
 }
 
 impl Direct {
@@ -117,6 +119,7 @@ impl Direct {
             input,
             cursor: Cursor::new(),
             active: true,
+            off: None,
             core,
             inbox,
             seat,
@@ -144,24 +147,27 @@ impl Direct {
         }
         self.core.state.time = LocalTime::now();
         self.find_displays();
-        self.core.phase = Phase::Locked;
-        self.core.locked_at = Some(Instant::now());
-        self.core.watch_sleep();
+        self.core.start();
         loop {
             let now = Instant::now();
             let screens = self.cards.cards.iter().flat_map(|card| &card.screens);
             self.core.tick(
                 now,
-                self.active,
+                self.is_seen(),
                 screens.map(|screen| &screen.content.scene),
             );
+            self.turn_displays();
             if let Some(key) = self.input.repeat(now) {
                 self.core.key(key);
             }
             if let Some(exit) = self.core.exit {
+                // What is on them stays until the desktop draws, and must not be nothing
+                if self.active && self.core.displays.are_waking() {
+                    self.draw(now);
+                }
                 return Ok(exit);
             }
-            if self.active {
+            if self.is_seen() {
                 self.draw(now);
             }
             if !self.core.said_shown && self.is_shown(now) {
@@ -169,6 +175,23 @@ impl Direct {
             }
             self.wait(self.deadline(Instant::now()))?;
         }
+    }
+
+    fn is_seen(&self) -> bool {
+        self.active && !self.core.displays.are_off()
+    }
+
+    /// Off, as soon as `core` wants that. The next picture turns them on again.
+    fn turn_displays(&mut self) {
+        let off = self.core.displays.are_off();
+        if !off {
+            self.off = None;
+        } else if self.off.is_none() {
+            let names = self.cards.screens().map(|screen| screen.name.name.clone());
+            self.off = Some(names.collect());
+            self.cards.turn_off();
+        }
+        self.input.displays_are(off);
     }
 
     fn is_shown(&self, now: Instant) -> bool {
@@ -181,11 +204,11 @@ impl Direct {
 
     fn deadline(&self, now: Instant) -> Option<Instant> {
         let screens = self.cards.cards.iter().flat_map(|card| &card.screens);
-        let ready = screens.filter(|screen| self.active && screen.is_ready());
+        let ready = screens.filter(|screen| self.is_seen() && screen.is_ready());
         let frames = ready.map(|screen| screen.content.drawn.map_or(now, |drawn| drawn + FRAME));
         let shown = (!self.core.said_shown).then(|| now + SHOWN_TIMEOUT);
         [
-            self.core.deadline(self.active),
+            self.core.deadline(self.is_seen()),
             self.input.deadline(),
             shown,
         ]
@@ -256,10 +279,12 @@ impl Direct {
         match turn.map_err(|error| Error::Seat(error.to_string()))? {
             Some(Turn::Away) if self.active => {
                 self.active = false;
+                self.core.turn(true);
                 self.input.suspend();
             }
             Some(Turn::Back) if !self.active => {
                 self.active = true;
+                self.core.turn(false);
                 self.input.resume();
                 self.cards.activate();
                 self.find_displays();
@@ -287,6 +312,11 @@ impl Direct {
     fn displays_changed(&mut self) {
         let sizes = self.cards.screens().map(|screen| screen.size).collect();
         self.cursor.set_screens(sizes);
+        // Some that are off say that they are gone, and come back. Only one that wasn't there has somebody next to it
+        let known = |name: &String| self.off.as_ref().is_none_or(|off| off.contains(name));
+        if !self.cards.screens().all(|screen| known(&screen.name.name)) {
+            self.core.stay_on();
+        }
     }
 
     fn device(&mut self, event: Event) {
@@ -314,6 +344,14 @@ impl Direct {
 
     fn input(&mut self) -> Result<(), Error> {
         self.input.read()?;
+        self.input_events();
+        if self.input.is_used() {
+            self.core.stay_on();
+        }
+        Ok(())
+    }
+
+    fn input_events(&mut self) {
         while let Some(event) = self.input.next_event() {
             match event {
                 input::Event::Keys(keys) => {
@@ -345,7 +383,6 @@ impl Direct {
                 input::Event::Touched(at) => self.click(self.cursor.place(at)),
             }
         }
-        Ok(())
     }
 
     fn action_at(
@@ -424,6 +461,7 @@ impl Direct {
                     continue;
                 }
                 self.core.shown.get_or_insert(now);
+                self.core.displays_show();
                 if again && let Some(screen) = card.screens.get_mut(index) {
                     screen.stale = true;
                 }

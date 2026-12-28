@@ -262,8 +262,28 @@ Colors are `"#rrggbb"` or `"#rrggbbaa"`. A border color can be a gradient: `{ co
 | `picture_memory` | `512` | how much memory the pixels of a picture may need, in MiB: 4 bytes for each. One that needs more isn't shown, and the log says so |
 | `avatar_memory` | `64` | the same for the pictures of the users, who can change them by themselves: 4096×4096 pixels |
 | `fail_timeout` | `3000` | how long an error shows, in milliseconds |
+| `display_off` | `{ ac = 600, battery = 60 }` | after how many seconds without anybody there the displays are turned off, plugged in and on the battery. `0`: never. [More below](#displays-that-turn-off) |
 | `renderer` | `"auto"` | `"gl"`, `"cpu"`, or the GPU if it works |
 | `scale` | by the size of the display | pixels for each fifth of a millimeter, for some outputs, such as `{ "HDMI-A-1" = 2.0 }`. For a television far away, or a display that says a wrong size |
+
+#### Displays that turn off
+
+While the screen is locked, and on the login screen, the displays are turned off when nobody does anything. The time counts
+from the last key, movement or touch. When the machine is unplugged the time for the battery counts from the same moment,
+so after five minutes the displays go off at once.
+
+- Any key, the mouse or a touch turns them on, and does nothing else: **that key isn't typed into the field**, since nobody
+  could see where it went. So press any key first, and type the password when you see the field.
+- They are also turned on when there is something to read, such as a finger that isn't recognized, and when a finger unlocks
+  the screen.
+- They stay on while a password is checked.
+- In a compositor this needs the protocol wlr-output-power-management: sway, Hyprland and labwc have it. niri and cage
+  don't, so there nothing happens, and the log says so. The login screen without a compositor needs nothing.
+
+With this there is no need for swayidle or hypridle to turn them off while the screen is locked. If another program is to do
+it, set both times to `0`. Then greetlock leaves the displays as they are, on or off, with one exception: if all of them are
+off when a finger unlocks the screen, it turns them on, since that program can't hear a finger. It should turn them on for a
+key as well, which greetlock then takes for one that is typed.
 
 ### `[lock]`
 

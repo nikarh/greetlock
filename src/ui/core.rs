@@ -6,6 +6,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use greetlock_bus as bus;
@@ -18,6 +19,7 @@ use greetlock_scene::scene::{self, Field, Motion, Person, Scene, State, Status};
 use greetlock_scene::template::Variables;
 use greetlock_secret::Secret;
 
+use super::displays::Displays;
 use super::{Exit, Progress};
 use crate::auth::greetd::{Greetd, Login};
 use crate::auth::pam::Pam;
@@ -42,6 +44,8 @@ pub enum Message {
     Sleep(Sleep),
     /// Whether the machine runs on its battery
     Battery(bool),
+    /// Another session is on the displays now, or this one again
+    Away(bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +146,9 @@ pub struct Core {
     pub images: Images,
     pub state: State,
     pub secret: Secret,
+    pub displays: Displays,
+    /// Hears what the kernel says about the battery
+    power: Option<JoinHandle<()>>,
     /// Or about to be. Nothing is typed
     asleep: bool,
     /// The machine waits with that until this is gone
@@ -222,6 +229,8 @@ impl Core {
                 motion: Motion::default(),
             },
             secret,
+            displays: Displays::new(config.general.display_off),
+            power: None,
             asleep: false,
             delay: None,
             held: None,
@@ -263,9 +272,10 @@ impl Core {
             Phase::Leaving(start) => Some(start + self.fade_out_time()),
             _ => None,
         };
+        let off = self.displays.deadline().filter(|_| self.may_turn_off());
         let commands = self.next_commands.iter().copied().flatten().min();
         let picture = [self.next_clock, commands].map(|next| next.filter(|_| seen));
-        [leaving, self.fail_until]
+        [leaving, self.fail_until, off]
             .into_iter()
             .chain(picture)
             .flatten()
@@ -288,6 +298,10 @@ impl Core {
                 self.ready();
             }
         }
+        if self.may_turn_off() && self.displays.turn_off(now) {
+            tracing::debug!("nobody is there, turning the displays off");
+            return;
+        }
         if self.next_clock.is_none_or(|next| now >= next) {
             self.state.time = LocalTime::now();
             let next = scenes
@@ -302,6 +316,45 @@ impl Core {
         }
         if seen {
             self.repeat_commands(now);
+        }
+    }
+
+    /// The compositor shows nothing of the desktop any more, or the login screen is there.
+    pub fn start(&mut self) {
+        let now = Instant::now();
+        self.phase = Phase::Locked;
+        self.locked_at = Some(now);
+        self.watch_sleep();
+        if self.displays.go_off() {
+            self.displays.start(now);
+            self.watch_power();
+        }
+    }
+
+    /// Not while there is something to wait for, nor before all of it is on the screen.
+    fn may_turn_off(&self) -> bool {
+        self.phase == Phase::Locked && self.said_shown && !self.asleep && !self.is_checking()
+    }
+
+    /// Somebody did something, or there is something new to read: turns the displays on, or keeps them on.
+    pub fn stay_on(&mut self) {
+        if self.displays.stay_on(Instant::now()) {
+            tracing::debug!("turning the displays on");
+            self.redraw();
+        }
+    }
+
+    /// A display shows a picture. What it says is there from now on.
+    pub fn displays_show(&mut self) {
+        if self.displays.show() && self.state.field.status == Status::Failed {
+            self.fail_until = Some(Instant::now() + self.fail_time());
+        }
+    }
+
+    /// Another session comes to the displays, or this one back, and somebody with it.
+    pub fn turn(&mut self, away: bool) {
+        if self.displays.turn(away) {
+            self.stay_on();
         }
     }
 
@@ -617,6 +670,8 @@ impl Core {
             tracing::info!("unlocked");
             self.secret.clear();
             self.answer_clients();
+            // There may be no frame before they are on. Nothing waits for one
+            self.stay_on();
             self.phase = Phase::Leaving(Instant::now());
             self.redraw();
         }
@@ -633,12 +688,20 @@ impl Core {
                     self.reader = text;
                     self.name_reader();
                 }
+                fingerprint::Event::Touched(text) => {
+                    self.reader = text;
+                    self.name_reader();
+                    self.stay_on();
+                }
                 fingerprint::Event::Failure(text) => {
                     if self.state.field.status != Status::Checking {
                         self.failed(text);
                     }
                 }
-                fingerprint::Event::Match => self.unlock(),
+                fingerprint::Event::Match => {
+                    self.unlock();
+                    self.displays.finger = matches!(self.phase, Phase::Leaving(_));
+                }
             },
             Message::Command(index, Some(text)) => self.command_said(index, text),
             Message::Command(_, None) => {}
@@ -649,8 +712,10 @@ impl Core {
                 // The time until now was still without it, or on it
                 self.move_backgrounds(Instant::now());
                 self.state.motion.on_battery = on_battery;
+                self.displays.on_battery = Some(on_battery);
                 self.redraw();
             }
+            Message::Away(away) => self.turn(away),
         }
         self.redraw();
     }
@@ -671,7 +736,7 @@ impl Core {
     }
 
     /// For backgrounds that only move without the battery. The kernel says when that changes, also in standby.
-    pub fn watch_power(&mut self) {
+    pub fn watch_power_for_backgrounds(&mut self) {
         let mut backgrounds = self.config.background.iter();
         if !backgrounds
             .any(|b| b.shader.is_some() && b.animate == Animate::Ac && b.mode.includes(&self.mode))
@@ -681,8 +746,15 @@ impl Core {
         // Asking a battery can take 10 ms. Nothing waits for that: the first picture is the same, and they start to move
         // once it is known
         self.state.motion.on_battery = true;
+        self.watch_power();
+    }
+
+    fn watch_power(&mut self) {
+        if self.power.is_some() {
+            return;
+        }
         let mailbox = self.mailbox.clone();
-        std::thread::spawn(move || {
+        let hears = std::thread::spawn(move || {
             let last = Cell::new(None);
             let changed = || {
                 let now = power::on_battery();
@@ -694,9 +766,24 @@ impl Core {
                 tracing::warn!("can't tell when the machine is plugged in: {error}");
             }
         });
+        self.power = Some(hears);
     }
 
-    pub fn watch_sleep(&self) {
+    /// For who can't tell by itself whether another session is on the displays.
+    pub fn watch_turns(&self) {
+        if !self.displays.go_off() {
+            return;
+        }
+        let mailbox = self.mailbox.clone();
+        std::thread::spawn(move || {
+            let watched = login1::watch_turns(|away| mailbox.send(Message::Away(away)));
+            if let Err(error) = watched {
+                tracing::warn!("can't tell when another session is on the screen: {error}");
+            }
+        });
+    }
+
+    fn watch_sleep(&self) {
         let mailbox = self.mailbox.clone();
         std::thread::spawn(move || {
             login1::watch_sleep(|sleep| mailbox.send(Message::Sleep(sleep)));
@@ -722,7 +809,10 @@ impl Core {
                 self.keep_unreachable(true);
                 self.delay = delay.filter(|_| self.is_checking());
             }
-            Sleep::Over => (self.asleep, self.delay) = (false, None),
+            Sleep::Over => {
+                (self.asleep, self.delay) = (false, None);
+                self.stay_on();
+            }
             // Nobody would say when it has to be forgotten
             Sleep::Unknown => {
                 (self.asleep, self.delay, self.held) = (false, None, None);
@@ -990,6 +1080,7 @@ impl Core {
     }
 
     pub fn auth_event(&mut self, event: Event) {
+        self.stay_on();
         match event {
             Event::Prompt(question) => {
                 self.people.asked = true;
@@ -1040,12 +1131,17 @@ impl Core {
     }
 
     pub fn failed(&mut self, error: String) {
+        self.stay_on();
         self.state.variables.error = error;
         self.state.field.typed = self.secret.count();
         self.state.field.status = Status::Failed;
         self.state.field.failures += 1;
-        self.fail_until =
-            Some(Instant::now() + Duration::from_millis(self.config.general.fail_timeout));
+        // A display needs some time to turn on, and nobody could read it meanwhile
+        self.fail_until = (!self.displays.are_waking()).then(|| Instant::now() + self.fail_time());
         self.redraw();
+    }
+
+    fn fail_time(&self) -> Duration {
+        Duration::from_millis(self.config.general.fail_timeout)
     }
 }
