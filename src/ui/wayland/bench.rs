@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use greetlock_bench::{
-    CAPS_LOCK, Copies, FRAME, Limit, Locks, Output, Report, Sample, Stub, is_trial,
+    CAPS_LOCK, Copies, FRAME, Flips, Limit, Locks, Output, Report, Sample, Stub, is_trial,
 };
 use greetlock_keys::Layout;
 use greetlock_os::LocalTime;
@@ -68,17 +68,18 @@ struct Bench {
 impl Bench {
     /// Ready to lock, as in standby.
     fn new(config: &str, locks: Locks) -> Self {
-        Self::with_copies(config, locks, Copies::Good)
+        Self::with(config, locks, Copies::Good, Flips::Good)
     }
 
-    fn with_copies(config: &str, locks: Locks, copies: Copies) -> Self {
+    fn with(config: &str, locks: Locks, copies: Copies, flips: Flips) -> Self {
         let config = Config::parse(config, Path::new("bench")).unwrap();
         let layout = Layout {
             layout: "us".into(),
             ..Layout::default()
         };
         let keymap = greetlock_keys::compile(&layout).unwrap();
-        let (stub, connection): (Stub, Connection) = Stub::start(&DISPLAYS, &keymap, locks, copies);
+        let (stub, connection): (Stub, Connection) =
+            Stub::start(&DISPLAYS, &keymap, locks, copies, flips);
         let (mailbox, inbox) = Mailbox::new().unwrap();
         // Nothing here asks it anything. PAM isn't started
         let nobody = |_: &str| Outcome::StartSession;
@@ -600,7 +601,7 @@ fn bench_no_picture_is_asked_for_in_vain() {
     };
     let locked = |lock: &str, copies: Copies| {
         let config = format!("[general]\ntheme = \"default\"\n{lock}");
-        let mut bench = Bench::with_copies(&config, Locks::AsAsked, copies);
+        let mut bench = Bench::with(&config, Locks::AsAsked, copies, Flips::Good);
         bench.ui.begin().unwrap();
         bench.wait(PATIENCE, |app| app.core.phase == Phase::Locked);
         bench
@@ -622,6 +623,80 @@ fn bench_no_picture_is_asked_for_in_vain() {
         locked(&lock, Copies::NotOffered);
     }
     locked("", Copies::NotOffered);
+}
+
+/// A frame that begins before the end of the fade and is drawn after it still has the desktop in it: there is another one.
+#[test]
+#[ignore = "mise run bench"]
+fn bench_the_last_frame_is_without_the_desktop() {
+    greetlock_bench::check_environment();
+    let mut bench = Bench::locked("[general]\ntheme = \"default\"\n");
+    let fade = Duration::from_millis(bench.ui.app.core.config.animation.fade_in.ms.into());
+    let (qh, begins) = (
+        bench.ui.queue.handle(),
+        Instant::now().checked_sub(fade / 2),
+    );
+    bench.app().core.shown = begins.unwrap().checked_sub(fade / 4);
+    bench.app().core.redraw();
+    // It takes this long until the first display is drawn
+    std::thread::sleep(fade / 2);
+    bench.app().render(begins.unwrap(), &qh).unwrap();
+    bench.settle();
+    let is_over = |app: &App| {
+        let mut views = app.outputs.iter().filter_map(|o| o.view.as_ref());
+        views.all(|view| !view.shows_desktop)
+    };
+    assert!(!is_over(&bench.ui.app), "it was drawn as if it was later");
+    bench.app().render(Instant::now(), &qh).unwrap();
+    assert!(is_over(&bench.ui.app), "the desktop stays");
+}
+
+/// Others may switch to somebody else or let the machine sleep once it is said that the lock screen is there. That counts
+/// from when the displays show it without the desktop. Until then the last frame of the fade is on them, although the
+/// compositor has drawn the next one and says so.
+#[test]
+#[ignore = "mise run bench"]
+fn bench_it_is_there_once_the_displays_show_it() {
+    greetlock_bench::check_environment();
+    let config = "[general]\ntheme = \"default\"\n";
+    let faded_in = |flips: Flips| {
+        let mut bench = Bench::with(config, Locks::AsAsked, Copies::Good, flips);
+        bench.ui.begin().unwrap();
+        bench.wait(PATIENCE, |app| app.core.phase == Phase::Locked);
+        let start = Instant::now();
+        let faded = |app: &App| {
+            let mut views = app.outputs.iter().filter_map(|o| o.view.as_ref());
+            app.core.shown.is_some() && views.all(|view| !view.shows_desktop && !view.waiting)
+        };
+        while !faded(&bench.ui.app) {
+            assert!(start.elapsed() < PATIENCE, "it doesn't fade in");
+            // There is a time after which nothing is waited for, however slow this machine is
+            bench.app().core.locked_at = Some(Instant::now());
+            bench.draw().unwrap();
+            bench.ui.wait(Some(Instant::now() + FRAME)).unwrap();
+        }
+        bench
+    };
+    let turns = |bench: &mut Bench, count: usize| {
+        for _ in 0..count {
+            bench.app().core.locked_at = Some(Instant::now());
+            bench.draw().unwrap();
+            bench.ui.wait(Some(Instant::now() + FRAME)).unwrap();
+        }
+        bench.ui.app.core.said_shown
+    };
+    let mut bench = faded_in(Flips::Held);
+    assert!(!turns(&mut bench, 10), "the displays don't show it yet");
+    // Something else took its place: another one is drawn, although nothing changes
+    bench.stub.forget_commits();
+    bench.stub.set_flips(Flips::Discarded);
+    assert!(!turns(&mut bench, 10), "the displays never showed it");
+    assert!(!bench.stub.commits().is_empty(), "nothing else is drawn");
+    bench.stub.set_flips(Flips::Good);
+    assert!(turns(&mut bench, 10), "the displays show it");
+    // Where nobody can ask, what the compositor drew has to do
+    let mut bench = faded_in(Flips::NotOffered);
+    assert!(turns(&mut bench, 10), "the compositor drew it");
 }
 
 /// With a compositor that shows the desktop behind a translucent lock screen: once it said that the screen is locked, nothing

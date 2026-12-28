@@ -7,7 +7,8 @@ greetlock ── supervisor ─┬─ lock screen ── PAM ── one conversa
                          └─ watcher (only of `greetlock standby`)
 ```
 
-- **greetlock** returns once the screen is locked.
+- **greetlock** returns once the screen is locked and the displays show the lock screen without the desktop
+  ([Locking](#locking)).
 - **The supervisor** does nothing but start lock screens. When one dies while the screen is locked, the compositor keeps
   it locked but nothing is left to unlock it with, so the next one takes the lock over: at once, then without the GPU,
   then without the config, unless they last a minute. It never gives up on a screen that was locked, also not when the
@@ -77,6 +78,18 @@ Outputs that appear later get a lock surface. Until then the compositor shows th
 The fade is drawn over a picture of the desktop, so frames of it have the desktop in them. An output that is turned off
 in the middle doesn't ask for more frames, but shows the last one first when it is turned on again. So once the time of
 the fade is over, every output gets a frame without the desktop whether it asked or not.
+
+**Locked and shown are two things.** With `locked` the compositor guarantees that nobody sees the desktop, except in our own
+fade. The lock screen counts as shown once each display has a frame without the desktop: `greetlock` returns then, so that
+a machine that sleeps right after it wakes up with the lock screen, the switch to somebody else may begin, and the
+displays may go off. What says so is `wp_presentation`: the page flip has happened, the frame before isn't on the display
+any more. A frame callback says less, since a compositor sends it when it draws, or while it still does. The compositor is
+asked about each such frame until one has got there. If another one took its place there is an answer for that one, and if
+none did, another is drawn. There are two exceptions:
+
+- A compositor without the protocol only has the frame callback, and that has to do.
+- A display that is off shows nothing and gives no answer. 1.5 seconds after the time of the fade nothing is waited for any
+  more, on any display. What such a display gets when it is on again is the last frame, which is one without the desktop.
 
 ## Backgrounds that move
 
@@ -252,8 +265,8 @@ shows the terminal itself (`src/next_terminal.rs`):
 
 - Only if logind says that the session is locked, asked again once it can't draw any more. Otherwise the console comes. The
   unit can also be started without the lock screen.
-- The lock screen asks for the switch only once all displays had a frame without the desktop, also if somebody is faster than
-  the fade.
+- The lock screen asks for the switch only once all displays show a frame without the desktop, also if somebody is faster
+  than the fade. [Locking](#locking) says how it knows, and what the exceptions are.
 - When it unlocks, logind knows that before the first picture of the fade back to the desktop.
 - From then on nothing unlocks it until the other terminal is there: what unlocks fades back to the desktop. A finger that
   matches meanwhile counts if nobody comes within three seconds, and is forgotten otherwise. Nothing is typed there either: it
@@ -336,7 +349,7 @@ something takes there says nothing.
 
 `src/ui/displays.rs` decides when: one deadline of the loop, from the last sign of somebody. Whatever changes what there is
 to read counts as one (`Core::stay_on`), so that no caller has to think of it. `wayland` and `direct` only follow. Turning
-them off or on has nothing to do with the lock. They go off only once every display had a frame without the desktop.
+them off or on has nothing to do with the lock. They go off only once every display shows a frame without the desktop.
 
 - **What was asked for outlives who asked**, at least in sway. So greetlock turns them on before it ends in any way of its
   own, and the next one does it after a crash (`App::light_displays`): on a screen that it takes over, and on the login

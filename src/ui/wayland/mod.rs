@@ -198,6 +198,8 @@ pub struct App {
     arriving: Option<Arriving>,
     /// Nothing had come from the compositor yet, so what comes next is from after it
     quiet: Instant,
+    /// How often the compositor was asked whether a frame is on the display
+    questions: u32,
     repeat: Option<Repeat>,
     /// While the displays are off: the names of those that were there
     off: Option<Vec<String>>,
@@ -292,6 +294,7 @@ impl Ui {
             painter: Painter::Cpu(cpu::Painter::default()),
             arriving: None,
             quiet: Instant::now(),
+            questions: 0,
             repeat: None,
             off: None,
             hint: None,
@@ -536,12 +539,12 @@ impl Ui {
             views.all(how)
         };
         let qh = self.queue.handle();
-        self.app.start_scenes_over(&qh);
+        self.app.start_scenes_over();
         self.app.render(Instant::now(), &qh)?;
         self.wait_until(Instant::now() + LAST_TIMEOUT, |app| {
-            all(app, View::is_last_over)
+            all(app, View::is_answered)
         })?;
-        Ok(all(&self.app, View::is_last_shown))
+        Ok(all(&self.app, View::is_complete))
     }
 
     /// greetd starts the session when the login screen is gone, with the compositor it runs in.
@@ -744,7 +747,7 @@ impl App {
 
     // Time
 
-    /// It is there on all outputs, without the desktop behind it. One that is off never draws it, and isn't waited for.
+    /// All displays show it, without the desktop behind it. One that is off never does, and isn't waited for.
     fn is_complete(&self, now: Instant) -> bool {
         let mut views = self.outputs.iter().filter_map(|o| o.view.as_ref());
         let fade = Duration::from_millis(self.core.config.animation.fade_in.ms.into());
@@ -934,11 +937,7 @@ impl App {
             layer_shell: ZwlrLayerShellV1, 4;
             xdg_shell: XdgWmBase, 1;
             power: ZwlrOutputPowerManagerV1, 1;
-        }
-        if !self.core.is_lock() {
-            bind! {
-                presentation: WpPresentation, 1;
-            }
+            presentation: WpPresentation, 1;
         }
         // Only what is needed, so that a compositor can refuse a lock screen that never looks at the desktop to do so
         if self.takes_pictures() {

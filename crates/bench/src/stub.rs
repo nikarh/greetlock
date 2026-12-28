@@ -32,6 +32,7 @@ use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v
 use wayland_protocols::wp::alpha_modifier::v1::client::wp_alpha_modifier_v1::WpAlphaModifierV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1;
+use wayland_protocols::wp::presentation_time::client::wp_presentation::WpPresentation;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
 use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
@@ -95,9 +96,23 @@ pub enum Copies {
     NotOffered,
 }
 
+/// Whether the displays show what they are given, for who asks. Frames are drawn in any case, and the stand-in says that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flips {
+    /// Nobody can ask. Only from the start
+    NotOffered,
+    /// At once
+    Good,
+    /// Not yet: whatever was asked is answered with the next change of this
+    Held,
+    /// Something else is there instead
+    Discarded,
+}
+
 enum Order {
     Key(u32),
     Copies(Copies),
+    Flips(Flips),
 }
 
 /// Ends with the connection.
@@ -116,6 +131,7 @@ impl Stub {
         keymap: &str,
         locks: Locks,
         copies: Copies,
+        flips: Flips,
     ) -> (Self, Connection) {
         let bound = Arc::default();
         let (ours, theirs) = UnixStream::pair().expect("a socket pair");
@@ -138,6 +154,8 @@ impl Stub {
             drawn: vec![None; outputs.len()],
             due: Vec::new(),
             copies,
+            flips,
+            held: Vec::new(),
             bound: Arc::clone(&bound),
             multipliers: HashMap::new(),
             lock: None,
@@ -168,6 +186,12 @@ impl Stub {
     /// From now on.
     pub fn set_copies(&self, copies: Copies) {
         self.orders.send(Order::Copies(copies)).expect("the stub");
+        (&self.wake).write_all(b"x").expect("the stub");
+    }
+
+    /// From now on, and for all that were held.
+    pub fn set_flips(&self, flips: Flips) {
+        self.orders.send(Order::Flips(flips)).expect("the stub");
         (&self.wake).write_all(b"x").expect("the stub");
     }
 
@@ -205,6 +229,8 @@ struct Surface {
     next: Option<ObjectId>,
     shown: Option<ObjectId>,
     callbacks: Vec<ObjectId>,
+    /// Who asks whether the display shows the next picture
+    questions: Vec<ObjectId>,
     /// One over the desktop, until it knows its size
     layer: Option<(ObjectId, usize)>,
     locks: bool,
@@ -240,6 +266,9 @@ struct State {
     /// Who hears of the next one, and when. A picture of the desktop is one of a frame
     due: Vec<(Instant, ObjectId)>,
     copies: Copies,
+    flips: Flips,
+    /// Who asked whether a picture is on the display, and has no answer
+    held: Vec<ObjectId>,
     bound: Arc<Mutex<Vec<&'static str>>>,
     /// Of the surfaces, by what sets them. Counts from the next commit on
     multipliers: HashMap<ObjectId, (ObjectId, u32)>,
@@ -275,6 +304,9 @@ fn serve(mut state: State, client: UnixStream, woken: &UnixStream, orders: &Rece
         add(ExtOutputImageCaptureSourceManagerV1::interface(), 1, 0);
         add(ExtImageCopyCaptureManagerV1::interface(), 1, 0);
     }
+    if state.flips != Flips::NotOffered {
+        add(WpPresentation::interface(), 1, 0);
+    }
     if state.gpu.is_some() {
         add(ZwpLinuxDmabufV1::interface(), 4, 0);
     }
@@ -303,6 +335,10 @@ fn serve(mut state: State, client: UnixStream, woken: &UnixStream, orders: &Rece
             match order {
                 Order::Key(key) => state.press(&backend.handle(), key),
                 Order::Copies(copies) => state.copies = copies,
+                Order::Flips(flips) => {
+                    state.flips = flips;
+                    state.flip(&backend.handle());
+                }
             }
         }
         let _ = backend.dispatch_all_clients(&mut state);
@@ -497,6 +533,7 @@ impl State {
                 let _ = writeln!(std::io::stderr(), "the benchmark may not lock a screen");
                 std::process::abort();
             }
+            ("wp_presentation", 1, Some(question)) => self.ask(message.args.first(), question),
             ("wl_compositor", 0, Some(surface)) => {
                 self.surfaces.insert(surface, Surface::default());
             }
@@ -633,6 +670,27 @@ impl State {
         }
     }
 
+    /// Somebody wants to know whether the next picture of the surface gets to the display.
+    fn ask(&mut self, surface: Option<&Argument<ObjectId, OwnedFd>>, question: ObjectId) {
+        if let Some(Argument::Object(surface)) = surface
+            && let Some(surface) = self.surfaces.get_mut(surface)
+        {
+            surface.questions.push(question);
+        }
+    }
+
+    /// Says whether the pictures are on the displays, to who asked.
+    fn flip(&mut self, handle: &Handle) {
+        let answer = match self.flips {
+            Flips::NotOffered | Flips::Held => return,
+            Flips::Good => (1, vec![Argument::Uint(0); 7]),
+            Flips::Discarded => (2, vec![]),
+        };
+        for question in self.held.drain(..) {
+            send(handle, &question, answer.0, answer.1.clone());
+        }
+    }
+
     /// When the output draws next: at once if it had nothing to do, else once the display shows what it drew last.
     fn next_frame(&mut self, output: usize) -> Instant {
         let now = Instant::now();
@@ -678,6 +736,7 @@ impl State {
                     }
                 }
                 let callbacks = std::mem::take(&mut surface.callbacks);
+                self.held.append(&mut surface.questions);
                 let (over, layer, locks) = (surface.over, surface.layer.take(), surface.locks);
                 let covering = self.surfaces.values().filter(|s| s.locks && s.covers);
                 if locks && covering.count() == self.outputs.len() {
@@ -689,6 +748,7 @@ impl State {
                 if let Some((role, output)) = layer {
                     self.configure(handle, &role, output);
                 }
+                self.flip(handle);
             }
             _ => {}
         }
