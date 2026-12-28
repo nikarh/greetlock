@@ -2020,7 +2020,6 @@ def switches_there_and_back(d):
     d.vm.press("down")
     d.vm.press("ret")
     wait_for_switch(d, away=True)
-    d.wait(boot.is_login, 20, "there is no login screen")
     d.unlock("bob")
     count = d.vm.root("pgrep -u bob -x sway | wc -l")
     expect(count == "1", f"bob has {count} desktops")

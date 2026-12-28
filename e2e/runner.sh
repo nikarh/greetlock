@@ -22,7 +22,8 @@ if [[ ${1:-} == fetch ]]; then
 fi
 # The runner may have changed since then
 if ! said=$(sudo dpkg -i "$debs"/*.deb 2>&1); then
-  tail -n 5 <<<"$said"
+  grep -B1 -A6 '^dpkg:' <<<"$said"
   apt update -qq || apt update -qq
-  apt install -y -qq --fix-broken --no-install-recommends "${packages[@]}"
+  apt --fix-broken install -y -qq
+  apt install -y -qq --no-install-recommends "${packages[@]}"
 fi
