@@ -20,7 +20,7 @@ import traceback
 from pathlib import Path
 
 from desktop import config
-from vm import STATE, VM, Failed, Once, field, jobs, log, millimeters, share
+from vm import STATE, VM, Failed, Once, arrived, field, jobs, log, millimeters, share
 
 ROOT = Path(__file__).parent.parent
 TARGET = Path(os.environ.get("GREETLOCK_TARGET", ROOT / "target/release"))
@@ -29,22 +29,18 @@ PASSWORD = "kfhwqpzmtb"
 PIN = "4711"
 # How many seconds the long ones take. Only for sharing them out: a wrong one costs time, nothing else
 SECONDS = {
-    "the_bar_knows_the_last_boot": 238,
-    "nothing_changes_its_size_with_the_driver": 139,
-    "after_wrong_pins_the_passphrase": 135,
-    "the_theme_dusk": 134,
-    "wrong_and_right_password": 126,
-    "a_crash_leaves_the_console": 116,
-    "a_hang_leaves_the_console": 120,
-    "two_cards": 88,
-    "a_pin_of_the_tpm": 85,
-    "an_image_of_dracut": 82,
-    "ctrl_alt_del_does_what_systemd_is_told": 26,
-    "a_shown_passphrase_is_forgotten": 22,
-    "the_plymouth_command": 15,
-    "only_roots_questions_are_shown": 15,
+    "after_wrong_pins_the_passphrase": 72,
+    "a_pin_of_the_tpm": 63,
+    "the_bar_knows_the_last_boot": 42,
+    "only_pictures_are_copied_and_only_for_root": 4,
+    "somebody_else_has_the_address": 4,
+    "a_crowd_does_not_hold_up_the_login_screen": 4,
+    "the_log_is_only_the_systems": 4,
+    "a_shown_passphrase_is_forgotten": 9,
+    "the_plymouth_command": 5,
+    "only_roots_questions_are_shown": 5,
 }
-OTHERS = 60
+OTHERS = 25
 CMDLINE = "quiet console=ttyS0,115200 console=tty0"
 
 
@@ -984,6 +980,7 @@ def installed(hardware):
     """What all tests with this hardware start from: a machine that runs."""
     name = "".join(c if c.isalnum() else "-" for c in str(hardware))
     with VM(f"boot-base{name}", saves=True, **dict(hardware)) as vm:
+        arrived(TARGET / "greetlock")
         install(vm)
         greeter(vm)
         return vm.save()

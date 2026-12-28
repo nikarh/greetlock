@@ -97,6 +97,16 @@ def share(tests, seconds):
     return found[part - 1]
 
 
+def arrived(program):
+    """In CI the machines boot while the package is still being built. It is there GREETLOCK_WAIT seconds later at most, or
+    a file `failed` next to it."""
+    deadline = time.monotonic() + float(os.environ.get("GREETLOCK_WAIT", 0))
+    while not Path(program).exists():
+        if Path(program).with_name("failed").exists() or time.monotonic() > deadline:
+            raise Failed(f"there is no {program}")
+        time.sleep(0.2)
+
+
 def log(text):
     print(f"[vm] {text}", file=sys.stderr, flush=True)
 
@@ -128,6 +138,9 @@ runcmd:
   - rm /usr/share/dbus-1/system-services/net.reactivated.Fprint.service
   # sshd waits for the time from the internet otherwise, more than a minute if no server answers
   - systemctl mask systemd-time-wait-sync.service systemd-timesyncd.service
+  # Neither a menu nor what systemd does after an update, each time
+  - sed -i 's/set timeout=1/set timeout=0/' /boot/grub/grub.cfg
+  - /usr/lib/systemd/systemd-update-done
   # Provisioned once: later boots of the image don't run cloud-init again
   - touch /etc/cloud/cloud-init.disabled
   - touch /var/lib/greetlock-e2e-ready
@@ -139,8 +152,9 @@ def public_key():
 
 
 def image_version():
-    """Changes with what the image is made of, apart from the key."""
-    return hashlib.sha256((user_data("") + IMAGE_URL).encode()).hexdigest()[:16]
+    """Changes with what is in the cache of CI: the image, apart from the key, and what runner.sh installs."""
+    runner = Path(__file__).with_name("runner.sh").read_text()
+    return hashlib.sha256((user_data("") + IMAGE_URL + runner).encode()).hexdigest()[:16]
 
 
 def image_path():

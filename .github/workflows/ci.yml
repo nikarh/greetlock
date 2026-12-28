@@ -120,7 +120,7 @@ jobs:
           lookup-only: true
       - if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          e2e/runner.sh
+          e2e/runner.sh fetch
           python3 -B e2e/vm.py provision
           # Only what the tests start from
           rm -rf ~/.cache/greetlock-e2e/arch-cloud.qcow2 ~/.cache/greetlock-e2e/vm-*
@@ -129,56 +129,50 @@ jobs:
   # In parts that take about the same time, which e2e/vm.py makes. scripts/check-actions.sh checks that none is missing.
   e2e:
     name: end-to-end, ${{ matrix.program }} ${{ matrix.part }} of ${{ matrix.of }}
-    needs: [package, image]
+    # Not for the package: the machines boot while it is being built
+    needs: image
     if: needs.image.outputs.needed == 'true'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { program: run, part: 1, of: 7 }
-          - { program: run, part: 2, of: 7 }
-          - { program: run, part: 3, of: 7 }
-          - { program: run, part: 4, of: 7 }
-          - { program: run, part: 5, of: 7 }
-          - { program: run, part: 6, of: 7 }
-          - { program: run, part: 7, of: 7 }
+          - { program: run, part: 1, of: 6 }
+          - { program: run, part: 2, of: 6 }
+          - { program: run, part: 3, of: 6 }
+          - { program: run, part: 4, of: 6 }
+          - { program: run, part: 5, of: 6 }
+          - { program: run, part: 6, of: 6 }
           # The boot splash
           - { program: boot, part: 1, of: 3 }
           - { program: boot, part: 2, of: 3 }
           - { program: boot, part: 3, of: 3 }
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # While the image and the package are on their way
-      - run: |
-          (e2e/runner.sh >"$RUNNER_TEMP/runner.log" 2>&1; echo $? >"$RUNNER_TEMP/runner.status") &
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/greetlock-e2e
           key: greetlock-e2e-${{ needs.image.outputs.version }}
           fail-on-cache-miss: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: package-x86_64
-          path: out
-      - name: Wait for QEMU
-        timeout-minutes: 10
-        run: |
-          until [[ -s $RUNNER_TEMP/runner.status ]]; do sleep 0.5; done
-          cat "$RUNNER_TEMP/runner.log"
-          exit "$(<"$RUNNER_TEMP/runner.status")"
+      - run: e2e/runner.sh
       - name: Run the tests
         env:
+          GH_TOKEN: ${{ github.token }}
           PROGRAM: ${{ matrix.program }}
           GREETLOCK_BINARY: ${{ github.workspace }}/out/greetlock
           GREETLOCK_TARGET: ${{ github.workspace }}/out
-          GREETLOCK_JOBS: 3
+          # They wait more than they work
+          GREETLOCK_JOBS: ${{ matrix.program == 'run' && 5 || 4 }}
           GREETLOCK_PART: ${{ matrix.part }}/${{ matrix.of }}
+          GREETLOCK_WAIT: 1200
         run: |
-          tar -xzf out/greetlock-x86_64-linux-gnu.tar.gz -C out greetlock greetlock-splash
+          .github/package-of-this-run.sh &
           python3 -B "e2e/$PROGRAM.py"
       # The console of each machine, and a picture of the screen where a test failed.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

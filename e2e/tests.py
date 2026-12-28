@@ -338,7 +338,7 @@ def locks_the_compositor_it_was_started_in(d):
 KEEPS_THEM_ON = ("niri", "cage")
 
 
-def goes_off(d, ac=3, battery=3, more=""):
+def goes_off(d, ac=2, battery=2, more=""):
     """With so many seconds until then."""
     text = config().replace("[general]", f"[general]\ndisplay_off = {{ ac = {ac}, battery = {battery} }}")
     d.vm.write("/etc/greetlock/config.toml", text + more)
@@ -371,7 +371,7 @@ def the_display_goes_off(d):
     since = d.vm.root("date '+%F %T.%N'")
     d.lock()
     if d.compositor in KEEPS_THEM_ON:
-        stays(d, True, 5)
+        stays(d, True, 3.5)
         said = d.vm.root(f"journalctl -t greetlock -o cat --since '{since}' | grep -c wlr-output-power-management")
         expect(said == "1", f"it says {said} times that it can't")
         return d.unlock()
@@ -382,13 +382,13 @@ def the_display_goes_off(d):
         expect(is_lit(d), "it goes off while somebody types")
     for step in range(5):
         d.vm.click(0.1 + step / 20, 0.1, "right")
-        time.sleep(1)
+        time.sleep(0.5)
         expect(is_lit(d), "it goes off while somebody uses the mouse")
     d.vm.press("ctrl", "u")
     # Nothing turns it on by itself. What does that is not a part of the password
     for wake in [lambda: d.vm.press("x"), lambda: d.vm.press("ret"), lambda: d.vm.click(0.3, 0.3)]:
         wait_until_lit(d, False)
-        stays(d, False, 2)
+        stays(d, False, 1.2)
         wake()
         wait_until_lit(d, seconds=3)
         d.wait_for_color(BACKGROUND)
@@ -401,7 +401,7 @@ def the_display_goes_off(d):
     d.enter("s")
     d.wait_for_desktop()
     expect(is_lit(d), "the desktop is there, and the display is off")
-    stays(d, True, 4)
+    stays(d, True, 3)
 
 
 @test("lock", COMPOSITORS)
@@ -1783,7 +1783,7 @@ def comes_back_after_a_crash(d):
 
 @contextlib.contextmanager
 def greeter_that_goes_off(d):
-    before, d.config = d.config, config().replace("[general]", "[general]\ndisplay_off = { ac = 3, battery = 3 }")
+    before, d.config = d.config, config().replace("[general]", "[general]\ndisplay_off = { ac = 2, battery = 2 }")
     try:
         with greeter_of(d):
             yield
@@ -1795,11 +1795,11 @@ def greeter_that_goes_off(d):
 def its_display_goes_off(d):
     with greeter_that_goes_off(d):
         if d.greeter_name in KEEPS_THEM_ON:
-            stays(d, True, 5)
+            stays(d, True, 3.5)
             return
         for wake in [lambda: d.vm.press("x"), lambda: d.vm.press("shift"), lambda: d.vm.click(0.3, 0.3)]:
             wait_until_lit(d, False)
-            stays(d, False, 2)
+            stays(d, False, 1.2)
             wake()
             wait_until_lit(d, seconds=3)
             d.wait_for_color(BACKGROUND)
@@ -1829,7 +1829,7 @@ def its_display_comes_back(d):
             wait_until_lit(d, False)
             d.vm.root("chvt 3")
             wait_until_lit(d, seconds=3)
-            stays(d, True, 4)
+            stays(d, True, 3)
             d.vm.root("chvt 1")
             d.wait_for_color(BACKGROUND, seconds=2)
             expect(is_lit(d), "it is off")
@@ -2033,10 +2033,10 @@ def the_display_is_on_when_a_session_comes_back(d):
     d.lock()
     for _ in range(2):
         d.vm.root("chvt 5")
-        stays(d, True, 5)
+        stays(d, True, 3)
         d.vm.root("chvt 1")
         d.wait_for_color(BACKGROUND, seconds=2)
-        stays(d, True, 1.5)
+        stays(d, True, 1)
         # The way back from here is one without a key
         wait_until_lit(d, False)
     d.vm.press("x")
@@ -2838,7 +2838,7 @@ def standby_does_nothing(d):
     d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
     d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
     time.sleep(3)
-    woken, frames, runs = at_rest(d, 20)
+    woken, frames, runs = at_rest(d, 10)
     expect(woken <= 2 and frames == 0 and runs == 0, f"new: woken {woken} times, {frames} frames, {runs} commands")
     before = int(d.vm.root("cat /tmp/runs-alice | wc -l"))
     d.lock()
@@ -2848,7 +2848,7 @@ def standby_does_nothing(d):
         d.run(f"swaymsg 'output Virtual-1 {change}'")
         time.sleep(1)
     time.sleep(2)
-    woken, frames, runs = at_rest(d)
+    woken, frames, runs = at_rest(d, 45)
     expect(woken <= 2 and frames == 0 and runs == 0, f"later: woken {woken} times, {frames} frames, {runs} commands")
     d.vm.root("pkill -x greetlock")
 
@@ -2861,7 +2861,7 @@ def nothing_happens_while_the_display_is_off(d):
     expect(frames > 20 and runs >= 3, f"it doesn't move, so this can't tell: {frames} frames, {runs} commands")
     d.run("swaymsg 'output Virtual-1 power off'")
     time.sleep(3)
-    woken, frames, runs = at_rest(d)
+    woken, frames, runs = at_rest(d, 45)
     expect(woken <= 3 and frames == 0 and runs == 0, f"woken {woken} times, {frames} frames, {runs} commands")
     d.run("swaymsg 'output Virtual-1 power on'")
     time.sleep(1)
@@ -2995,7 +2995,7 @@ def keys_from_before_it_was_off_are_typed(d):
     d.vm.type("alice-pa")
     d.vm.root("pkill -STOP -x sway")
     d.vm.type("ss")
-    time.sleep(4)
+    time.sleep(3)
     d.vm.root("pkill -CONT -x sway")
     time.sleep(0.5)
     d.vm.press("ret")

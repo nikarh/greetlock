@@ -18,42 +18,63 @@ import traceback
 
 import tests
 from desktop import ROOT, VM, Desktop, install
-from vm import Once, jobs, share
+from vm import Once, arrived, jobs, share
 
 BINARY = os.environ.get("GREETLOCK_BINARY", ROOT / "target/debug/greetlock")
-# How many seconds the long ones take. Only for sharing them out: a wrong one costs time, nothing else
+# How many seconds the long ones take in CI. Only for sharing them out: a wrong one costs time, nothing else
 SECONDS = {
-    "standby_does_nothing": 95,
-    "nothing_happens_while_the_display_is_off": 90,
-    "pam_asks_for_a_code": 80,
-    "an_old_check_starts_over": 78,
-    "the_login_screen_rests": 72,
-    "a_locked_screen_rests": 66,
-    "back_to_the_lock_screen_if_no_login_screen_comes": 64,
-    "wrong_passwords_elsewhere_count": 62,
-    "nothing_happens_once_it_has_turned_the_display_off": 51,
-    "only_answers_are_counted": 47,
-    "pam_starts_when_the_config_says": 38,
-    "wrong_passwords_do_not_unlock": 37,
-    "the_display_goes_off": 36,
-    "its_display_goes_off": 35,
-    "a_restarted_service_goes_on_locking": 30,
-    "no_request_of_logind_is_lost": 26,
-    "a_background_can_always_move": 25,
-    "its_display_comes_back": 25,
-    "a_reader_in_the_list_of_pam": 25,
-    "a_background_moves_without_the_battery": 21,
-    "others_turn_displays_on_as_well": 19,
-    "the_battery_has_a_time_of_its_own": 18,
-    "standby_knows_the_battery": 18,
-    "another_one_takes_over_after_a_crash": 18,
-    "the_lights_of_dusk_start_as_the_picture": 17,
-    "a_broken_shader_locks_as_well": 17,
-    "outputs_come_and_go": 17,
+    "wrong_passwords_elsewhere_count": 64,
+    "back_to_the_lock_screen_if_no_login_screen_comes": 52,
+    "only_answers_are_counted": 51,
+    "there_is_a_way_out_of_a_kept_picture": 34,
+    "a_restarted_service_goes_on_locking": 34,
+    "the_display_goes_off": 32,
+    "its_display_goes_off": 32,
+    "no_request_of_logind_is_lost": 29,
+    "its_display_comes_back": 28,
+    "a_reader_in_the_list_of_pam": 28,
+    "the_login_screen_stays_if_there_is_no_session": 26,
+    "a_background_moves_without_the_battery": 26,
+    "a_session_that_draws_nothing_stays": 25,
+    "without_an_inhibitor_nothing_typed_is_stored": 24,
+    "pam_starts_when_the_config_says": 24,
+    "the_compositor_offers_nothing": 23,
+    "large_portraits_are_decoded_once": 23,
+    "displays_change_in_standby": 22,
+    "others_turn_displays_on_as_well": 21,
+    "nothing_unlocks_on_the_way_to_somebody_else": 21,
+    "a_background_can_always_move": 21,
+    "the_battery_has_a_time_of_its_own": 20,
+    "everything_with_the_pointer": 20,
+    "the_display_is_on_when_a_session_comes_back": 19,
+    "signals_do_not_unlock": 19,
+    "off_while_the_compositor_fades": 18,
+    "no_console_before_the_session": 18,
+    "displays_that_go_when_they_are_turned_off": 18,
+    "broken_config": 18,
+    "wrong_passwords_do_not_unlock": 17,
+    "the_lights_of_dusk_start_as_the_picture": 16,
+    "portraits_need_little_memory": 16,
+    "keeps_no_password_while_it_is_checked": 16,
+    "hibernating_waits_for_who_checks": 16,
+    "comes_back_after_a_crash": 16,
+    "another_one_takes_over_after_a_crash": 16,
+    "a_picture_of_a_user_that_is_too_large": 16,
+    "a_finger_unlocks_while_the_display_is_off": 16,
+    "a_crash_leaves_no_display_off": 16,
+    "only_the_picture_of_a_locked_session_stays": 15,
+    "no_console_before_the_second_login_screen": 15,
+    "no_console_before_other_compositors": 15,
+    "a_service_leaves_another_lock_screen_alone": 15,
+    "the_display_stays_on_while_it_is_checked": 14,
+    "logs_in_without_the_service": 14,
+    "logs_in": 14,
 }
-OTHERS = 10
+OTHERS = 8
 # So many tests that only wait run besides the others
 IDLE = 4
+# They take a minute or more, but hold nobody up. Enough that no part gets more of them than that
+IDLE_SECONDS = 35
 
 
 def groups():
@@ -66,13 +87,14 @@ def groups():
 
 
 def seconds(test):
-    return SECONDS.get(test.__name__, OTHERS)
+    return IDLE_SECONDS if test.idle else SECONDS.get(test.__name__, OTHERS)
 
 
 @Once
 def installed():
     """What all tests start from."""
     with VM("installed", saves=True) as vm:
+        arrived(BINARY)
         install(vm, BINARY)
         return vm.save()
 
