@@ -85,6 +85,9 @@ debug = "line-tables-only"
 debug = false
 # Decoding a wallpaper and rasterizing text without optimization takes seconds
 opt-level = 2
+# So does a frame without a GPU, and the tests draw many
+[profile.dev.package.greetlock-render]
+opt-level = 2
 
 [profile.release]
 strip = true

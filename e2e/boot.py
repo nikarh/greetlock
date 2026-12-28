@@ -189,6 +189,10 @@ class Film:
         self.asked_before = 0
 
     def shoot(self):
+        # Each picture stops the machine for a moment, and with one after the other the boot loader takes three times as
+        # long. Until the kernel is there, the screen is black or in a text mode, and what follows is soon enough
+        if self.pictures and (self.pictures[-1][1].height <= 480 or is_black(self.pictures[-1][1])):
+            time.sleep(0.05)
         # While the graphics card starts over there is none
         with contextlib.suppress(Failed, FileNotFoundError, AssertionError, ValueError):
             screen = self.vm.screen("film")
