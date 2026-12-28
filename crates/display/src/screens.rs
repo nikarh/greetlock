@@ -179,11 +179,9 @@ pub fn plugged(devices: &dyn Open, config: &BTreeMap<String, f32>) -> Vec<Displa
             let Ok(info) = device.get_connector(*connector, false) else {
                 continue;
             };
-            let Some(mode) = info
-                .modes()
-                .iter()
-                .find(|mode| preferred(mode))
-                .or(info.modes().first())
+            let Some(mode) = marked(&info, ModeTypeFlags::USERDEF)
+                .or_else(|| marked(&info, ModeTypeFlags::PREFERRED))
+                .or_else(|| info.modes().first().copied())
             else {
                 continue;
             };
@@ -197,8 +195,10 @@ pub fn plugged(devices: &dyn Open, config: &BTreeMap<String, f32>) -> Vec<Displa
     found
 }
 
-fn preferred(mode: &Mode) -> bool {
-    mode.mode_type().contains(ModeTypeFlags::PREFERRED)
+/// The first mode of a display with this mark.
+fn marked(info: &connector::Info, mark: ModeTypeFlags) -> Option<Mode> {
+    let mut modes = info.modes().iter();
+    modes.find(|mode| mode.mode_type().contains(mark)).copied()
 }
 
 fn is_firmware(device: &Device) -> bool {
@@ -450,8 +450,11 @@ impl<T> Card<T> {
         let crtc = current
             .or_else(possible)
             .ok_or_else(|| io::Error::other("the card can't light any more displays"))?;
-        let mode = mode
-            .or_else(|| info.modes().iter().find(|mode| preferred(mode)).copied())
+        // The one of `video=` on the kernel's command line comes first: the compositor behind this is likely to set it, and
+        // a change of the mode on the way there blanks the display
+        let mode = marked(info, ModeTypeFlags::USERDEF)
+            .or(mode)
+            .or_else(|| marked(info, ModeTypeFlags::PREFERRED))
             .or_else(|| info.modes().first().copied())
             .ok_or_else(|| io::Error::other("it has no modes"))?;
 
