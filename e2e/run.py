@@ -132,7 +132,7 @@ def run_test(group, compositor, test, attach=None):
         line = next((f.lineno for f in reversed(where) if f.filename.endswith("tests.py")), "?")
         lines = [f"FAIL  {test.__name__} ({time.monotonic() - started:.1f} s) tests.py:{line}: {error}"]
         with contextlib.suppress(Exception):
-            log = vm.root("journalctl -n 12 --no-pager -t greetlock -t greetlock-handover -o cat | cut -c1-200; "
+            log = vm.root("journalctl -n 40 --no-pager -t greetlock -t greetlock-handover -o cat | cut -c1-200; "
                           "tail -n 6 /tmp/greeter.log | cut -c1-200", check=False)
             lines += [f"      | {text}" for text in log.splitlines()]
             vm.png(vm.dir / "at-the-end.png")
