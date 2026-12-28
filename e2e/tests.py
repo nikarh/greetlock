@@ -2723,22 +2723,6 @@ def the_login_screen_keeps_its_shaders(d):
         d.vm.wait_for("find /var/cache/greetlock -type f | grep -q .", 5)
 
 
-@test("shader", compositors=("cage",), prepare=nothing)
-def the_login_screen_starts_still(d):
-    """A boot splash with the same picture may still be on its way out."""
-    # A clock that is fast enough to show the first second of the motion
-    d.vm.write("/etc/greetlock/test.frag", CLOCK.replace("iTime * 10.0", "iTime * 100.0"))
-    d.config = config("dusk") + '\n[[background]]\nshader = "/etc/greetlock/test.frag"\n'
-    d.wait_for_color = lambda *_: None
-    with greeter_of(d):
-        # It fades in first
-        d.wait(lambda screen: screen.at(0.05, 0.5)[2] in range(198, 203), 20, "the shader isn't there")
-        time.sleep(0.8)
-        early = red(d)
-        expect(early < 10, f"it was moving already: {early}")
-        d.wait(lambda screen: 15 < screen.at(0.05, 0.5)[0], 10, "it doesn't move")
-
-
 @test("shader", prepare=shader('shader = "/etc/greetlock/test.frag"'))
 def standby_knows_the_battery(d):
     d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")

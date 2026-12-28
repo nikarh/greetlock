@@ -174,9 +174,6 @@ enum Switching {
     },
 }
 
-/// A login screen comes up behind a boot splash with the same still picture, which a compositor may be fading out. The
-/// backgrounds wait for that to be over, so that they are seen to set off.
-const SETTLE: Duration = Duration::from_secs(1);
 /// Another terminal is on the screen long before that.
 const SWITCH_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -829,9 +826,6 @@ impl Core {
         let on_battery = self.state.motion.on_battery;
         self.state.motion = Motion::default();
         self.state.motion.on_battery = on_battery;
-        if !self.is_lock() {
-            self.state.motion.wait = SETTLE;
-        }
     }
 
     /// For backgrounds that only move without the battery. The kernel says when that changes, also in standby.
