@@ -2303,6 +2303,29 @@ def with_frames(prepare=lambda d: d.start()):
     return prepared
 
 
+@test("robust", keeps_clean=False)
+def only_a_fade_from_a_picture_sees_the_desktop(d):
+    """Otherwise the compositor isn't even asked for the protocols, so it can refuse them."""
+    good, log = d.vm.root("cat /etc/greetlock/config.toml"), f"/tmp/sway-{d.user}.log"
+    before = d.environment
+    try:
+        with_frames()(d)
+        for fade in ["none", "compositor", "capture"]:
+            with_config(d, good.replace('fade = "capture"', f'fade = "{fade}"'))
+            size = int(d.vm.root(f"cat {log} | wc -c"))
+            d.run("greetlock")
+            # Before anybody else asks for something
+            bound = d.vm.root(f"tail -c +{size + 1} {log} | grep -o 'wl_registry[@#].*bind(.*'")
+            d.assert_locked()
+            expect("ext_session_lock_manager_v1" in bound, f"no log of the protocol: {bound}")
+            for protocol in ["capture", "screencopy"]:
+                expect((protocol in bound) == (fade == "capture"), f"{fade}: {bound}")
+            d.unlock()
+    finally:
+        d.environment = before
+        with_config(d, good)
+
+
 def times_woken(d):
     """How often each thread of greetlock has waited for something, and it came."""
     pids = " ".join(d.vm.root("pgrep -x greetlock").split())

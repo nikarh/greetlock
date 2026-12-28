@@ -68,13 +68,17 @@ struct Bench {
 impl Bench {
     /// Ready to lock, as in standby.
     fn new(config: &str, locks: Locks) -> Self {
+        Self::with_copies(config, locks, Copies::Good)
+    }
+
+    fn with_copies(config: &str, locks: Locks, copies: Copies) -> Self {
         let config = Config::parse(config, Path::new("bench")).unwrap();
         let layout = Layout {
             layout: "us".into(),
             ..Layout::default()
         };
         let keymap = greetlock_keys::compile(&layout).unwrap();
-        let (stub, connection): (Stub, Connection) = Stub::start(&DISPLAYS, &keymap, locks);
+        let (stub, connection): (Stub, Connection) = Stub::start(&DISPLAYS, &keymap, locks, copies);
         let (mailbox, inbox) = Mailbox::new().unwrap();
         // Nothing here asks it anything. PAM isn't started
         let nobody = |_: &str| Outcome::StartSession;
@@ -577,6 +581,47 @@ fn bench_pictures_that_fail() {
                 .all(|o| o.desktop.is_none() && o.desktop_buffer.is_none())
         );
     }
+}
+
+/// Without a fade from a picture of the desktop there is nothing to take one with: then a compositor can refuse that to the lock
+/// screen. And where it does, it locks all the same.
+#[test]
+#[ignore = "mise run bench"]
+fn bench_no_picture_is_asked_for_in_vain() {
+    greetlock_bench::check_environment();
+    let of_the_desktop = |stub: &Stub| {
+        let mut bound = stub.bound();
+        bound.retain(|name| name.contains("capture") || name.contains("screencopy"));
+        bound
+    };
+    let gpu = |stub: &Stub| {
+        let bound = stub.bound();
+        bound.iter().filter(|n| n.contains("dmabuf")).count()
+    };
+    let locked = |lock: &str, copies: Copies| {
+        let config = format!("[general]\ntheme = \"default\"\n{lock}");
+        let mut bench = Bench::with_copies(&config, Locks::AsAsked, copies);
+        bench.ui.begin().unwrap();
+        bench.wait(PATIENCE, |app| app.core.phase == Phase::Locked);
+        bench
+    };
+    // The driver of the GPU asks for it too
+    let with_pictures = locked("", Copies::Good);
+    assert_eq!(of_the_desktop(&with_pictures.stub).len(), 3);
+    let most = gpu(&with_pictures.stub);
+    for fade in ["compositor", "none"] {
+        let lock = format!("[lock]\nfade = \"{fade}\"\n");
+        let bench = locked(&lock, Copies::Good);
+        assert_eq!(of_the_desktop(&bench.stub), [""; 0], "with {fade}");
+        assert!(most == 0 || gpu(&bench.stub) == most - 1, "with {fade}");
+        let blurred = format!("{lock}[[background]]\npath = \"screenshot\"\n");
+        assert_eq!(
+            of_the_desktop(&locked(&blurred, Copies::Good).stub).len(),
+            3
+        );
+        locked(&lock, Copies::NotOffered);
+    }
+    locked("", Copies::NotOffered);
 }
 
 /// With a compositor that shows the desktop behind a translucent lock screen: once it said that the screen is locked, nothing

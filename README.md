@@ -298,7 +298,25 @@ key as well, which greetlock then takes for one that is typed.
 | `pam_service` | `"greetlock"` | |
 | `fingerprint` | `false` | also unlock with fprintd |
 | `switch_user` | `true` | |
-| `fade` | `"capture"` | from a picture of the desktop, `"compositor"` (alpha-modifier; others show black), or `"none"` |
+| `fade` | `"capture"` | what the lock screen fades from and back to: `"capture"`, `"compositor"` or `"none"`, see [below](#the-fade-of-the-lock-screen) |
+
+#### The fade of the lock screen
+
+| `fade` | |
+|---|---|
+| `"capture"` | greetlock takes a picture of the desktop right before it locks, fades from it, and back to it. Looks the same with every compositor that lets it take one. Waiting for the picture takes a frame or two of the display. It is overwritten once it isn't needed any more |
+| `"compositor"` | greetlock only says how transparent it is, and the compositor shows the desktop itself behind it. **The fastest**, since nothing is waited for, and **greetlock never sees the desktop**. It needs a compositor that does its part |
+| `"none"` | The lock screen is there at once, and gone at once. greetlock doesn't see the desktop either |
+
+`"compositor"` needs two things. The compositor has to support `wp_alpha_modifier_v1`; without it there is no fade. And it has
+to go on showing the desktop behind a lock screen that is still transparent, say that the screen is locked only once that is
+over, and show the desktop again when it fades out. The protocol for lock screens doesn't ask for that. A compositor that doesn't
+do it shows black there, as sway 1.12 does: the lock screen then fades from black and back to black. That is just as safe, it
+only looks different. If you see black, take `"capture"`.
+
+With `"compositor"` and `"none"` greetlock doesn't even ask for the protocols that pictures of the desktop are taken with. So a
+compositor that has rules for its programs can refuse them to the lock screen. The exception is a background with
+`path = "screenshot"`, which is a picture of the desktop.
 
 ### `[greeter]`
 

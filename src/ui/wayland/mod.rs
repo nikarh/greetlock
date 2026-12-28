@@ -269,7 +269,7 @@ impl Ui {
         let qh = queue.handle();
         let _registry = connection.display().get_registry(&qh, ());
 
-        let core = Core::new(
+        let mut core = Core::new(
             mode,
             options.config,
             options.waits,
@@ -278,6 +278,9 @@ impl Ui {
             options.progress,
             mailbox,
         );
+        if core.is_lock() && !options.relock {
+            core.fade = core.config.lock.fade;
+        }
         let mut app = App {
             core,
             relock: options.relock,
@@ -679,6 +682,11 @@ impl Watched {
 }
 
 impl App {
+    /// Of the desktop. One that locks again after a crash can't: there is another lock screen's in front of it.
+    fn takes_pictures(&self) -> bool {
+        self.core.is_lock() && !self.relock && self.core.wants_desktop()
+    }
+
     fn check_globals(&mut self) -> Result<(), Error> {
         let globals = &mut self.globals;
         if globals.compositor.is_none() || globals.shm.is_none() {
@@ -703,14 +711,9 @@ impl App {
             );
             self.core.displays.never();
         }
-        if self.core.is_lock() && !self.relock {
-            self.core.fade = match self.core.config.lock.fade {
-                Fade::Compositor if self.globals.alpha.is_none() => {
-                    tracing::warn!("the compositor can't fade surfaces (no alpha-modifier)");
-                    Fade::None
-                }
-                fade => fade,
-            };
+        if self.core.fade == Fade::Compositor && self.globals.alpha.is_none() {
+            tracing::warn!("the compositor can't fade surfaces (no alpha-modifier)");
+            self.core.fade = Fade::None;
         }
         Ok(())
     }
@@ -919,11 +922,16 @@ impl App {
             lock: ExtSessionLockManagerV1, 1;
             layer_shell: ZwlrLayerShellV1, 4;
             xdg_shell: XdgWmBase, 1;
-            copy: ExtImageCopyCaptureManagerV1, 1;
-            copy_sources: ExtOutputImageCaptureSourceManagerV1, 1;
-            screencopy: ZwlrScreencopyManagerV1, 3;
-            dmabuf: ZwpLinuxDmabufV1, 4;
             power: ZwlrOutputPowerManagerV1, 1;
+        }
+        // Only what is needed, so that a compositor can refuse a lock screen that never looks at the desktop to do so
+        if self.takes_pictures() {
+            bind! {
+                copy: ExtImageCopyCaptureManagerV1, 1;
+                copy_sources: ExtOutputImageCaptureSourceManagerV1, 1;
+                screencopy: ZwlrScreencopyManagerV1, 3;
+                dmabuf: ZwpLinuxDmabufV1, 4;
+            }
         }
         if interface == WlOutput::interface().name && version >= 3 {
             let output = registry.bind(name, version.min(4), qh, name);
