@@ -23,6 +23,7 @@ import fcntl
 import functools
 import hashlib
 import json
+import mmap
 import os
 import shlex
 import shutil
@@ -188,18 +189,24 @@ def provision():
     return image
 
 
+def new_memory():
+    """Of this process, so that nothing of it stays when that ends, however it does. In pages of 2 MB if the system lets
+    everybody have some: a machine takes a fault for each page it touches, which is what most of its time goes to where it is
+    in a virtual machine itself, as on GitHub."""
+    pages = sum(int(Path(f"/proc/sys/vm/nr_{kind}").read_text()) for kind in ["hugepages", "overcommit_hugepages"])
+    huge = pages >= MEMORY // 2
+    memory = os.memfd_create("greetlock-e2e", os.MFD_CLOEXEC | (os.MFD_HUGETLB if huge else 0))
+    os.truncate(memory, MEMORY << 20)
+    return memory
+
+
 def copy_memory(source, target):
     """Only what isn't empty."""
-    at, end = 0, os.fstat(source).st_size
-    while at < end:
-        try:
-            at = os.lseek(source, at, os.SEEK_DATA)
-        except OSError:
-            return
-        until = os.lseek(source, at, os.SEEK_HOLE)
-        os.lseek(target, at, os.SEEK_SET)
-        while at < until:
-            at += os.sendfile(target, source, at, until - at)
+    size, empty = 2 << 20, bytes(2 << 20)
+    with mmap.mmap(target, MEMORY << 20) as new:
+        for at in range(0, MEMORY << 20, size):
+            if (page := os.pread(source, size, at)) != empty:
+                new[at : at + size] = page
 
 
 class Failed(Exception):
@@ -288,11 +295,7 @@ class VM:
         self.name, self.backing, self.seed, self.start = name, backing, seed, start
         self.hardware = start.hardware if start else hardware
         self.set_hardware(**self.hardware)
-        # Of this process, so that nothing of it stays when that ends, however it does
-        self.memory_file = None
-        if saves:
-            self.memory_file = os.memfd_create("greetlock-e2e")
-            os.truncate(self.memory_file, MEMORY << 20)
+        self.memory_file = new_memory() if saves else None
         self.dir = STATE / f"vm-{name}-{CHECKOUT}"
         self.disk = self.dir / "disk.qcow2"
         self.process = None
@@ -343,7 +346,9 @@ class VM:
         if file := self.memory_file or (self.start and self.start.memory):
             # Not shared: what the machine writes is only its own, and all of them read the rest from the same memory
             shared = "on" if self.memory_file else "off"
-            args += ["-object", f"memory-backend-file,id=ram,size={MEMORY}M,share={shared},mem-path=/proc/{os.getpid()}/fd/{file}",
+            # Nor does each need as much as it could take
+            args += ["-object", f"memory-backend-file,id=ram,size={MEMORY}M,share={shared},reserve=off,"
+                                f"mem-path=/proc/{os.getpid()}/fd/{file}",
                      "-machine", "memory-backend=ram"]
         if self.start:
             args += ["-incoming", "defer"]

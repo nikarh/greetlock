@@ -7,6 +7,8 @@ debs=~/.cache/greetlock-e2e/debs
 echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
 sudo udevadm control --reload-rules
 sudo udevadm trigger --name-match=kvm
+# Pages of 2 MB for the memory of the machines, at most 12 GB of them
+sudo sysctl -q vm.nr_overcommit_hugepages=6000
 # Nobody reads manuals here, and their index takes longer than the packages
 sudo rm -f /var/lib/man-db/auto-update
 # A mirror sometimes stops in the middle of an answer. apt would wait for as long as the job may take
