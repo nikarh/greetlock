@@ -91,6 +91,8 @@ pub enum Copies {
     Fail,
     /// Nothing is heard of them
     Never,
+    /// Nobody can ask for one, as if the compositor refused it. Only from the start
+    NotOffered,
 }
 
 enum Order {
@@ -103,12 +105,19 @@ pub struct Stub {
     orders: Sender<Order>,
     wake: UnixStream,
     commits: Receiver<Commit>,
+    bound: Arc<Mutex<Vec<&'static str>>>,
 }
 
 impl Stub {
     /// With a keyboard, and the keymap of `keymap`.
     #[must_use]
-    pub fn start(outputs: &[Output], keymap: &str, locks: Locks) -> (Self, Connection) {
+    pub fn start(
+        outputs: &[Output],
+        keymap: &str,
+        locks: Locks,
+        copies: Copies,
+    ) -> (Self, Connection) {
+        let bound = Arc::default();
         let (ours, theirs) = UnixStream::pair().expect("a socket pair");
         let (wake, woken) = UnixStream::pair().expect("a socket pair");
         let (orders, ordered) = channel();
@@ -128,7 +137,8 @@ impl Stub {
             attached: HashMap::new(),
             drawn: vec![None; outputs.len()],
             due: Vec::new(),
-            copies: Copies::Good,
+            copies,
+            bound: Arc::clone(&bound),
             multipliers: HashMap::new(),
             lock: None,
             said_locked: false,
@@ -140,6 +150,7 @@ impl Stub {
             orders,
             wake,
             commits,
+            bound,
         };
         (stub, connection)
     }
@@ -154,6 +165,12 @@ impl Stub {
     pub fn set_copies(&self, copies: Copies) {
         self.orders.send(Order::Copies(copies)).expect("the stub");
         (&self.wake).write_all(b"x").expect("the stub");
+    }
+
+    /// The interfaces of everything that was asked for so far, by whoever is on this connection: also by the driver of the GPU.
+    #[must_use]
+    pub fn bound(&self) -> Vec<&'static str> {
+        self.bound.lock().expect("the stub").clone()
     }
 
     /// The pictures since the last time.
@@ -219,6 +236,7 @@ struct State {
     /// Who hears of the next one, and when. A picture of the desktop is one of a frame
     due: Vec<(Instant, ObjectId)>,
     copies: Copies,
+    bound: Arc<Mutex<Vec<&'static str>>>,
     /// Of the surfaces, by what sets them. Counts from the next commit on
     multipliers: HashMap<ObjectId, (ObjectId, u32)>,
     lock: Option<ObjectId>,
@@ -242,9 +260,14 @@ fn serve(mut state: State, client: UnixStream, woken: &UnixStream, orders: &Rece
     add(WpFractionalScaleManagerV1::interface(), 1, 0);
     add(WpAlphaModifierV1::interface(), 1, 0);
     add(ExtSessionLockManagerV1::interface(), 1, 0);
-    add(ZwlrScreencopyManagerV1::interface(), 3, 0);
+    let copies = state.copies != Copies::NotOffered;
+    if copies {
+        add(ZwlrScreencopyManagerV1::interface(), 3, 0);
+    }
     if state.locks != Locks::Never {
         add(ZwlrLayerShellV1::interface(), 4, 0);
+    }
+    if state.locks != Locks::Never && copies {
         add(ExtOutputImageCaptureSourceManagerV1::interface(), 1, 0);
         add(ExtImageCopyCaptureManagerV1::interface(), 1, 0);
     }
@@ -327,6 +350,9 @@ impl GlobalHandler<State> for Global {
         _: GlobalId,
         id: ObjectId,
     ) -> Arc<dyn ObjectData<State>> {
+        let mut bound = state.bound.lock().expect("the stub");
+        bound.push(id.interface().name);
+        drop(bound);
         match id.interface().name {
             "wl_shm" => {
                 for format in [0, 1] {
@@ -547,7 +573,7 @@ impl State {
                 match self.copies {
                     Copies::Good => {}
                     Copies::FailOnGpu if !on_gpu => {}
-                    Copies::Never => return,
+                    Copies::Never | Copies::NotOffered => return,
                     Copies::FailOnGpu | Copies::Fail => {
                         send(handle, &sender, 4, vec![Argument::Uint(0)]);
                         return;
