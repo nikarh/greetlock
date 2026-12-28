@@ -9,6 +9,7 @@ or switching users work: most of it is the way it is for security.
   are described in `docs/releasing.md`.
 - Anything that needs root, PAM, logind, greetd or a compositor is only ever run in the VMs of `e2e/`, never on the
   machine itself nor in a container on it. Unit tests are fine anywhere. `mise run e2e`, or `python3 -B e2e/run.py NAME`.
+  Here only the tests of what you changed: CI runs all of them, in parallel, and faster than one machine can.
 - A change of what the lock screen does needs a VM test. One of security needs a test that fails without it.
 - A frame of all displays has 11 ms, on the thread that hears the keys: nothing waits there. `mise run bench` after changing
   what is drawn or how, with nothing else running.

@@ -1,14 +1,16 @@
-"""Runs the end-to-end tests: every group in a virtual machine of its own, several at once.
+"""Runs the end-to-end tests in virtual machines, several at once. A long group is split over more than one.
 
     python3 -B e2e/run.py               all of them
     python3 -B e2e/run.py lock          the groups or tests with this in their name
     python3 -B e2e/run.py --list
     python3 -B e2e/run.py --attach NAME lock/sway     in a VM started with `vm.py up NAME`
 
-Environment: GREETLOCK_BINARY (default: target/debug/greetlock), GREETLOCK_JOBS (VMs at once, default 3).
+Environment: GREETLOCK_BINARY (default: target/debug/greetlock), GREETLOCK_JOBS (VMs at once, default: what this machine
+has room for).
 """
 
 import concurrent.futures
+import math
 import os
 import sys
 import time
@@ -16,9 +18,29 @@ import traceback
 
 import tests
 from desktop import ROOT, VM, Desktop, install
+from vm import jobs
 
 BINARY = os.environ.get("GREETLOCK_BINARY", ROOT / "target/debug/greetlock")
-JOBS = int(os.environ.get("GREETLOCK_JOBS", "3"))
+# How many seconds the long ones take. Only for sharing them out: a wrong one costs time, nothing else
+SECONDS = {
+    "standby_does_nothing": 95,
+    "nothing_happens_while_the_display_is_off": 90,
+    "pam_asks_for_a_code": 80,
+    "an_old_check_starts_over": 78,
+    "the_login_screen_rests": 72,
+    "a_locked_screen_rests": 66,
+    "wrong_passwords_elsewhere_count": 62,
+    "nothing_happens_once_it_has_turned_the_display_off": 51,
+    "only_answers_are_counted": 47,
+    "pam_starts_when_the_config_says": 38,
+    "wrong_passwords_do_not_unlock": 37,
+    "the_display_goes_off": 36,
+    "its_display_goes_off": 35,
+    "a_restarted_service_goes_on_locking": 30,
+}
+OTHERS = 10
+# Of a virtual machine, as long as there is more than one test for it. Each takes a quarter of a minute to start
+LONGEST = 100
 
 
 def groups():
@@ -30,7 +52,22 @@ def groups():
     return found
 
 
-def run_group(name, compositor, selected, attach=None):
+def seconds(some):
+    return sum(SECONDS.get(test.__name__, OTHERS) for test in some)
+
+
+def split(some):
+    """A group's tests in parts of about the same length. Each test can be the first one of a virtual machine."""
+    parts = math.ceil(seconds(some) / LONGEST)
+    share, found = seconds(some) / parts, [[]]
+    for test in some:
+        if found[-1] and seconds(found[-1]) + seconds([test]) / 2 > share:
+            found.append([])
+        found[-1].append(test)
+    return found
+
+
+def run_group(name, compositor, selected, attach=None, part=0):
     results = []
 
     class Lines(list):
@@ -40,7 +77,7 @@ def run_group(name, compositor, selected, attach=None):
             print(f"{name:16} {line}", flush=True)
 
     lines = Lines()
-    context = VM.attach(attach) if attach else VM(name.replace("/", "-"))
+    context = VM.attach(attach) if attach else VM(name.replace("/", "-") + (f"-{part}" if part else ""))
     try:
         vm = context if attach else context.__enter__()
         install(vm, BINARY)
@@ -94,8 +131,15 @@ def main():
             print(*(f"{name}/{t.__name__}" for t in some), sep="\n")
         return
     started = time.monotonic()
-    with concurrent.futures.ThreadPoolExecutor(1 if attach else JOBS) as pool:
-        running = [pool.submit(run_group, name, *group, attach) for name, group in chosen.items()]
+    if attach:
+        parts = [(name, *group, attach) for name, group in chosen.items()]
+    else:
+        parts = [(name, compositor, some, None, part) for name, (compositor, tests_of_it) in chosen.items()
+                 for part, some in enumerate(split(tests_of_it))]
+        # A long one that starts last is what everything else waits for
+        parts.sort(key=lambda part: -seconds(part[2]))
+    with concurrent.futures.ThreadPoolExecutor(1 if attach else jobs()) as pool:
+        running = [pool.submit(run_group, *part) for part in parts]
         results = [result for group in running for result in group.result()]
     failed = [name for name, error in results if error]
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed, {time.monotonic() - started:.0f} s")

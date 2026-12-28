@@ -8,6 +8,7 @@ Keys are pressed on the virtual keyboard and the screen is read from the virtual
 the VM: a test sees and does what a person in front of the machine would, whatever the compositor says about itself.
 
     python3 e2e/vm.py provision      make the image (once, a few minutes)
+    python3 e2e/vm.py version        of the image, for a cache
     python3 e2e/vm.py shell NAME     boot a VM and open a shell in it
     python3 e2e/vm.py up NAME        keep one running, for VM.attach
 """
@@ -29,6 +30,8 @@ from pathlib import Path
 IMAGE_URL = "https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2"
 STATE = Path(os.environ.get("GREETLOCK_VM_DIR", Path.home() / ".cache/greetlock-e2e"))
 KEY = STATE / "id_ed25519"
+# Two checkouts can run their tests at the same time
+CHECKOUT = hashlib.sha256(str(Path(__file__).resolve()).encode()).hexdigest()[:4]
 
 # swaybg shows the "desktop" whose color must never be seen while locked. python-dbus is for the fake fprintd. The real one
 # is only there for its PAM module, and never starts.
@@ -67,6 +70,14 @@ print(found)
 """
 
 
+def jobs():
+    """How many virtual machines at once: each has two processors, which are idle most of the time, and up to 3 GB."""
+    if wanted := os.environ.get("GREETLOCK_JOBS"):
+        return int(wanted)
+    memory = next(int(line.split()[1]) for line in open("/proc/meminfo") if line.startswith("MemAvailable"))
+    return max(1, min(os.cpu_count() // 3, memory // (4 << 20)))
+
+
 def log(text):
     print(f"[vm] {text}", file=sys.stderr, flush=True)
 
@@ -75,7 +86,7 @@ def run(*args, **kwargs):
     return subprocess.run([str(a) for a in args], check=True, **kwargs)
 
 
-def user_data():
+def user_data(key):
     users = "\n".join(
         f"  - {{name: {name}, gecos: {gecos}, shell: /bin/bash, lock_passwd: true}}" for name, gecos in USERS.items()
     )
@@ -86,7 +97,7 @@ users:
   - name: arch
     sudo: ALL=(ALL) NOPASSWD:ALL
     shell: /bin/bash
-    ssh_authorized_keys: [{KEY.with_suffix(".pub").read_text().strip()}]
+    ssh_authorized_keys: [{key}]
 {users}
 package_update: true
 package_upgrade: true
@@ -104,11 +115,20 @@ runcmd:
 """
 
 
+def public_key():
+    return KEY.with_suffix(".pub").read_text().strip()
+
+
+def image_version():
+    """Changes with what the image is made of, apart from the key."""
+    return hashlib.sha256((user_data("") + IMAGE_URL).encode()).hexdigest()[:16]
+
+
 def image_path():
     if not KEY.exists():
         STATE.mkdir(parents=True, exist_ok=True)
         run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", KEY)
-    digest = hashlib.sha256((user_data() + IMAGE_URL).encode()).hexdigest()[:16]
+    digest = hashlib.sha256((user_data(public_key()) + IMAGE_URL).encode()).hexdigest()[:16]
     return STATE / f"arch-{digest}.qcow2"
 
 
@@ -191,7 +211,7 @@ class VM:
         self.name, self.backing, self.seed = name, backing, seed
         self.disks, self.tpm, self.cards = disks, tpm, cards
         self.memory, self.cpus = memory, cpus
-        self.dir = STATE / f"vm-{name}"
+        self.dir = STATE / f"vm-{name}-{CHECKOUT}"
         self.disk = self.dir / "disk.qcow2"
         self.process = None
         self.chip = None
@@ -239,7 +259,7 @@ class VM:
             seed = self.dir / "seed"
             seed.mkdir()
             (seed / "meta-data").write_text("instance-id: greetlock-e2e\nlocal-hostname: greetlock-e2e\n")
-            (seed / "user-data").write_text(user_data())
+            (seed / "user-data").write_text(user_data(public_key()))
             iso = shutil.which("genisoimage") or shutil.which("mkisofs")
             run(iso, "-quiet", "-output", self.dir / "seed.iso", "-volid", "cidata", "-joliet", "-rock",
                 seed / "user-data", seed / "meta-data")
@@ -440,6 +460,8 @@ if __name__ == "__main__":
     match sys.argv[1:]:
         case ["provision"]:
             provision()
+        case ["version"]:
+            print(image_version())
         case ["shell", name]:
             with VM(name) as machine:
                 subprocess.run([*machine.ssh_command(), "arch@127.0.0.1"], check=False)

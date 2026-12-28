@@ -86,20 +86,24 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # Arch Linux with all the compositors, as e2e/vm.py makes it, and the key it lets in. Once per version of vm.py.
+  # Arch Linux with all the compositors, as e2e/vm.py makes it, and the key it lets in. Again when something else goes into it.
   image:
     name: image for the virtual machines
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      version: ${{ steps.image.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - id: image
+        run: echo "version=$(python3 -B e2e/vm.py version)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: cache
         with:
           path: ~/.cache/greetlock-e2e
-          key: greetlock-e2e-${{ hashFiles('e2e/vm.py') }}
+          key: greetlock-e2e-${{ steps.image.outputs.version }}
           lookup-only: true
       - if: steps.cache.outputs.cache-hit != 'true'
         run: |
@@ -116,9 +120,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: lock, groups: lock/ process/ service/ }
-          - { part: security, groups: security/ auth/ users/ }
-          - { part: others, groups: robust/ greeter/ dusk/ shader/ bus/ rest/ }
+          # About the same time for each
+          - { part: lock, groups: lock/ process/ service/ bus/ shader/ }
+          - { part: security, groups: security/ auth/ users/ robust/ dusk/ disk/ }
+          - { part: others, groups: greeter/ rest/ }
           # The boot splash has a program of its own, e2e/boot.py
           - { part: boot 1, groups: "", boot: 1/2 }
           - { part: boot 2, groups: "", boot: 2/2 }
@@ -132,7 +137,7 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/greetlock-e2e
-          key: greetlock-e2e-${{ hashFiles('e2e/vm.py') }}
+          key: greetlock-e2e-${{ needs.image.outputs.version }}
           fail-on-cache-miss: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -143,7 +148,7 @@ jobs:
           GROUPS_TO_RUN: ${{ matrix.groups }}
           GREETLOCK_BINARY: ${{ github.workspace }}/out/greetlock
           GREETLOCK_TARGET: ${{ github.workspace }}/out
-          GREETLOCK_JOBS: 2
+          GREETLOCK_JOBS: 3
           GREETLOCK_PART: ${{ matrix.boot }}
         run: |
           tar -xzf out/greetlock-x86_64-linux-gnu.tar.gz -C out greetlock greetlock-splash
