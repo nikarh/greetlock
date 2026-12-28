@@ -14,7 +14,6 @@ use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use greetlock_gl::Gl;
@@ -50,10 +49,9 @@ use self::power::Power;
 use self::seat::{Repeat, Seat};
 use self::surface::{Prelock, View};
 use super::core::{Auth, Core, IMAGES_TIMEOUT, LAST_TIMEOUT, Message, People, Phase};
-use super::hint;
+use super::hint::Hint;
 use super::{Error, Exit, Options, Progress};
 use crate::auth::fingerprint;
-use crate::login1;
 use crate::mailbox::{Inbox, Mailbox};
 use greetlock_scene::config::{Action, Config, Fade, Mode, Renderer};
 use greetlock_scene::images::Decoded;
@@ -202,7 +200,7 @@ pub struct App {
     /// While the displays are off: the names of those that were there
     off: Option<Vec<String>>,
     /// Tells logind whether the session is locked
-    hint: Option<(mpsc::Sender<bool>, JoinHandle<()>)>,
+    hint: Option<Hint>,
     qh: QueueHandle<App>,
 }
 
@@ -358,6 +356,9 @@ impl Ui {
                 return self.end(exit);
             }
             if self.app.core.phase != Phase::Standby {
+                if matches!(self.app.core.phase, Phase::Leaving(_)) {
+                    self.app.say_unlocked();
+                }
                 self.app.take_in(now)?;
                 self.app.render(now, &self.queue.handle())?;
                 if self.app.core.is_lock() {
@@ -507,10 +508,9 @@ impl Ui {
             // Leaving before the compositor got it would keep the screen locked
             self.queue.roundtrip(&mut self.app)?;
             (self.app.core.progress)(Progress::Unlocked);
-            if let Some((hint, thread)) = self.app.hint.take() {
-                let _ = hint.send(false);
-                drop(hint);
-                let _ = thread.join();
+            self.app.say_unlocked();
+            if let Some(hint) = self.app.hint.take() {
+                hint.end();
             }
         } else if self.app.core.mode == Mode::Greeter && matches!(exit, Exit::Done | Exit::Session)
         {
@@ -811,6 +811,14 @@ impl App {
         }
     }
 
+    /// Before any of the desktop is seen: who takes the displays now, and leaves the last picture there for somebody else,
+    /// goes by what logind says.
+    fn say_unlocked(&mut self) {
+        if let Some(hint) = &mut self.hint {
+            hint.say_unlocked();
+        }
+    }
+
     /// The compositor shows nothing of the desktop any more.
     fn locked(&mut self) {
         if self.core.phase != Phase::Locking {
@@ -822,13 +830,7 @@ impl App {
         for output in &mut self.outputs {
             output.prelock = None;
         }
-        // On one thread, so that the last word is the right one
-        let (hint, hints) = mpsc::channel();
-        let thread = std::thread::spawn(move || {
-            hint::tell(&hints, login1::set_locked);
-        });
-        let _ = hint.send(true);
-        self.hint = Some((hint, thread));
+        self.hint = Some(Hint::start());
         if self.core.config.lock.fingerprint {
             fingerprint::start(self.core.mailbox.clone(), Message::Fingerprint);
         }

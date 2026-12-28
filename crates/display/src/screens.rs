@@ -10,7 +10,7 @@ use std::rc::Rc;
 use drm::buffer::{Buffer as _, DrmFourcc};
 use drm::control::{
     Device as _, Event, Mode, ModeTypeFlags, PageFlipFlags, connector, crtc,
-    dumbbuffer::DumbBuffer, framebuffer, property,
+    dumbbuffer::DumbBuffer, framebuffer, plane, property,
 };
 use greetlock_os::mailbox::{Inbox, Mailbox};
 use greetlock_render::Op;
@@ -34,6 +34,24 @@ impl AsFd for Device {
 
 impl drm::Device for Device {}
 impl drm::control::Device for Device {}
+
+impl Device {
+    /// Takes away what others have left in front of the picture of a display, such as the pointer of the session that was
+    /// on it before.
+    fn clear(&self, crtc: crtc::Handle) {
+        // Errors: there is none. The newer way needs more than this driver may have
+        #[allow(deprecated)]
+        let _ = self.set_cursor(crtc, None::<&DumbBuffer>);
+        for plane in self.plane_handles().unwrap_or_default() {
+            let on_it = |plane: &plane::Info| plane.crtc() == Some(crtc);
+            if self.get_plane(plane).is_ok_and(|plane| on_it(&plane))
+                && let Err(error) = self.set_plane(plane, crtc, None, 0, (0, 0, 0, 0), (0, 0, 0, 0))
+            {
+                tracing::warn!("something may be left in front of the picture: {error}");
+            }
+        }
+    }
+}
 
 /// Something to draw on, one of the two of a display.
 struct Buffer {
@@ -543,6 +561,7 @@ impl<T> Card<T> {
         if flipped {
             screen.flipping = true;
         } else {
+            device.clear(screen.crtc);
             let (connectors, mode) = ([screen.connector], Some(screen.mode));
             device.set_crtc(screen.crtc, Some(framebuffer), (0, 0), &connectors, mode)?;
             screen.lit = true;

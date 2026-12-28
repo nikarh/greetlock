@@ -221,6 +221,8 @@ and Plymouth's command.
   again with their first picture.
 - **From the login screen to the desktop**: most compositors start with a black picture. What was before that is
   [gone](design.md#to-the-desktop).
+- **Between users**: compositors also show a black picture first when they get the displays back, sway for about 0.05
+  seconds. What was before a second login screen is [gone](design.md#to-a-second-login-screen).
 - **From the desktop to the login screen**: the text console for about a quarter of a second, and then the login screen
   fades in.
 - **At the very end**: the kernel turns the card off just before the machine.

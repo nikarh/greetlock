@@ -230,6 +230,44 @@ the console in between.
 From the desktop back to the login screen the console is there for a moment: logind sets text mode as soon as the
 compositor is gone, and nobody can know that before.
 
+### To a second login screen
+
+From the lock screen to a login screen for somebody else (see [Users](#users)) the picture of the lock screen stays until
+the login screen draws. greetd would show its new terminal in text mode, and when that comes after a terminal where somebody
+draws, the kernel puts its console on the displays. So `greetlock greetd-config`, which runs before greetd and as root,
+shows the terminal itself (`src/next_terminal.rs`):
+
+1. It chooses the next free terminal, writes it into greetd's config, and shows it in graphics mode, where the kernel draws
+   nothing. The compositor of the lock screen lets go of the displays then, as for any other switch, but it is still
+   there, and so is its last picture.
+2. It waits until logind knows that. From then on nothing of that session draws or hears a key. And logind starts a getty on
+   a terminal that comes to the screen and that nobody has open, so this has it open for as long.
+3. It becomes the DRM master for a moment, and sets text mode while the kernel is told that there is no console, as above.
+   So greetd finds its terminal on the screen and in text mode, and changes nothing.
+
+**What stays is the picture of a lock screen, never of a desktop**, since somebody else may be in front of it:
+
+- Only if logind says that the session is locked, asked again once it can't draw any more. Otherwise the console comes. The
+  unit can also be started without the lock screen.
+- The lock screen asks for the switch only once all displays had a frame without the desktop, also if somebody is faster than
+  the fade.
+- When it unlocks, logind knows that before the first picture of the fade back to the desktop.
+- From then on nothing unlocks it until the other terminal is there: what unlocks fades back to the desktop. A finger that
+  matches meanwhile counts if nobody comes within three seconds, and is forgotten otherwise. Nothing is typed there either: it
+  is most likely meant for the login screen.
+
+**No way ends with that picture.** A program that hangs would leave a lock screen that hears nobody. So whenever greetd
+ends and its terminal is still on the screen, `greetlock greetd-ended` goes back to the real lock screen, and `greetlock
+greetd-started` does the same if nothing but that picture was there for 15 seconds. It looks ten times a second and is
+done for good as soon as there is another one, so a session that draws late, or only writes text, isn't touched. That
+also helps if `greetd-config` was killed in the middle: the kernel lets nobody leave a terminal in graphics mode that no
+program looks after. If the session isn't there any more, or isn't locked, the console comes. Ctrl+Alt+F1 works all the
+time. A login screen that leaves for another session ends only once that is on the screen, so that this isn't taken for
+an end.
+
+A pointer that the compositor had on a plane of its own is taken away with the first picture of a login screen that draws
+itself.
+
 ## Users
 
 A user's password goes to a process of that user, or to the login screen, never to the lock screen of somebody else. So
@@ -242,8 +280,9 @@ switching never asks for it here:
   this unit, and nothing else, to whoever is active at the machine. `greetlock greetd-config` makes its config, as root,
   and takes nothing but the id of the session on the screen and the name of an existing user, and only if no other login
   screen waits. logind only knows of one once it is there, so each that starts leaves a file in
-  `/run/greetlock-greeter` until then (`greetlock greetd-started`), and they look one after the other. polkit can't tell starting a unit from making one up with the same name, which systemd only refuses if
-  there is a file for it. So the rule checks for the file.
+  `/run/greetlock-greeter` until then (`greetlock greetd-started`), and they look one after the other. polkit can't tell
+  starting a unit from making one up with the same name, which systemd only refuses if there is a file for it. So the rule
+  checks for the file.
 
 On the login screen, a user who has a session gets that instead of a second one. If it isn't locked, only after the
 password was checked by greetd. Escape goes back without a password, so only to a session that is locked.

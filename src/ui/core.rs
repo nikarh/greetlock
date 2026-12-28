@@ -156,6 +156,27 @@ impl Before {
     }
 }
 
+/// From the lock screen to somebody else. The last picture of the lock screen stays on the displays until the login screen
+/// draws, so there must be nothing of the desktop in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Switching {
+    No,
+    /// As soon as the desktop is gone from all displays
+    Soon,
+    /// It was asked for. Until the other one is on the screen nothing unlocks this one, which would show the desktop
+    Now {
+        unlock: bool,
+    },
+    /// The same, but if nobody comes by then, nobody does
+    Until {
+        unlock: bool,
+        end: Instant,
+    },
+}
+
+/// Another terminal is on the screen long before that.
+const SWITCH_TIMEOUT: Duration = Duration::from_secs(3);
+
 pub struct Core {
     pub mode: Mode,
     pub config: Rc<Config>,
@@ -190,6 +211,7 @@ pub struct Core {
     /// Once somebody has typed a password on the login screen
     handover: Option<Handover>,
     fail_until: Option<Instant>,
+    switching: Switching,
     /// What the fingerprint reader says
     reader: String,
     next_clock: Option<Instant>,
@@ -270,6 +292,7 @@ impl Core {
             },
             handover: None,
             fail_until: None,
+            switching: Switching::No,
             reader: String::new(),
             next_clock: None,
             next_commands: vec![None; config.label.len()],
@@ -300,9 +323,13 @@ impl Core {
             _ => None,
         };
         let off = self.displays.deadline().filter(|_| self.may_turn_off());
+        let switched = match self.switching {
+            Switching::Until { end, .. } => Some(end),
+            _ => None,
+        };
         let commands = self.next_commands.iter().copied().flatten().min();
         let picture = [self.next_clock, commands].map(|next| next.filter(|_| seen));
-        [leaving, self.fail_until, off]
+        [leaving, self.fail_until, off, switched]
             .into_iter()
             .chain(picture)
             .flatten()
@@ -324,6 +351,11 @@ impl Core {
             if self.state.field.status == Status::Failed {
                 self.ready();
             }
+        }
+        if let Switching::Until { unlock, end } = self.switching
+            && now >= end
+        {
+            self.stays(unlock);
         }
         if self.may_turn_off() && self.displays.turn_off(now) {
             tracing::debug!("nobody is there, turning the displays off");
@@ -381,6 +413,10 @@ impl Core {
 
     /// Another session comes to the displays, or this one back, and somebody with it.
     pub fn turn(&mut self, away: bool) {
+        if away {
+            // Who touched the reader on the way finds the screen locked
+            self.switching = Switching::No;
+        }
         if self.displays.turn(away) {
             self.stay_on();
         }
@@ -412,6 +448,10 @@ impl Core {
         }
         (self.progress)(Progress::Shown);
         self.answer_clients();
+        if self.switching == Switching::Soon {
+            self.switching = Switching::No;
+            self.submit();
+        }
     }
 
     pub fn accept(&mut self, listener: Option<&UnixListener>) {
@@ -444,7 +484,8 @@ impl Core {
 
     /// Somebody clicked, on something that does this.
     pub fn click(&mut self, action: Option<Action>) {
-        if self.phase != Phase::Locked || self.state.field.status == Status::Checking {
+        let checking = self.state.field.status == Status::Checking;
+        if self.phase != Phase::Locked || checking || self.is_switching() {
             return;
         }
         let Some(action) = action else {
@@ -711,6 +752,10 @@ impl Core {
     }
 
     pub fn unlock(&mut self) {
+        if let Switching::Now { unlock } | Switching::Until { unlock, .. } = &mut self.switching {
+            *unlock = true;
+            return;
+        }
         // Never before the compositor confirmed the lock, it can't be taken back before
         if self.is_lock() && self.phase == Phase::Locked {
             tracing::info!("unlocked");
@@ -928,6 +973,7 @@ impl Core {
         if self.asleep
             || self.phase != Phase::Locked && self.phase != Phase::Locking
             || self.state.field.status == Status::Checking
+            || self.is_switching()
         {
             return;
         }
@@ -995,6 +1041,9 @@ impl Core {
     }
 
     pub fn select_user(&mut self, index: usize) {
+        if self.switching == Switching::Soon {
+            self.switching = Switching::No;
+        }
         self.people.selected = index;
         self.state.selected = index;
         self.people.chosen = false;
@@ -1096,12 +1145,39 @@ impl Core {
             // This one was only there for the visit
             Ok(()) if self.people.from.is_some() => self.exit = Some(Exit::Done),
             // Whoever comes back finds it as it was
-            Ok(()) if self.is_lock() => self.rest(),
+            Ok(()) if self.is_lock() => {
+                if let Switching::Now { unlock } = self.switching {
+                    let end = Instant::now() + SWITCH_TIMEOUT;
+                    self.switching = Switching::Until { unlock, end };
+                }
+                self.rest();
+            }
             Ok(()) => {
                 self.select_user(self.people.selected);
                 self.rest();
             }
-            Err(error) => self.failed(error),
+            Err(error) => {
+                self.failed(error);
+                if let Switching::Now { unlock } = self.switching {
+                    self.stays(unlock);
+                }
+            }
+        }
+    }
+
+    /// What is typed or clicked now is meant for whoever comes to the screen, and nothing of it may be in the last picture.
+    fn is_switching(&self) -> bool {
+        matches!(
+            self.switching,
+            Switching::Now { .. } | Switching::Until { .. }
+        )
+    }
+
+    /// Nobody else came to the screen.
+    fn stays(&mut self, unlock: bool) {
+        self.switching = Switching::No;
+        if unlock {
+            self.unlock();
         }
     }
 
@@ -1125,6 +1201,13 @@ impl Core {
         };
         if self.state.field.status == Status::Switch {
             let lock = self.is_lock();
+            if lock && !self.said_shown {
+                self.switching = Switching::Soon;
+                return;
+            }
+            if lock {
+                self.switching = Switching::Now { unlock: false };
+            }
             return self.switch(move || {
                 if lock {
                     login1::switch_to(&user.name)

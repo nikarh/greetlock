@@ -3,15 +3,18 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec};
+use rustix::fs::OFlags;
 use rustix::ioctl::{self, Getter, IntegerSetter, Opcode};
 
 const GET_MODE: Opcode = 0x4B3B;
 const SET_MODE: Opcode = 0x4B3A;
 const ACTIVATE: Opcode = 0x5606;
+const NEXT_FREE: Opcode = 0x5600;
 const TEXT: usize = 0;
 const GRAPHICS: usize = 1;
 
@@ -112,6 +115,29 @@ pub fn draw_again(terminal: impl AsFd) -> io::Result<bool> {
     Ok(true)
 }
 
+/// The number of a virtual terminal that nobody has open. `terminal` is any of them.
+pub fn next_free(terminal: impl AsFd) -> io::Result<u32> {
+    // SAFETY: VT_OPENQRY writes an int.
+    let number: i32 = unsafe { ioctl::ioctl(&terminal, Getter::<NEXT_FREE, i32>::new())? };
+    // -1 if all of them are in use
+    u32::try_from(number).map_err(|_| io::ErrorKind::ResourceBusy.into())
+}
+
+/// Opens one without making it the one that this process belongs to, and without waiting for anything there.
+pub fn open(name: &str) -> io::Result<File> {
+    let flags = OFlags::NOCTTY | OFlags::NONBLOCK;
+    File::options()
+        .read(true)
+        .write(true)
+        .custom_flags(flags.bits().cast_signed())
+        .open(Path::new("/dev").join(name))
+}
+
+/// Puts a terminal into text mode. If it is on the screen, the kernel draws the text, whoever drew there.
+pub fn show_text(terminal: impl AsFd) -> io::Result<()> {
+    set_mode(terminal.as_fd(), TEXT)
+}
+
 /// Takes the screen from whoever has it, by showing another virtual terminal where nothing is written. Who drew until
 /// then is asked by the kernel to let go of the displays, but isn't gone, so the last picture stays until the next one.
 ///
@@ -156,6 +182,8 @@ mod tests {
         let file = || File::open("/dev/null").unwrap();
         assert!(draw_again(file()).is_err());
         assert!(is_text(file()).is_err());
+        assert!(next_free(file()).is_err());
+        assert!(show_text(file()).is_err());
         assert!(take_screen(file(), 63, Duration::ZERO).is_err());
     }
 }

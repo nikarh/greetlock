@@ -162,7 +162,8 @@ or into the login screen: your lock screen never sees the ones of others.
 
 <p align="center"><img src="docs/media/switch.webp" width="800" alt="On the lock screen of Alice a click on her picture shows everybody side by side. A click on Bob leads to a login screen that asks for his password, and that to his own desktop."></p>
 
-It works by starting a second greetd on another virtual terminal, with the config of the first one. Set
+It works by starting a second greetd on another virtual terminal, with the config of the first one. The picture of your lock
+screen stays until the login screen is there. If none comes, you are back on your lock screen. Set
 `switch_user = false` in `[lock]` to turn it off, and leave the unit and the polkit rule out.
 
 ## Security
