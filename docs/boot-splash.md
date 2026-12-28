@@ -35,6 +35,26 @@ was never changed, so all that is missing is the picture: nobody draws the text 
 `ExecStopPost=greetlock-splash --console` does that. A config that can't be read is no failure, it only means the default
 look. Without a keymap the splash doesn't start, as nobody could type.
 
+## The console's prompt
+
+systemd's prompt on the console (`systemd-ask-password-console`) is not held back while the splash runs, so that there
+is a way to answer if the splash dies or hangs. It has a price: its text is the first thing that is written to the
+console. Where the kernel had left the screen to the firmware until then (`quiet`), the console takes it over at that
+moment, and the firmware's logo can give way to a black screen before the splash has its first picture.
+
+Plymouth does the opposite: the console's prompt is skipped while `/run/plymouth/pid` exists. The logo stays, and a
+Plymouth that crashes usually leaves nothing that asks.
+
+To have no black screen, at the price of having no prompt if the splash fails, put both of these on the kernel's command
+line:
+
+```text
+rd.systemd.mask=systemd-ask-password-console.path rd.systemd.mask=systemd-ask-password-console.service
+```
+
+Try the splash without them first. With them, a splash that doesn't come up leaves an encrypted disk with nobody asking
+for its password, so keep a boot entry without them.
+
 ## The screen
 
 Straight on KMS with dumb buffers, drawn by the CPU painter. No Mesa, no Wayland, no libinput.
