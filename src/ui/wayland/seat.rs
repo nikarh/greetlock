@@ -43,6 +43,8 @@ struct Pointer {
     /// The surface it is over and where, in logical pixels
     at: Option<(WlSurface, f64, f64)>,
     shape: Option<Shape>,
+    /// The events until the next `Frame` only turned the displays on
+    woke: bool,
     /// With fingers, a wheel says how many notches
     scroll: Scroll,
     wheel: bool,
@@ -110,7 +112,26 @@ impl App {
         self.seat(seat)?.pointer.as_mut()
     }
 
+    /// Somebody did something. Returns whether that only turned the displays on. It does nothing else: nobody has seen
+    /// what it would be for.
+    fn is_used(&mut self) -> bool {
+        let dark = self.is_dark();
+        self.core.stay_on();
+        dark
+    }
+
+    fn pointer_used(&mut self, seat: u32) -> bool {
+        let woke = self.is_used();
+        self.pointer(seat).is_some_and(|pointer| {
+            pointer.woke |= woke;
+            pointer.woke
+        })
+    }
+
     fn key_pressed(&mut self, seat: u32, code: u32) {
+        if self.is_used() {
+            return;
+        }
         let Some(keyboard) = self.keyboard(seat) else {
             return;
         };
@@ -222,6 +243,7 @@ impl Dispatch<WlSeat, u32> for App {
                     serial: 0,
                     at: None,
                     shape: None,
+                    woke: false,
                     scroll: Scroll::default(),
                     wheel: false,
                 });
@@ -346,16 +368,24 @@ impl Dispatch<WlPointer, u32> for App {
                 surface_y,
                 ..
             } => {
-                if let Some(at) = app.pointer(*seat).and_then(|p| p.at.as_mut()) {
-                    (at.1, at.2) = (surface_x, surface_y);
+                let Some(at) = app.pointer(*seat).and_then(|p| p.at.as_mut()) else {
+                    return;
+                };
+                // Some compositors say it again when a surface or display changes below it
+                let moved = (at.1, at.2) != (surface_x, surface_y);
+                (at.1, at.2) = (surface_x, surface_y);
+                if !(moved && app.pointer_used(*seat)) {
                     app.show_pointer(*seat);
                 }
             }
             wl_pointer::Event::Button {
-                button: LEFT_BUTTON,
+                button,
                 state: WEnum::Value(wl_pointer::ButtonState::Pressed),
                 ..
             } => {
+                if app.pointer_used(*seat) || button != LEFT_BUTTON {
+                    return;
+                }
                 if let Some((surface, x, y)) = app.pointer(*seat).and_then(|p| p.at.clone()) {
                     app.click(&surface, x, y);
                 }
@@ -368,13 +398,23 @@ impl Dispatch<WlPointer, u32> for App {
                 }
             }
             wl_pointer::Event::Axis { value, .. } => {
+                if app.pointer_used(*seat) {
+                    return;
+                }
                 if let Some(pointer) = app.pointer(*seat).filter(|p| !p.wheel) {
                     let steps = pointer.scroll.add(value, Scroll::FINGERS);
                     app.core.scroll(steps);
                 }
             }
             wl_pointer::Event::AxisDiscrete { discrete, .. } => {
-                app.core.scroll(discrete as isize);
+                if !app.pointer_used(*seat) {
+                    app.core.scroll(discrete as isize);
+                }
+            }
+            wl_pointer::Event::Frame => {
+                if let Some(pointer) = app.pointer(*seat) {
+                    pointer.woke = false;
+                }
             }
             _ => {}
         }
@@ -390,8 +430,16 @@ impl Dispatch<WlTouch, u32> for App {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_touch::Event::Down { surface, x, y, .. } = event {
-            app.click(&surface, x, y);
+        match event {
+            wl_touch::Event::Down { surface, x, y, .. } => {
+                if !app.is_used() {
+                    app.click(&surface, x, y);
+                }
+            }
+            wl_touch::Event::Motion { .. } => {
+                app.is_used();
+            }
+            _ => {}
         }
     }
 }

@@ -387,10 +387,17 @@ class VM:
                 raise Failed(f"{name}: {answer['error']['desc']}")
             self.events.append(answer.get("event"))
 
-    def press(self, *keys, hold=30):
+    def press(self, *keys):
         """Presses keys together, by QEMU's names for them."""
-        self.command("send-key", keys=[{"type": "qcode", "data": k} for k in keys], **{"hold-time": hold})
-        time.sleep(hold / 1000 + 0.03)
+        self.command("send-key", keys=[{"type": "qcode", "data": k} for k in keys], **{"hold-time": 30})
+        time.sleep(0.06)
+
+    def hold(self, key, seconds):
+        """Holds a key down. After `send-key` with such a time QEMU would keep the next key back for as long again."""
+        for down in [True, False]:
+            data = {"down": down, "key": {"type": "qcode", "data": key}}
+            self.command("input-send-event", events=[{"type": "key", "data": data}])
+            time.sleep(seconds if down else 0.03)
 
     def type(self, text):
         for c in text:

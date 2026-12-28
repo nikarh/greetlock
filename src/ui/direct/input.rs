@@ -83,6 +83,10 @@ pub struct Input {
     scroll: Scroll,
     /// Is to be told next
     layout_changed: bool,
+    /// Somebody did something, whether it means anything here or not
+    used: bool,
+    /// The displays are off: what turns them on does nothing else, since nobody has seen what it would do
+    dark: bool,
 }
 
 impl Input {
@@ -98,6 +102,8 @@ impl Input {
             repeat: None,
             scroll: Scroll::default(),
             layout_changed: false,
+            used: false,
+            dark: false,
         })
     }
 
@@ -114,6 +120,19 @@ impl Input {
         if self.context.resume().is_err() {
             tracing::error!("libinput can't go on");
         }
+    }
+
+    pub fn displays_are(&mut self, off: bool) {
+        if off && !self.dark {
+            // Something lies on it
+            self.repeat = None;
+        }
+        self.dark = off;
+    }
+
+    /// Whether anybody did anything since this was asked last.
+    pub fn is_used(&mut self) -> bool {
+        std::mem::take(&mut self.used)
     }
 
     pub fn deadline(&self) -> Option<Instant> {
@@ -138,7 +157,17 @@ impl Input {
             if std::mem::take(&mut self.layout_changed) {
                 return Some(Event::Layout);
             }
-            match self.context.next()? {
+            let event = self.context.next()?;
+            if is_somebody(&event) {
+                self.used = true;
+                if std::mem::take(&mut self.dark) {
+                    if let input::Event::Keyboard(KeyboardEvent::Key(event)) = event {
+                        self.moved(event.key(), true);
+                    }
+                    continue;
+                }
+            }
+            match event {
                 input::Event::Device(DeviceEvent::Added(event)) => {
                     self.added(event.device());
                     return Some(Event::Layout);
@@ -213,7 +242,6 @@ impl Input {
     }
 
     fn key(&mut self, code: u32, down: bool) -> Option<Event> {
-        let before = self.lights();
         let mut event = None;
         if down {
             if let Some(number) = self.terminal(code) {
@@ -236,6 +264,13 @@ impl Input {
         } else {
             self.repeat.take_if(|repeat| repeat.code == code);
         }
+        self.moved(code, down);
+        event
+    }
+
+    /// For the modifiers and the lights.
+    fn moved(&mut self, code: u32, down: bool) {
+        let before = self.lights();
         let layout = self.keys.layout();
         self.keys.moved(code, down);
         let after = self.lights();
@@ -245,7 +280,6 @@ impl Input {
             }
         }
         self.layout_changed = before != after || layout != self.keys.layout();
-        event
     }
 
     fn terminal(&self, code: u32) -> Option<u32> {
@@ -258,6 +292,21 @@ impl Input {
             F12 => Some(12),
             _ => None,
         }
+    }
+}
+
+/// A key, a movement, a click or a touch, and not the end of one.
+fn is_somebody(event: &input::Event) -> bool {
+    match event {
+        input::Event::Keyboard(KeyboardEvent::Key(key)) => key.key_state() == KeyState::Pressed,
+        input::Event::Pointer(PointerEvent::Button(button)) => {
+            button.button_state() == ButtonState::Pressed
+        }
+        input::Event::Touch(touch) => {
+            matches!(touch, TouchEvent::Down(_) | TouchEvent::Motion(_))
+        }
+        input::Event::Pointer(_) | input::Event::Gesture(_) | input::Event::Tablet(_) => true,
+        _ => false,
     }
 }
 

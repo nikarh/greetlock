@@ -77,6 +77,7 @@ pub struct General {
     pub avatar_memory: NonZeroU32,
     /// How long a failure is shown, in milliseconds
     pub fail_timeout: u64,
+    pub display_off: DisplayOff,
     pub renderer: Renderer,
     /// Pixels for each unit of a size, instead of what fits the display, by the name of its output
     pub scale: BTreeMap<String, f32>,
@@ -115,8 +116,30 @@ impl Default for General {
             picture_memory: PICTURE_MEMORY,
             avatar_memory: AVATAR_MEMORY,
             fail_timeout: 3000,
+            display_off: DisplayOff::default(),
             renderer: Renderer::Auto,
             scale: BTreeMap::new(),
+        }
+    }
+}
+
+/// After how many seconds with nobody there the displays are turned off. 0: never.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DisplayOff {
+    pub ac: u32,
+    pub battery: u32,
+}
+
+impl DisplayOff {
+    pub const NEVER: Self = Self { ac: 0, battery: 0 };
+}
+
+impl Default for DisplayOff {
+    fn default() -> Self {
+        Self {
+            ac: 600,
+            battery: 60,
         }
     }
 }
@@ -1097,6 +1120,24 @@ mod tests {
                     .any(|i| i.output.is_none() && i.mode.includes(&mode)),
                 "a password field in {mode:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_time_until_the_displays_are_off() {
+        let of = |text: &str| parse(text).map(|config| config.general.display_off);
+        let default = DisplayOff {
+            ac: 600,
+            battery: 60,
+        };
+        assert_eq!(of(""), Ok(default));
+        assert_eq!(of(BUILT_IN), Ok(default));
+        assert_eq!(
+            of("[general]\ndisplay_off = { ac = 0 }"),
+            Ok(DisplayOff { ac: 0, ..default })
+        );
+        for wrong in ["{ ac = -1 }", "{ mains = 5 }", "60"] {
+            assert!(of(&format!("[general]\ndisplay_off = {wrong}")).is_err());
         }
     }
 

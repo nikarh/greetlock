@@ -326,6 +326,124 @@ def locks_the_compositor_it_was_started_in(d):
 # Security
 
 
+# The displays go off when nobody is there. niri and cage have no way to do that
+KEEPS_THEM_ON = ("niri", "cage")
+
+
+def goes_off(d, ac=3, battery=3, more=""):
+    """With so many seconds until then."""
+    text = config().replace("[general]", f"[general]\ndisplay_off = {{ ac = {ac}, battery = {battery} }}")
+    d.vm.write("/etc/greetlock/config.toml", text + more)
+
+
+def is_lit(d):
+    """What the kernel says."""
+    return "On" in d.vm.root("cat /sys/class/drm/card*-Virtual-1/dpms")
+
+
+def wait_until_lit(d, lit=True, seconds=8):
+    """Returns how long it took."""
+    started = time.monotonic()
+    while is_lit(d) != lit:
+        expect(time.monotonic() < started + seconds, f"the display is {'off' if lit else 'on'}")
+        time.sleep(0.05)
+    return time.monotonic() - started
+
+
+def stays(d, lit, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        expect(is_lit(d) == lit, f"the display went {'off' if lit else 'on'}")
+        time.sleep(0.2)
+
+
+@test("lock", COMPOSITORS, keeps_clean=False)
+def the_display_goes_off(d):
+    goes_off(d)
+    since = d.vm.root("date '+%F %T.%N'")
+    d.lock()
+    if d.compositor in KEEPS_THEM_ON:
+        stays(d, True, 5)
+        said = d.vm.root(f"journalctl -t greetlock -o cat --since '{since}' | grep -c wlr-output-power-management")
+        expect(said == "1", f"it says {said} times that it can't")
+        return d.unlock()
+    # As long as somebody types or moves the mouse it stays on
+    for step in range(5):
+        d.vm.press("a")
+        time.sleep(0.5)
+        expect(is_lit(d), "it goes off while somebody types")
+    for step in range(5):
+        d.vm.click(0.1 + step / 20, 0.1, "right")
+        time.sleep(1)
+        expect(is_lit(d), "it goes off while somebody uses the mouse")
+    d.vm.press("ctrl", "u")
+    # Nothing turns it on by itself. What does that is not a part of the password
+    for wake in [lambda: d.vm.press("x"), lambda: d.vm.press("ret"), lambda: d.vm.click(0.3, 0.3)]:
+        wait_until_lit(d, False)
+        stays(d, False, 2)
+        wake()
+        wait_until_lit(d, seconds=3)
+        d.wait_for_color(BACKGROUND)
+        d.assert_locked()
+    d.vm.type("alice-pas")
+    wait_until_lit(d, False)
+    # Held down, it doesn't type once the display is on either
+    d.vm.hold("s", 1.5)
+    wait_until_lit(d, seconds=3)
+    d.enter("s")
+    d.wait_for_desktop()
+    expect(is_lit(d), "the desktop is there, and the display is off")
+    stays(d, True, 4)
+
+
+@test("lock", COMPOSITORS, keeps_clean=False)
+def a_crash_leaves_no_display_off(d):
+    if d.compositor in KEEPS_THEM_ON:
+        return
+    goes_off(d)
+    d.lock()
+    for signal in ["KILL", "ABRT"]:
+        wait_until_lit(d, False)
+        d.vm.root(f"kill -{signal} {d.processes()[1]}")
+        wait_until_lit(d, seconds=5)
+        d.wait_for_color(BACKGROUND)
+        d.assert_locked()
+    # Nobody is left to do it. The next one does
+    wait_until_lit(d, False)
+    d.vm.root("pkill -KILL -x greetlock")
+    d.run("greetlock standby > /tmp/lock.log 2>&1 &")
+    wait_until_lit(d, seconds=5)
+    d.wait_for_color(BACKGROUND)
+    d.assert_locked()
+    d.unlock()
+    d.vm.root("pkill -x greetlock")
+
+
+@test("lock", COMPOSITORS, keeps_clean=False)
+def a_finger_unlocks_while_the_display_is_off(d):
+    """There may be no frame before it is on, and nobody presses a key."""
+    if d.compositor in KEEPS_THEM_ON:
+        return
+    goes_off(d)
+    with_fingerprint(d)
+    with Reader(d.vm) as reader:
+        d.lock()
+        reader.wait_for("VerifyStart")
+        wait_until_lit(d, False)
+        reader.say("signal 0 verify-no-match")
+        wait_until_lit(d, seconds=3)
+        d.wait_for_failure()
+        reader.wait_for("VerifyStart", 2)
+        wait_until_lit(d, False)
+        started = time.monotonic()
+        reader.say("signal 0 verify-match")
+        d.vm.wait_for("! pgrep -x greetlock", 3, 0.05)
+        wait_until_lit(d, seconds=3)
+        print(f"unlocked and on after {time.monotonic() - started:.1f} s")
+        d.wait_for_desktop()
+        stays(d, True, 4)
+
+
 @test("security")
 def signals_do_not_unlock(d):
     d.lock()
@@ -1056,6 +1174,20 @@ def a_finger_unlocks(d):
 
 
 @test("auth", keeps_clean=False)
+def the_display_stays_on_while_it_is_checked(d):
+    goes_off(d, 2, 2)
+    with slow(d, "greetlock"):
+        d.lock()
+        d.enter("wrong")
+        stays(d, True, 2.7)
+        d.wait_for_failure()
+        wait_until_lit(d, False)
+        d.vm.press("x")
+        wait_until_lit(d)
+        d.unlock()
+
+
+@test("auth", keeps_clean=False)
 def only_the_own_scan_unlocks(d):
     with_fingerprint(d)
     with Reader(d.vm) as reader:
@@ -1177,6 +1309,71 @@ def comes_back_after_a_crash(d):
             d.vm.wait_for(f"! kill -0 {screen} && test $(pgrep -u greeter -x greetlock | wc -l) = 2", 10)
             d.wait_for_color(BACKGROUND)
         time.sleep(1)
+        d.unlock()
+
+
+@contextlib.contextmanager
+def greeter_that_goes_off(d):
+    before, d.config = d.config, config().replace("[general]", "[general]\ndisplay_off = { ac = 3, battery = 3 }")
+    try:
+        with greeter_of(d):
+            yield
+    finally:
+        d.config = before
+
+
+@test("greeter", GREETERS, keeps_clean=False, prepare=lambda d: None)
+def its_display_goes_off(d):
+    with greeter_that_goes_off(d):
+        if d.greeter_name in KEEPS_THEM_ON:
+            stays(d, True, 5)
+            return
+        for wake in [lambda: d.vm.press("x"), lambda: d.vm.press("shift"), lambda: d.vm.click(0.3, 0.3)]:
+            wait_until_lit(d, False)
+            stays(d, False, 2)
+            wake()
+            wait_until_lit(d, seconds=3)
+            d.wait_for_color(BACKGROUND)
+        # After a crash
+        wait_until_lit(d, False)
+        d.vm.root("kill -KILL $(pgrep -u greeter -x greetlock | tail -n 1)")
+        wait_until_lit(d, seconds=5)
+        d.wait_for_color(BACKGROUND)
+        d.enter("wrong")
+        d.wait_for_failure()
+        time.sleep(0.5)
+        d.vm.type("alice-pas")
+        wait_until_lit(d, False)
+        # Held down, it doesn't type once the display is on either
+        d.vm.hold("s", 1.5)
+        wait_until_lit(d, seconds=3)
+        d.enter("s")
+        d.wait_for_desktop()
+        expect(is_lit(d), "the desktop is there, and the display is off")
+
+
+@test("greeter", ["direct"], keeps_clean=False, prepare=lambda d: None)
+def its_display_comes_back(d):
+    """Off or on, it is as it should be after everything else that happens to displays."""
+    with hibernation(d), greeter_that_goes_off(d):
+        for _ in range(2):
+            wait_until_lit(d, False)
+            d.vm.root("chvt 3")
+            wait_until_lit(d, seconds=3)
+            stays(d, True, 4)
+            d.vm.root("chvt 1")
+            d.wait_for_color(BACKGROUND, seconds=2)
+            expect(is_lit(d), "it is off")
+        wait_until_lit(d, False)
+        hibernate(d)
+        wait_until_lit(d, seconds=3)
+        d.wait_for_color(BACKGROUND)
+        # The kernel says that something was plugged in or out. It is the same display
+        wait_until_lit(d, False)
+        d.vm.root("udevadm trigger --action=change --subsystem-match=drm")
+        stays(d, False, 2)
+        d.vm.press("x")
+        wait_until_lit(d)
         d.unlock()
 
 
@@ -1356,6 +1553,24 @@ def switches_there_and_back(d):
     d.unlock("bob")
     count = d.vm.root("pgrep -u bob -x sway | wc -l")
     expect(count == "1", f"bob has {count} desktops")
+
+
+@test("users", keeps_clean=False)
+def the_display_is_on_when_a_session_comes_back(d):
+    """The lock screen behind another session leaves the displays alone, and whoever comes back to it sees it at once."""
+    goes_off(d)
+    d.lock()
+    for _ in range(2):
+        d.vm.root("chvt 5")
+        stays(d, True, 5)
+        d.vm.root("chvt 1")
+        d.wait_for_color(BACKGROUND, seconds=2)
+        stays(d, True, 1.5)
+        # The way back from here is one without a key
+        wait_until_lit(d, False)
+    d.vm.press("x")
+    wait_until_lit(d)
+    d.unlock()
 
 
 @test("users", keeps_clean=False)
@@ -1960,6 +2175,124 @@ def nothing_happens_while_the_display_is_off(d):
     _, frames, runs = at_rest(d, 5)
     expect(frames > 20 and runs >= 3, f"it doesn't go on: {frames} frames, {runs} commands")
     d.unlock()
+
+
+@test("rest", keeps_clean=False, prepare=with_frames(busy))
+def nothing_happens_once_it_has_turned_the_display_off(d):
+    text = d.vm.root("cat /etc/greetlock/config.toml")
+    d.vm.write("/etc/greetlock/config.toml", text.replace("[general]", "[general]\ndisplay_off = { ac = 3 }"))
+    d.lock()
+    wait_until_lit(d, False)
+    time.sleep(3)
+    woken, frames, runs = at_rest(d, 30)
+    expect(woken <= 3 and frames == 0 and runs == 0, f"woken {woken} times, {frames} frames, {runs} commands")
+    d.vm.press("x")
+    wait_until_lit(d)
+    _, frames, runs = at_rest(d, 2)
+    expect(frames > 8 and runs >= 1, f"it doesn't go on: {frames} frames, {runs} commands")
+    d.unlock()
+
+
+@test("rest", keeps_clean=False)
+def the_battery_has_a_time_of_its_own(d):
+    d.vm.root("modprobe test_power")
+    plug(d, "on")
+    goes_off(d, 0, 4)
+    d.lock()
+    stays(d, True, 6)
+    # That time is over already, counted from the same moment
+    plug(d, "off")
+    took = wait_until_lit(d, False, 2)
+    print(f"off {took:.1f} s after it was unplugged")
+    plug(d, "on")
+    stays(d, False, 2)
+    d.vm.press("x")
+    wait_until_lit(d)
+    stays(d, True, 6)
+    d.unlock()
+
+
+@test("rest", keeps_clean=False)
+def displays_that_go_when_they_are_turned_off(d):
+    """Some do, and come back. sway remembers that they were off, whoever is there by then."""
+    goes_off(d)
+    d.lock()
+    wait_until_lit(d, False)
+    d.run("swaymsg 'output Virtual-1 disable'")
+    time.sleep(1)
+    d.run("swaymsg 'output Virtual-1 enable'")
+    stays(d, False, 2)
+    d.vm.press("x")
+    wait_until_lit(d, seconds=3)
+    d.wait_for_color(BACKGROUND)
+    d.assert_locked()
+    # Somebody comes while it isn't there, but another one
+    d.run("swaymsg create_output")
+    time.sleep(0.5)
+    wait_until_lit(d, False)
+    d.run("swaymsg 'output Virtual-1 disable'")
+    time.sleep(1)
+    d.vm.press("x")
+    time.sleep(0.5)
+    d.run("swaymsg 'output Virtual-1 enable'")
+    wait_until_lit(d, seconds=3)
+    d.wait_for_color(BACKGROUND)
+    d.unlock()
+
+
+@test("rest", keeps_clean=False, prepare=with_frames())
+def leaves_the_displays_to_others(d):
+    """With both times 0 another program turns them off and on, and greetlock doesn't even ask how they are. Only a finger
+    is nothing that such a program could hear."""
+    goes_off(d, 0, 0)
+    with_fingerprint(d)
+    asks = "grep -c zwlr_output_power_v1 /tmp/sway-alice.log; true"
+    with Reader(d.vm) as reader:
+        d.lock()
+        reader.wait_for("VerifyStart")
+        d.run("swaymsg 'output * power off'")
+        wait_until_lit(d, False)
+        d.vm.press("x")
+        d.vm.click(0.3, 0.3)
+        reader.say("signal 0 verify-no-match")
+        stays(d, False, 1)
+        d.vm.root(f"kill -KILL {d.processes()[1]}")
+        reader.wait_for("VerifyStart", 3)
+        stays(d, False, 1)
+        d.run("swaymsg create_output")
+        stays(d, False, 1)
+        expect(d.vm.root(asks) == "0", "it asked for the power of a display")
+        # The new one is on, and whoever wants this one to be off still may
+        d.run("swaymsg 'output HEADLESS-1 unplug'")
+        reader.say("signal 0 verify-match")
+        d.vm.wait_for("! pgrep -x greetlock", 3, 0.05)
+        wait_until_lit(d, seconds=2)
+        d.wait_for_desktop()
+
+
+@test("rest", keeps_clean=False)
+def others_turn_displays_on_as_well(d):
+    goes_off(d)
+    d.lock()
+    wait_until_lit(d, False)
+    d.run("swaymsg 'output * power on'")
+    d.wait_for_color(BACKGROUND)
+    # They can be seen, so this is typed
+    d.unlock()
+    # One that is new has somebody next to it
+    d.lock()
+    wait_until_lit(d, False)
+    d.run("swaymsg create_output")
+    wait_until_lit(d, seconds=3)
+    # One that was off before is left as it is
+    d.unlock()
+    d.run("swaymsg 'output Virtual-1 power off'")
+    d.run("greetlock > /dev/null 2>&1 &")
+    time.sleep(6)
+    d.vm.press("x")
+    stays(d, False, 1)
+    d.enter("alice-pass")
+    d.vm.wait_for("! pgrep -x greetlock", 5)
 
 
 @test("rest", keeps_clean=False, prepare=with_frames())

@@ -23,6 +23,8 @@ const ATTEMPTS: u32 = 4;
 pub enum Event {
     /// What to tell the user about the reader. Empty: nothing
     Status(String),
+    /// The same, because somebody touched it
+    Touched(String),
     Failure(String),
     Match,
 }
@@ -63,7 +65,7 @@ fn run(say: &dyn Fn(Event)) -> Result<()> {
                         say(Event::Match);
                         return Ok(());
                     }
-                    Scan::Retry(hint) => say(Event::Status(hint.into())),
+                    Scan::Retry(hint) => say(Event::Touched(hint.into())),
                     Scan::NoMatch => {
                         failed += 1;
                         reader.stop();
@@ -91,14 +93,11 @@ fn run(say: &dyn Fn(Event)) -> Result<()> {
             (PROPERTIES, _) if failed < ATTEMPTS && reader.is_from_scan(&signal) => {
                 let (_, changed): (String, PropMap) = signal.read2()?;
                 if let Some(present) = prop_cast::<bool>(&changed, "finger-present") {
-                    say(Event::Status(
-                        if *present {
-                            "Reading fingerprint…"
-                        } else {
-                            READY
-                        }
-                        .into(),
-                    ));
+                    say(if *present {
+                        Event::Touched("Reading fingerprint…".into())
+                    } else {
+                        Event::Status(READY.into())
+                    });
                 }
             }
             (MANAGER, "PrepareForSleep") if reader.bus.is_from(&signal, LOGIN1) => {

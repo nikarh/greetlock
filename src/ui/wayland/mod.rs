@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod bench;
 mod capture;
+mod power;
 mod seat;
 mod shm;
 mod surface;
@@ -42,8 +43,10 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLi
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
+use wayland_protocols_wlr::output_power_management::v1::client::zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1;
 use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
 
+use self::power::Power;
 use self::seat::{Repeat, Seat};
 use self::surface::{Prelock, View};
 use super::core::{Auth, Core, IMAGES_TIMEOUT, Message, People, Phase};
@@ -97,6 +100,7 @@ struct Globals {
     copy_sources: Option<ExtOutputImageCaptureSourceManagerV1>,
     screencopy: Option<ZwlrScreencopyManagerV1>,
     dmabuf: Option<ZwpLinuxDmabufV1>,
+    power: Option<ZwlrOutputPowerManagerV1>,
 }
 
 struct Output {
@@ -123,6 +127,7 @@ struct Output {
     desktop_buffer: Option<capture::OnGpu>,
     /// For the view, with what could be drawn ahead of it
     scene: Option<Scene>,
+    power: Option<Power>,
 }
 
 #[allow(
@@ -194,6 +199,8 @@ pub struct App {
     /// Nothing had come from the compositor yet, so what comes next is from after it
     quiet: Instant,
     repeat: Option<Repeat>,
+    /// While the displays are off: the names of those that were there
+    off: Option<Vec<String>>,
     /// Tells logind whether the session is locked
     hint: Option<(mpsc::Sender<bool>, JoinHandle<()>)>,
     qh: QueueHandle<App>,
@@ -283,6 +290,7 @@ impl Ui {
             arriving: None,
             quiet: Instant::now(),
             repeat: None,
+            off: None,
             hint: None,
             qh,
         };
@@ -322,7 +330,7 @@ impl Ui {
 
     fn show(&mut self) -> Result<Exit, Error> {
         if matches!(self.app.painter, Painter::Gl(_)) {
-            self.app.core.watch_power();
+            self.app.core.watch_power_for_backgrounds();
         }
         if self.app.core.phase == Phase::Standby {
             self.stand_by()?;
@@ -341,7 +349,9 @@ impl Ui {
             }
             let now = Instant::now();
             self.app.tick(now);
+            self.app.turn_displays();
             if let Some(exit) = self.app.core.exit {
+                self.flush()?;
                 return self.end(exit);
             }
             if self.app.core.phase != Phase::Standby {
@@ -388,6 +398,10 @@ impl Ui {
         let qh = self.queue.handle();
         let ids = self.app.ids();
         self.app.core.state.time = LocalTime::now();
+        // The last one may have crashed while they were off. On the login screen nobody else could have wanted that
+        if self.app.relock || !self.app.core.is_lock() {
+            self.app.light_displays();
+        }
 
         if !self.app.core.is_lock() {
             self.wait_until(Instant::now() + IMAGES_TIMEOUT, |app| {
@@ -396,9 +410,8 @@ impl Ui {
             for id in ids {
                 self.app.show_greeter(id, &qh);
             }
-            self.app.core.phase = Phase::Locked;
-            self.app.core.locked_at = Some(Instant::now());
-            self.app.core.watch_sleep();
+            self.app.core.start();
+            self.app.core.watch_turns();
             return Ok(());
         }
 
@@ -481,6 +494,10 @@ impl Ui {
 
     fn end(&mut self, exit: Exit) -> Result<Exit, Error> {
         if matches!(exit, Exit::Done | Exit::LockAgain) && self.app.core.is_lock() {
+            // A display that somebody else turned off may have to be turned on
+            if self.app.is_asking() {
+                self.queue.roundtrip(&mut self.app)?;
+            }
             if let Some(lock) = self.app.lock.take() {
                 lock.unlock_and_destroy();
             }
@@ -659,6 +676,12 @@ impl App {
             }
             _ => {}
         }
+        if self.globals.power.is_none() && self.core.displays.go_off() {
+            tracing::info!(
+                "the compositor lets nobody turn the displays off (no wlr-output-power-management)"
+            );
+            self.core.displays.never();
+        }
         if self.core.is_lock() && !self.relock {
             self.core.fade = match self.core.config.lock.fade {
                 Fade::Compositor if self.globals.alpha.is_none() => {
@@ -732,7 +755,7 @@ impl App {
     /// Whether another picture would get to any display. One that is off doesn't ask for more after the last one.
     fn is_seen(&self) -> bool {
         let mut views = self.outputs.iter().filter_map(|o| o.view.as_ref());
-        views.any(|view| !view.waiting)
+        !self.core.displays.are_off() && views.any(|view| !view.waiting)
     }
 
     fn arrives(&mut self, decoded: Decoded) {
@@ -765,8 +788,8 @@ impl App {
         if self.core.phase != Phase::Locking {
             return;
         }
-        self.core.phase = Phase::Locked;
-        self.core.locked_at = Some(Instant::now());
+        self.core.start();
+        self.core.watch_turns();
         (self.core.progress)(Progress::Locked);
         for output in &mut self.outputs {
             output.prelock = None;
@@ -781,7 +804,6 @@ impl App {
         if self.core.config.lock.fingerprint {
             fingerprint::start(self.core.mailbox.clone(), Message::Fingerprint);
         }
-        self.core.watch_sleep();
         tracing::info!("locked");
     }
 
@@ -880,6 +902,7 @@ impl App {
             copy_sources: ExtOutputImageCaptureSourceManagerV1, 1;
             screencopy: ZwlrScreencopyManagerV1, 3;
             dmabuf: ZwpLinuxDmabufV1, 4;
+            power: ZwlrOutputPowerManagerV1, 1;
         }
         if interface == WlOutput::interface().name && version >= 3 {
             let output = registry.bind(name, version.min(4), qh, name);
@@ -901,6 +924,7 @@ impl App {
                 desktop: None,
                 desktop_buffer: None,
                 scene: None,
+                power: None,
             });
         } else if interface == wayland_client::protocol::wl_seat::WlSeat::interface().name
             && version >= 5
@@ -965,10 +989,12 @@ impl Dispatch<WlOutput, u32> for App {
                     if let Err(error) = app.prepare_view(*id, Instant::now()) {
                         tracing::warn!("can't draw ahead for a new display: {error}");
                     }
+                    app.display_came(*id);
                 } else if first && app.core.phase == Phase::Standby && !app.relock {
                     app.add_prelock(*id, qh);
                 } else if first && !app.core.is_lock() && app.core.phase == Phase::Locked {
                     app.show_greeter(*id, qh);
+                    app.display_came(*id);
                 }
             }
             _ => {}

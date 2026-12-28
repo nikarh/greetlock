@@ -281,6 +281,31 @@ pub fn watch_lock_requests(lock: impl Fn()) -> Result<()> {
     }
 }
 
+/// Says whether another session is on the displays, and whenever that changes. Only returns when that doesn't work any
+/// more.
+pub fn watch_turns(away: impl Fn(bool)) -> Result<()> {
+    const ACTIVE: &str = "Active";
+    let mut bus = Bus::connect()?;
+    let reply = bus.call(SERVICE, MANAGER_PATH, MANAGER, "GetSession", ("auto",))?;
+    let own: Path = reply.read1()?;
+    bus.subscribe(SERVICE, PROPERTIES, "PropertiesChanged")?;
+    let reply = bus.call(SERVICE, &own, PROPERTIES, "Get", (SESSION, ACTIVE))?;
+    let Variant(active): Variant<bool> = reply.read1()?;
+    away(!active);
+    loop {
+        let Some(signal) = bus.next_signal(None)? else {
+            continue;
+        };
+        if !bus.is_from(&signal, SERVICE) || signal.path().is_none_or(|path| path != own) {
+            continue;
+        }
+        let (_, changed): (String, PropMap) = signal.read2()?;
+        if let Some(active) = prop_cast::<bool>(&changed, ACTIVE) {
+            away(!active);
+        }
+    }
+}
+
 /// Until `Held`, and again after `Soon` and `Unknown`, the machine may sleep without waiting for anybody.
 pub enum Sleep {
     /// From now on it waits, until `Soon` was answered. Once this is dropped logind is asked whether it can hibernate,

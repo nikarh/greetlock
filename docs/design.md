@@ -84,8 +84,8 @@ the compositor asked for it, which it doesn't for an output that is off. Its tim
 battery, over 1.5 seconds so that nothing stops with a jerk, and then nothing wakes the lock screen up. It gets going
 again the same way, from where it was. The kernel tells when the machine is plugged in, over netlink, and
 `/sys/class/power_supply` says what is true. Only the battery of the machine counts, not the one of a mouse. The thread
-that listens only exists if a background needs it. Nothing waits for its first answer, which can take a battery 10 ms:
-the first picture is the same either way. In standby it was there long ago.
+that listens only exists if a background needs it, or once the screen is locked, for the time until the displays go off.
+Nothing waits for its first answer, which can take a battery 10 ms: the first picture is the same either way. In standby it was there long ago.
 
 What is behind a shader that works isn't drawn. The source is checked by the driver's compiler only; one that doesn't
 compile is left out.
@@ -227,6 +227,30 @@ tests in the group `rest` of `e2e/tests.py` count how often greetlock is woken u
 if a frame takes longer. The other end of the lock screen's connection is a part of a compositor
 (`crates/bench/src/stub.rs`) that takes the pictures and shows them nowhere. CI only checks that the benchmarks run: how long
 something takes there says nothing.
+
+## Turning the displays off
+
+`src/ui/displays.rs` decides when: one deadline of the loop, from the last sign of somebody. Whatever changes what there is
+to read counts as one (`Core::stay_on`), so that no caller has to think of it. `wayland` and `direct` only follow. Turning
+them off or on has nothing to do with the lock. They go off only once every display had a frame without the desktop.
+
+- **What was asked for outlives who asked**, at least in sway. So greetlock turns them on before it ends in any way of its
+  own, and the next one does it after a crash (`App::light_displays`): on a screen that it takes over, and on the login
+  screen, where nobody else could have wanted that. Without a compositor every first picture sets the mode anyway.
+- **Unlocking doesn't wait for a frame**, which may never come from a display that is off. The fade ends by time.
+- **An error is shown for its whole time.** That starts with the first frame after they were off.
+- Displays that somebody else turned off before stay as they are, unless all of them were. If somebody else turns one on, it
+  counts from the first frame on: compositors that do so for a key pass the key on before that, and it isn't typed.
+- Some displays say that they are unplugged when they are turned off, and come back. One that was there before stays off, any
+  other one turns all of them on.
+- The pointer has to be somewhere else for a movement: compositors also say where it is when something below it changes.
+- With both times `0` none of this happens, and greetlock doesn't even ask how a display is: another program may do it. Only
+  when a finger unlocks the screen, all displays that are off are turned on if none is on (`App::light_if_dark`).
+- While another session is on the displays they are left alone, and whoever comes back finds them on. logind says when
+  that is.
+  One gap is left in sway (1.12): a display that was off when another console came is taken away, and may come back
+  without sway telling its clients about it. Then only `swaymsg output '*' power on` turns it on. A key that changes the
+  console doesn't get there, it turns the displays on first.
 
 ## Limits
 
