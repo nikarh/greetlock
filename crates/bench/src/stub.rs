@@ -12,7 +12,7 @@ use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use crate::FRAME;
@@ -144,6 +144,10 @@ impl Stub {
             said_locked: false,
             committed,
         };
+        // Takes long without optimization, and later somebody waits for it
+        let sizes = outputs.iter().map(|output| output.size);
+        let largest = sizes.map(|(width, height)| width * height * 4).max();
+        drop(desktop(largest.unwrap_or_default() as usize));
         std::thread::spawn(move || serve(state, ours, &woken, &ordered));
         let connection = Connection::from_socket(theirs).expect("libwayland-client");
         let stub = Self {
@@ -748,19 +752,25 @@ impl State {
 
     /// Puts a picture of a desktop there.
     fn fill(&self, buffer: &ObjectId) {
-        static DESKTOP: Mutex<Vec<u8>> = Mutex::new(Vec::new());
         let (Some(picture), Some(file)) = (self.buffers.get(buffer), self.pools.get(buffer)) else {
             return;
         };
-        let mut desktop = DESKTOP.lock().expect("the desktop");
-        let mut random = 1_u32;
-        while desktop.len() < picture.length {
-            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            let place = (desktop.len() >> 12) as u8;
-            desktop.extend([place, place ^ (random >> 27) as u8, 90, 255]);
-        }
+        let desktop = desktop(picture.length);
         let part = &desktop[..picture.length];
         file.write_all_at(part, picture.offset)
             .expect("the memory of the picture");
     }
+}
+
+/// A picture of a desktop, at least that many bytes. Made once.
+fn desktop(length: usize) -> MutexGuard<'static, Vec<u8>> {
+    static DESKTOP: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let mut desktop = DESKTOP.lock().expect("the desktop");
+    let mut random = 1_u32;
+    while desktop.len() < length {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let place = (desktop.len() >> 12) as u8;
+        desktop.extend([place, place ^ (random >> 27) as u8, 90, 255]);
+    }
+    desktop
 }
