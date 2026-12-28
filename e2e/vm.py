@@ -231,6 +231,8 @@ class VM:
         ]
         for index, card in enumerate(self.cards):
             args += ["-device", f"{card},id=card{index},xres=1280,yres=800"]
+            # The guest loses some of it each time a display is turned off and on, whoever does that
+            args[-1] += ",max_hostmem=1G" if card.startswith("virtio-gpu") else ""
         if self.seed:
             seed = self.dir / "seed"
             seed.mkdir()
