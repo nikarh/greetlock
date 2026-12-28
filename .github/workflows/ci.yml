@@ -87,16 +87,29 @@ jobs:
           retention-days: 3
 
   # Arch Linux with all the compositors, as e2e/vm.py makes it, and the key it lets in. Again when something else goes into it.
+  # And whether the tests in it have to run at all.
   image:
     name: image for the virtual machines
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
     outputs:
       version: ${{ steps.image.outputs.version }}
+      needed: ${{ steps.needed.outputs.needed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
+      - id: needed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          needed=$(.github/vm-tests-needed.sh)
+          echo "needed=$needed" | tee -a "$GITHUB_OUTPUT"
       - id: image
         run: echo "version=$(python3 -B e2e/vm.py version)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -113,27 +126,35 @@ jobs:
           rm -rf ~/.cache/greetlock-e2e/arch-cloud.qcow2 ~/.cache/greetlock-e2e/vm-*
 
   # What a person in front of the machine sees and does, with the real greetd, PAM, logind and compositors.
+  # In parts that take about the same time, which e2e/vm.py makes. scripts/check-actions.sh checks that none is missing.
   e2e:
-    name: end-to-end (${{ matrix.part }})
+    name: end-to-end, ${{ matrix.program }} ${{ matrix.part }} of ${{ matrix.of }}
     needs: [package, image]
+    if: needs.image.outputs.needed == 'true'
     strategy:
       fail-fast: false
       matrix:
         include:
-          # About the same time for each
-          - { part: lock, groups: lock/ process/ service/ shader/ }
-          - { part: security, groups: security/ auth/ users/ bus/ robust/ dusk/ disk/ }
-          - { part: others, groups: greeter/ rest/ }
-          # The boot splash has a program of its own, e2e/boot.py
-          - { part: boot 1, groups: "", boot: 1/2 }
-          - { part: boot 2, groups: "", boot: 2/2 }
+          - { program: run, part: 1, of: 7 }
+          - { program: run, part: 2, of: 7 }
+          - { program: run, part: 3, of: 7 }
+          - { program: run, part: 4, of: 7 }
+          - { program: run, part: 5, of: 7 }
+          - { program: run, part: 6, of: 7 }
+          - { program: run, part: 7, of: 7 }
+          # The boot splash
+          - { program: boot, part: 1, of: 3 }
+          - { program: boot, part: 2, of: 3 }
+          - { program: boot, part: 3, of: 3 }
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: e2e/runner.sh
+      # While the image and the package are on their way
+      - run: |
+          (e2e/runner.sh >"$RUNNER_TEMP/runner.log" 2>&1; echo $? >"$RUNNER_TEMP/runner.status") &
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/greetlock-e2e
@@ -143,28 +164,45 @@ jobs:
         with:
           name: package-x86_64
           path: out
+      - name: Wait for QEMU
+        timeout-minutes: 10
+        run: |
+          until [[ -s $RUNNER_TEMP/runner.status ]]; do sleep 0.5; done
+          cat "$RUNNER_TEMP/runner.log"
+          exit "$(<"$RUNNER_TEMP/runner.status")"
       - name: Run the tests
         env:
-          GROUPS_TO_RUN: ${{ matrix.groups }}
+          PROGRAM: ${{ matrix.program }}
           GREETLOCK_BINARY: ${{ github.workspace }}/out/greetlock
           GREETLOCK_TARGET: ${{ github.workspace }}/out
           GREETLOCK_JOBS: 3
-          GREETLOCK_PART: ${{ matrix.boot }}
+          GREETLOCK_PART: ${{ matrix.part }}/${{ matrix.of }}
         run: |
           tar -xzf out/greetlock-x86_64-linux-gnu.tar.gz -C out greetlock greetlock-splash
-          if [[ -z $GROUPS_TO_RUN ]]; then
-            python3 -B e2e/boot.py
-          else
-            read -ra groups <<<"$GROUPS_TO_RUN"
-            python3 -B e2e/run.py "${groups[@]}"
-          fi
+          python3 -B "e2e/$PROGRAM.py"
       # The console of each machine, and a picture of the screen where a test failed.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: e2e-${{ matrix.part }}
+          name: e2e-${{ matrix.program }}-${{ matrix.part }}
           path: |
             ~/.cache/greetlock-e2e/vm-*/*.png
             ~/.cache/greetlock-e2e/vm-*/console.log
             ~/.cache/greetlock-e2e/films/*
           retention-days: 7
+
+  # The one check that main requires of them. A skipped job would count as passed, so this one always runs, and lets a
+  # skipped test through only when none was needed.
+  e2e-passed:
+    name: end-to-end
+    needs: [image, e2e]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          NEEDED: ${{ needs.image.outputs.needed }}
+          RESULT: ${{ needs.e2e.result }}
+        run: |
+          echo "needed: $NEEDED, result: $RESULT"
+          [[ $RESULT == success || ($RESULT == skipped && $NEEDED == false) ]]

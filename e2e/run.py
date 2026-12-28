@@ -6,7 +6,7 @@
     python3 -B e2e/run.py --attach NAME lock/sway     in a VM started with `vm.py up NAME`
 
 Environment: GREETLOCK_BINARY (default: target/debug/greetlock), GREETLOCK_JOBS (VMs at once, default: what this machine
-has room for).
+has room for), GREETLOCK_PART (2/7 for the second of seven parts of them, which take about as long as each other).
 """
 
 import concurrent.futures
@@ -18,7 +18,7 @@ import traceback
 
 import tests
 from desktop import ROOT, VM, Desktop, install
-from vm import jobs
+from vm import jobs, share
 
 BINARY = os.environ.get("GREETLOCK_BINARY", ROOT / "target/debug/greetlock")
 # How many seconds the long ones take. Only for sharing them out: a wrong one costs time, nothing else
@@ -148,8 +148,8 @@ def main():
     else:
         parts = [(name, compositor, some, None, part) for name, (compositor, tests_of_it) in chosen.items()
                  for part, some in enumerate(split(tests_of_it))]
-        # A long one that starts last is what everything else waits for
-        parts.sort(key=lambda part: -seconds(part[2]))
+        # Starting a machine and its desktop takes a while too
+        parts = share(parts, lambda part: 20 + seconds(part[2]))
     with concurrent.futures.ThreadPoolExecutor(1 if attach else jobs()) as pool:
         running = [pool.submit(run_group, *part) for part in parts]
         results = [result for group in running for result in group.result()]

@@ -41,11 +41,7 @@ jobs:
             dependency audit
             package (x86_64)
             package (aarch64)
-            end-to-end (lock)
-            end-to-end (security)
-            end-to-end (others)
-            end-to-end (boot 1)
-            end-to-end (boot 2)
+            end-to-end
             dependency review
         run: |
           set -euo pipefail
