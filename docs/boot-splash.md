@@ -216,7 +216,7 @@ and Plymouth's command.
   `CONFIG_FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER`): what the firmware or the boot loader showed last stays until the splash
   has its first picture, about 0.3 seconds after systemd starts in the initramfs. That needs UEFI and `simpledrm`, which
   has to be built into the kernel. Without them the screen is black or has text on it until the card's own driver is
-  there, so that belongs into the initramfs (`kms` in mkinitcpio).
+  there, so that belongs into the initramfs (`kms` in mkinitcpio, or the driver in `MODULES`).
 - **When the card's driver takes over from the firmware**, some show garbage or nothing for a moment. The splash is there
   again with their first picture.
 - **From the login screen to the desktop**: most compositors start with a black picture. What was before that is

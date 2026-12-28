@@ -117,12 +117,31 @@ The sessions are the ones in `/usr/share/wayland-sessions`.
 `greetlock-splash` takes the place of Plymouth, which has to be uninstalled. It needs an initramfs with systemd. Put both
 programs into `/usr/bin`, run `dist/splash/install.sh`, and then:
 
-- **mkinitcpio**: add `greetlock-splash` to the end of `HOOKS` in `/etc/mkinitcpio.conf`. `systemd`, `kms`, `keyboard`,
-  `sd-vconsole` and, for an encrypted disk, `sd-encrypt` have to be there as well. Then `mkinitcpio -P`.
+- **mkinitcpio**: add `greetlock-splash` to the end of `HOOKS` in `/etc/mkinitcpio.conf`. `systemd`, `keyboard`,
+  `sd-vconsole` and, for an encrypted disk, `sd-encrypt` have to be there as well, and the graphics card's driver:
+  `kms`, except with NVIDIA's (below). Then `mkinitcpio -P`.
 - **dracut**: `dracut --force`.
+
+**With NVIDIA's own driver** leave `kms` out. It adds `nouveau`, the open driver for the same cards, with the firmware
+of all their generations, which can more than double the size of the image. Name the driver you use instead, in
+`/etc/mkinitcpio.conf`:
+
+```sh
+MODULES=(nvidia nvidia_modeset nvidia_uvm nvidia_drm)
+```
+
+That is for machines where the NVIDIA card is the only one with displays. With a second one, such as in many laptops,
+its driver (`i915`, `amdgpu`) belongs into `MODULES` as well.
 
 With `quiet` on the kernel's command line there is no text before it. Build the initramfs again after each change of
 the config. `greetlock.splash=0` on the kernel's command line boots without the splash.
+
+**If the splash starts in a low resolution** and then jumps to the right one: it draws on the firmware's framebuffer
+until the graphics card's driver is there, and some firmware sets that up smaller than the display. Plymouth ignores that
+framebuffer, so you may not have seen it before. To have the splash wait for the card's driver too, add
+`initcall_blacklist=simpledrm_platform_driver_init` to the kernel's command line. The driver has to be in the initramfs
+(mkinitcpio's `kms` hook or `MODULES`). The screen then has nothing from greetlock until the driver is loaded, and
+without a working driver there is no splash at all.
 
 | Key | |
 |---|---|

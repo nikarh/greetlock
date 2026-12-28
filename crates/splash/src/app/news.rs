@@ -220,7 +220,8 @@ impl App {
         let mut next: Option<Duration> = None;
         let mut wake = |after: Duration| next = Some(next.map_or(after, |n| n.min(after)));
 
-        let step = if self.asks() || self.news.hopeless {
+        // The step and the field have the same place, which the field keeps while its answer is checked
+        let step = if !self.state.field.hidden || self.news.hopeless {
             String::new()
         } else {
             match self.systemd.step() {
@@ -240,7 +241,7 @@ impl App {
         if step != self.state.variables.step {
             let shown = self.news.step_since.map(|since| at.duration_since(since));
             match shown.and_then(|shown| SHOWN_AT_LEAST.checked_sub(shown)) {
-                Some(left) if !self.asks() && !left.is_zero() => wake(left),
+                Some(left) if self.state.field.hidden && !left.is_zero() => wake(left),
                 _ => {
                     self.news.step_since = (!step.is_empty()).then_some(at);
                     self.state.variables.step = step;
