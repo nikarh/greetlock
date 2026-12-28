@@ -12,5 +12,9 @@ SurviveFinalKillSignal=yes
 [Service]
 Type=notify
 ExecStart=/usr/bin/greetlock-splash
-# No Restart=: if it dies, systemd's prompt on the console is there already, and only has to be drawn
+# A splash that hangs is ended as well
+WatchdogSec=30
+WatchdogSignal=SIGKILL
+# No Restart=: the console takes over. The first line draws it, and lets its prompt start: the second one starts that
 ExecStopPost=-/usr/bin/greetlock-splash --console
+ExecStopPost=-/usr/bin/systemctl --no-block --job-mode=fail start systemd-ask-password-console.path

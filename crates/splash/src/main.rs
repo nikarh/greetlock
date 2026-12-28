@@ -7,6 +7,7 @@ mod app;
 mod bench;
 mod boot;
 mod client;
+mod console_prompt;
 mod control;
 mod copy;
 mod journal;
@@ -75,7 +76,11 @@ fn main() -> ExitCode {
         tracing::warn!("the memory stays open to root: {error}");
     }
     let result = app::App::new(files.as_deref()).and_then(|mut app| {
-        ready();
+        // Not when shutting down: nothing asks then
+        if files.is_none() {
+            app.hold_console_prompt();
+        }
+        notify("READY=1");
         app.run()
     });
     match result {
@@ -99,6 +104,8 @@ fn copied(directory: &Path) -> ExitCode {
 
 /// Runs after every end of the splash, also a bad one. With a login screen there is nothing to do.
 fn console() -> ExitCode {
+    // The unit starts the prompt after this
+    console_prompt::release();
     let drawn = Devices::new()
         .and_then(|devices| devices.open("tty0"))
         .and_then(greetlock_os::console::draw_again);
@@ -111,12 +118,12 @@ fn console() -> ExitCode {
     }
 }
 
-/// Tells systemd that it listens for prompts now, see `sd_notify(3)`.
-fn ready() {
+/// Tells systemd how the splash is, see `sd_notify(3)`.
+pub fn notify(state: &str) {
     if let Some(socket) = std::env::var_os("NOTIFY_SOCKET") {
-        let sent = UnixDatagram::unbound().and_then(|from| from.send_to(b"READY=1", socket));
+        let sent = UnixDatagram::unbound().and_then(|from| from.send_to(state.as_bytes(), socket));
         if let Err(error) = sent {
-            tracing::warn!("can't tell systemd that it is ready: {error}");
+            tracing::warn!("can't tell systemd {state}: {error}");
         }
     }
 }

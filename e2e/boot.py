@@ -37,6 +37,7 @@ SECONDS = {
     "the_theme_dusk": 134,
     "wrong_and_right_password": 126,
     "a_crash_leaves_the_console": 116,
+    "a_hang_leaves_the_console": 120,
     "two_cards": 88,
     "a_pin_of_the_tpm": 85,
     "an_image_of_dracut": 82,
@@ -224,17 +225,14 @@ class Film:
         self.started = time.monotonic()
 
     def asked(self):
-        """How often systemd asked on the serial console, which it does at the same time as in the splash."""
+        """How often systemd asked on the serial console."""
         return (self.vm.dir / "console.log").read_bytes().count(b"Please enter")
 
     def question(self, shows=asks):
         """After a restart. The boot loader and the kernel may take their time, GitHub's runners need more than a minute
-        for them on a bad day. Once the question is there, the splash has to show it."""
-        self.until(lambda _: self.asked() > self.asked_before, 100, "the question on the serial console")
-        asked = time.monotonic() - self.started
-        self.until(shows, 10, "the question in the splash")
-        shown = time.monotonic() - self.started - asked
-        log(f"{self.vm.name}: asked {asked:.1f} s after the restart, on the screen {shown:.1f} s later")
+        for them on a bad day. The console doesn't ask meanwhile."""
+        self.until(shows, 110, "the question in the splash")
+        log(f"{self.vm.name}: the question was on the screen {time.monotonic() - self.started:.1f} s after the restart")
 
     def still(self):
         """Waits until nothing moves."""
@@ -292,6 +290,8 @@ class Film:
             arguments += ["-label", f"{at:.2f}", str(file)]
         montage = ["magick", "montage"] if shutil.which("magick") else ["montage"]
         # Only to look at: without it a test is as good
+        if not shutil.which(montage[0]):
+            return
         subprocess.run([*montage, *arguments, "-tile", f"{columns}x", "-geometry", "384x240+3+3", path], check=False)
 
 
@@ -319,6 +319,7 @@ def wrong_and_right_password(vm, film):
     film.until(is_login, 30, "the login screen")
     seen = film.after(is_splash)
     assert not any(is_console(s) for s in seen), "the console showed"
+    assert film.asked() == film.asked_before, "the console asked as well"
     vm.wait_for("test -b /dev/mapper/secret0")
     vm.wait_for("! pgrep -x greetlock-splas")
     assert "wrong" not in vm.root("journalctl -b -o cat -u greetlock-splash")
@@ -487,11 +488,55 @@ def a_crash_leaves_the_console(vm, film):
     film.restart()
     film.question()
     film.until(is_console, 15, "the console")
+    film.until(lambda _: film.asked() > film.asked_before, 15, "the console's question")
     film.during(1)
     vm.type(PASSWORD)
     vm.press("ret")
     film.until(is_login, 40, "the login screen")
     vm.wait_for("test -b /dev/mapper/secret0")
+
+
+@test(disks=1)
+def a_hang_leaves_the_console(vm, film):
+    """The watchdog of systemd ends a splash that doesn't answer."""
+    encrypt(vm, [PASSWORD])
+    unit(vm, "hang.service", "[Unit]\nDefaultDependencies=no\nAfter=greetlock-splash.service\n"
+         "[Service]\nExecStart=sh -c 'sleep 4; systemctl kill -s STOP greetlock-splash'\n", initrd=True)
+    build_image(vm)
+    film.restart()
+    film.question()
+    film.until(lambda _: film.asked() > film.asked_before, 60, "the console's question")
+    film.during(1)
+    vm.type(PASSWORD)
+    vm.press("ret")
+    film.until(is_login, 40, "the login screen")
+
+
+@test(disks=1, cards=())
+def without_a_display_the_console_asks(vm, film):
+    """Nobody would see the question of the splash."""
+    encrypt(vm, [PASSWORD])
+    build_image(vm)
+    # There is nothing to film
+    before = film.asked()
+    vm.root("systemctl reboot", check=False)
+    deadline = time.monotonic() + 300
+    while film.asked() == before:
+        if time.monotonic() > deadline:
+            raise Failed("the console never asked")
+        time.sleep(0.5)
+
+
+@test(disks=1)
+def the_console_can_ask_as_well(vm, film):
+    vm.write("/etc/greetlock/config.toml", config() + '\n[splash]\nconsole_prompt = "always"\n')
+    encrypt(vm, [PASSWORD])
+    build_image(vm)
+    film.restart()
+    film.question()
+    film.until(lambda _: film.asked() > film.asked_before, 15, "the console's question")
+    film.enter(PASSWORD)
+    film.until(is_login, 40, "the login screen")
 
 
 @test(disks=1)

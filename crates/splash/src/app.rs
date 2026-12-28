@@ -17,7 +17,7 @@ use greetlock_os::mailbox::{Inbox, Mailbox};
 use greetlock_os::process;
 use greetlock_render::cpu::Painter;
 use greetlock_render::text::Fonts;
-use greetlock_scene::config::{self, Config, Mode, SCREENSHOT, Stage};
+use greetlock_scene::config::{self, Config, ConsolePrompt, Mode, SCREENSHOT, Stage};
 use greetlock_scene::images::{Decoded, Images};
 use greetlock_scene::manifest::{self, Manifest};
 use greetlock_scene::scene::{Field, Motion, OutputName, Scene, State, Status, Tools};
@@ -25,6 +25,7 @@ use greetlock_scene::template::Variables;
 use greetlock_secret::Secret;
 use rustix::event::{PollFd, PollFlags, Timespec};
 
+use crate::console_prompt;
 use crate::control::Control;
 use crate::journal::Journal;
 use crate::keyboards::{Keyboards, Pressed};
@@ -100,6 +101,39 @@ pub struct App {
     patience: Instant,
     painter: Painter,
     phase: Phase,
+    watchdog: Option<Watchdog>,
+    /// Set while systemd doesn't ask on the console
+    held: Option<Held>,
+}
+
+#[derive(Default)]
+struct Held {
+    /// Since when there is a question that no display shows
+    unseen: Option<Instant>,
+}
+
+/// systemd ends the splash if it doesn't hear from it, see `sd_watchdog_enabled(3)`.
+struct Watchdog {
+    every: Duration,
+    next: Instant,
+}
+
+impl Watchdog {
+    /// Twice as often as systemd asks for.
+    fn new() -> Option<Self> {
+        let asked = std::env::var("WATCHDOG_USEC").ok()?.parse().ok()?;
+        Some(Self {
+            every: Duration::from_micros(asked) / 2,
+            next: Instant::now(),
+        })
+    }
+
+    fn tell(&mut self, now: Instant) {
+        if now >= self.next {
+            crate::notify("WATCHDOG=1");
+            self.next = now + self.every;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,6 +214,8 @@ impl App {
             patience: Instant::now() + PICTURES,
             painter: Painter::default(),
             phase: Phase::Shown,
+            watchdog: Watchdog::new(),
+            held: None,
             config,
         };
         app.read_pictures();
@@ -200,9 +236,44 @@ impl App {
         Ok(app)
     }
 
+    /// Turns systemd's prompt on the console off, if the config wants that.
+    pub fn hold_console_prompt(&mut self) {
+        if self.config.splash.console_prompt == ConsolePrompt::Always {
+            return;
+        }
+        match console_prompt::hold() {
+            Ok(()) => self.held = Some(Held::default()),
+            Err(error) => tracing::warn!("the console asks as well: {error}"),
+        }
+    }
+
+    /// Ends the splash if somebody has to answer and can't see that, so that the console asks.
+    fn look_for_a_display(&mut self, now: Instant) -> io::Result<()> {
+        let nowhere = self.phase == Phase::Shown
+            && self.prompt.is_some()
+            && self.cards.screens().next().is_none();
+        let Some(held) = &mut self.held else {
+            return Ok(());
+        };
+        if !nowhere {
+            held.unseen = None;
+            return Ok(());
+        }
+        let since = *held.unseen.get_or_insert(now);
+        if now.duration_since(since) >= console_prompt::UNSEEN {
+            return Err(io::Error::other("no display shows the question"));
+        }
+        Ok(())
+    }
+
     /// Until somebody says that it is over.
     pub fn run(&mut self) -> io::Result<()> {
         while self.phase != Phase::Over {
+            let now = Instant::now();
+            if let Some(watchdog) = &mut self.watchdog {
+                watchdog.tell(now);
+            }
+            self.look_for_a_display(now)?;
             if self.phase == Phase::Shown {
                 self.draw();
             }
@@ -213,7 +284,8 @@ impl App {
 
     fn wait(&mut self) -> io::Result<()> {
         let now = Instant::now();
-        let timeout = self.next_wake(now).map(|left| {
+        let next = self.next_wake(now).into_iter().chain(self.next_duty(now));
+        let timeout = next.min().map(|left| {
             Timespec::try_from(left + Duration::from_micros(500)).unwrap_or(Timespec {
                 tv_sec: 1,
                 tv_nsec: 0,
@@ -342,6 +414,15 @@ impl App {
             [clock, frame].into_iter().flatten().min()
         });
         screens.chain(failure).chain(prompt).chain(news).min()
+    }
+
+    /// For what has to happen whether there is something to show or not.
+    fn next_duty(&self, now: Instant) -> Option<Duration> {
+        let watchdog = self.watchdog.as_ref().map(|w| w.next);
+        let unseen = self.held.as_ref().and_then(|held| held.unseen);
+        let unseen = unseen.map(|at| at + console_prompt::UNSEEN);
+        let due = watchdog.into_iter().chain(unseen).min()?;
+        Some(due.saturating_duration_since(now))
     }
 
     fn time_passed(&mut self, now: Instant) {
