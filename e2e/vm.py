@@ -79,6 +79,16 @@ def jobs():
     return max(1, min(os.cpu_count() // 3, memory // (4 << 20)))
 
 
+def share(tests, seconds):
+    """Those for this machine, of the parts that GREETLOCK_PART says. The long ones first: one that starts last is what
+    everything else waits for."""
+    part, parts = map(int, (os.environ.get("GREETLOCK_PART") or "1/1").split("/"))
+    found = [[] for _ in range(parts)]
+    for test in sorted(tests, key=lambda test: -seconds(test)):
+        min(found, key=lambda some: sum(map(seconds, some))).append(test)
+    return found[part - 1]
+
+
 def log(text):
     print(f"[vm] {text}", file=sys.stderr, flush=True)
 

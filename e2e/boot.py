@@ -22,7 +22,7 @@ import traceback
 from pathlib import Path
 
 from desktop import config
-from vm import CHECKOUT, STATE, VM, Failed, field, jobs, log, millimeters
+from vm import CHECKOUT, STATE, VM, Failed, field, jobs, log, millimeters, share
 
 ROOT = Path(__file__).parent.parent
 TARGET = Path(os.environ.get("GREETLOCK_TARGET", ROOT / "target/release"))
@@ -981,23 +981,9 @@ def run_test(image, function, options):
     return error
 
 
-def share(some, parts):
-    """In as many parts, which take about as long as each other."""
-    found = [[] for _ in range(parts)]
-
-    def seconds(tests):
-        return sum(SECONDS.get(function.__name__, OTHERS) for function, _ in tests)
-
-    # The long ones first, also within each: one that starts last is what everything else waits for
-    for test in sorted(some, key=lambda test: -seconds([test])):
-        min(found, key=seconds).append(test)
-    return found
-
-
 def main(wanted):
     chosen = [t for t in TESTS if not wanted or any(w in t[0].__name__ for w in wanted)]
-    part, parts = map(int, (os.environ.get("GREETLOCK_PART") or "1/1").split("/"))
-    chosen = share(chosen, parts)[part - 1]
+    chosen = share(chosen, lambda test: SECONDS.get(test[0].__name__, OTHERS))
     FILMS.mkdir(parents=True, exist_ok=True)
     image = prepare()
     log("prepared")
