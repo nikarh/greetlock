@@ -33,9 +33,25 @@ class Manager(dbus.service.Object):
     def GetDefaultDevice(self):
         return dbus.ObjectPath(f"{ROOT}/Device/0")
 
+    # From here on what only pam_fprintd asks for
+
+    @dbus.service.method(f"{NAME}.Manager", out_signature="ao")
+    def GetDevices(self):
+        return [dbus.ObjectPath(f"{ROOT}/Device/{i}") for i in range(2)]
+
 
 class Device(dbus.service.Object):
     owner = None
+    # Of the user's fingers, only the first reader knows any
+    fingers = ()
+
+    @dbus.service.method(f"{NAME}.Device", in_signature="s", out_signature="as")
+    def ListEnrolledFingers(self, user):
+        return dbus.Array(self.fingers, signature="s")
+
+    @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="ss", out_signature="v")
+    def Get(self, interface, name):
+        return {"scan-type": "press", "name": "Test reader"}[name]
 
     @dbus.service.method(f"{NAME}.Device", in_signature="s", sender_keyword="sender")
     def Claim(self, user, sender):
@@ -90,6 +106,7 @@ dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
 bus = dbus.SystemBus()
 manager = Manager(bus, f"{ROOT}/Manager")
 devices = [Device(bus, f"{ROOT}/Device/{i}") for i in range(2)]
+devices[0].fingers = ("right-index-finger",)
 bus.add_signal_receiver(gone, "NameOwnerChanged", "org.freedesktop.DBus")
 if not os.path.exists(FIFO):
     os.mkfifo(FIFO)

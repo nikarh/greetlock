@@ -583,12 +583,12 @@ impl Ui {
             // Never too early, that would only go around once more
             Timespec::try_from(left + Duration::from_micros(500)).unwrap_or_default()
         });
-        let (wayland, pam, asked) = {
+        let (wayland, no_pam, said, asked) = {
             let connection = guard.connection_fd();
             let nothing = self.inbox.fd();
-            let pam: BorrowedFd = match &self.app.core.auth {
-                Auth::Pam(pam) => pam.fd(),
-                Auth::Greetd(_) => nothing,
+            let (pam, conversation): (BorrowedFd, _) = match &self.app.core.auth {
+                Auth::Pam(pam) => (pam.process(), pam.conversation().unwrap_or(nothing)),
+                Auth::Greetd(_) => (nothing, nothing),
             };
             // While it fades out, a request is for the next lock screen
             let listener = self
@@ -596,7 +596,7 @@ impl Ui {
                 .as_ref()
                 .filter(|_| !matches!(self.app.core.phase, Phase::Leaving(_)))
                 .map_or(nothing, AsFd::as_fd);
-            let mut polls = [connection, nothing, pam, listener]
+            let mut polls = [connection, nothing, pam, conversation, listener]
                 .map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN));
             // What is there already may have come long ago, while something was drawn. What has to be waited for comes now
             let locking = self.app.core.phase == Phase::Locking;
@@ -609,8 +609,8 @@ impl Ui {
                 }
                 self.app.quiet = Instant::now();
             }
-            let [wayland, _, pam, asked] = polls.map(|p| !p.revents().is_empty());
-            (wayland, pam, asked)
+            let [wayland, _, no_pam, said, asked] = polls.map(|p| !p.revents().is_empty());
+            (wayland, no_pam, said, asked)
         };
         if wayland {
             match guard.read() {
@@ -636,10 +636,14 @@ impl Ui {
             }
         }
         // Also true for `inbox`, which stands in for those that aren't there
-        if pam && let Auth::Pam(pam) = &self.app.core.auth {
+        if let Auth::Pam(pam) = &mut self.app.core.auth {
             // Without it nobody gets in any more: ends this process, and the next one starts a new one
-            let event = pam.event()?;
-            self.app.core.auth_event(event);
+            if no_pam {
+                return Err(Error::Io(io::Error::other("the process of PAM is gone")));
+            }
+            if said && let Some(event) = pam.event() {
+                self.app.core.auth_event(event);
+            }
         }
         if asked && !matches!(self.app.core.phase, Phase::Standby | Phase::Leaving(_)) {
             self.app.core.accept(self.listener.as_ref());

@@ -573,6 +573,24 @@ def hibernating_works_and_stores_no_password(d):
         d.unlock()
 
 
+@test("security", keeps_clean=False)
+def hibernating_does_not_wait_for_a_waiting_check(d):
+    with hibernation(d):
+        for when in ["key", "lock"]:
+            start_check(d, when)
+            d.lock()
+            d.vm.type("kfhwqpzmtb")
+            wait_for_pam(d, True)
+            before, waited = counted(d), d.processes()[3]
+            hibernate(d)
+            expect(counted(d) == before, f"{when}: that counts as a wrong password")
+            # Whoever wakes it up finds another one
+            wait_for_pam(d, when == "lock")
+            expect(waited not in d.processes(), f"{when}: it is still the one from before")
+            d.assert_locked()
+            d.unlock()
+
+
 @test("security")
 def hibernating_waits_for_who_checks(d):
     with hibernation(d):
@@ -1050,33 +1068,300 @@ def blur_of_the_desktop(d):
 # Ways in
 
 
-@test("auth")
-def pam_asks_for_a_code(d):
+# When PAM starts, see the README
+START_CHECK = ("enter", "key", "lock")
+
+
+@contextlib.contextmanager
+def with_pam(d, rules):
+    """PAM's list for the lock screen."""
     good = d.vm.root("cat /etc/pam.d/greetlock")
-    install_module(d.vm)
+    d.vm.write("/etc/pam.d/greetlock", rules)
     try:
-        d.vm.write("/etc/pam.d/greetlock", "auth required pam_unix.so\nauth required pam_question.so\n")
-        d.lock()
-        d.enter("alice-pass")
-        time.sleep(1)
-        d.vm.png(d.vm.dir / "question.png")
-        d.enter("654321")
-        d.wait_for_failure()
-        time.sleep(0.5)
-        # The next attempt starts with the password again, and a wrong one isn't good enough with the right code
-        for password in ["wrong", "123456"]:
-            d.enter(password)
-            time.sleep(1)
-            d.enter("123456")
-            d.wait_for_failure()
-            time.sleep(0.5)
-        d.enter("alice-pass")
-        time.sleep(1)
-        d.assert_locked()
-        d.enter("123456")
-        d.wait_for_desktop()
+        yield
     finally:
         d.vm.write("/etc/pam.d/greetlock", good + "\n")
+
+
+def start_check(d, when):
+    text = d.vm.root("cat /etc/greetlock/config.toml")
+    with_config(d, re.sub(r'start_check = "\w+"', f'start_check = "{when}"', text))
+
+
+def wait_for_pam(d, waits, seconds=5):
+    """Whether a conversation with PAM is there, which is a process of its own. Without a password it waits for one."""
+    d.vm.wait_for(f"test $(pgrep -u {d.user} -x greetlock | wc -l) = {4 if waits else 3}", seconds)
+
+
+@test("auth", keeps_clean=False)
+def pam_asks_for_a_code(d):
+    install_module(d.vm)
+    # With something to say before the first question, as well as before the second one
+    with with_pam(d, "auth optional pam_echo.so Hello\nauth required pam_unix.so\nauth required pam_question.so\n"):
+        for when in START_CHECK:
+            start_check(d, when)
+            d.lock()
+            d.enter("alice-pass")
+            time.sleep(1)
+            d.vm.png(d.vm.dir / f"question-{when}.png")
+            d.enter("654321")
+            d.wait_for_failure()
+            time.sleep(0.5)
+            # The next attempt starts with the password again, and a wrong one isn't good enough with the right code
+            for password in ["wrong", "123456"]:
+                d.enter(password)
+                time.sleep(1)
+                d.enter("123456")
+                d.wait_for_failure()
+                time.sleep(0.5)
+            d.enter("alice-pass")
+            time.sleep(1)
+            d.assert_locked()
+            d.enter("123456")
+            d.wait_for_desktop()
+
+
+@test("auth", keeps_clean=False)
+def pam_starts_when_the_config_says(d):
+    for when in START_CHECK:
+        start_check(d, when)
+        d.lock()
+        time.sleep(0.5)
+        wait_for_pam(d, when == "lock")
+        d.vm.press("a")
+        time.sleep(0.5)
+        wait_for_pam(d, when != "enter")
+        for delete in ["backspace", "esc"]:
+            d.vm.press(delete)
+            time.sleep(0.5)
+            wait_for_pam(d, when == "lock")
+            d.vm.type("ab" if delete == "backspace" else "c")
+            wait_for_pam(d, when != "enter")
+            d.vm.press("ctrl", "u")
+            wait_for_pam(d, when == "lock")
+        # Somebody else is asked by their own lock screen. PAM isn't, until it is about this user again
+        for _ in range(2):
+            d.vm.press("down")
+            wait_for_pam(d, False)
+            d.vm.press("esc")
+            wait_for_pam(d, when == "lock")
+        d.assert_locked()
+        d.enter("wrong")
+        d.wait_for_failure()
+        wait_for_pam(d, when == "lock")
+        d.unlock()
+
+
+def counted(d):
+    """How many wrong passwords pam_faillock knows of."""
+    return int(d.vm.root("faillock --user alice | grep -c ' V$'; true"))
+
+
+@contextlib.contextmanager
+def faillock(d, unlock_time):
+    """As Arch has it: after three wrong passwords none is good enough for a while."""
+    d.vm.write("/etc/security/faillock.conf", f"deny = 3\nunlock_time = {unlock_time}\n")
+    d.vm.root("faillock --user alice --reset")
+    try:
+        yield
+    finally:
+        d.vm.write("/etc/security/faillock.conf", "deny = 0\n")
+        d.vm.root("faillock --user alice --reset")
+
+
+def wrong_with_sudo(d, times):
+    """Somewhere else, but it is the same count."""
+    before = counted(d)
+    for _ in range(times):
+        d.run("echo wrong | sudo -k -S true", check=False)
+    expect(counted(d) == before + times, f"sudo counted {counted(d) - before} instead of {times}")
+
+
+@test("auth", keeps_clean=False)
+def only_answers_are_counted(d):
+    """A conversation that nobody has answered may end in any way: it is no wrong password."""
+    with faillock(d, 600):
+        for when in START_CHECK:
+            start_check(d, when)
+            d.lock()
+            for end in ["esc", "down", "kill"]:
+                d.vm.press("a")
+                time.sleep(0.4)
+                match end:
+                    case "kill":
+                        d.vm.root(f"kill -KILL {d.processes()[1]}")
+                        time.sleep(2)
+                        d.wait_for_color(BACKGROUND)
+                    case key:
+                        d.vm.press(key)
+                        time.sleep(0.2)
+                        d.vm.press("esc")
+                time.sleep(0.4)
+                expect(counted(d) == 0, f"{when}: {end} counts as a wrong password")
+            d.vm.press("ctrl", "u")
+            # Each wrong one counts once, also while PAM waits for the next
+            for wrong in [1, 2]:
+                d.enter("wrong")
+                d.wait_for_failure()
+                time.sleep(1)
+                expect(counted(d) == wrong, f"{when}: {counted(d)} instead of {wrong}")
+            d.unlock()
+            expect(counted(d) == 0, f"{when}: the right one doesn't end the count")
+            d.vm.wait_for("! pgrep -x greetlock", 5)
+
+
+@test("auth", keeps_clean=False)
+def wrong_passwords_elsewhere_count(d):
+    """Also those from after PAM has started."""
+    with faillock(d, 600):
+        for when in START_CHECK:
+            start_check(d, when)
+            d.lock()
+            d.vm.type("alice-pas")
+            time.sleep(0.5)
+            wrong_with_sudo(d, 3)
+            d.enter("s")
+            d.wait_for_failure()
+            d.vm.root("faillock --user alice --reset")
+            time.sleep(1)
+            # What is there now began before that, at most a moment ago
+            d.vm.press("esc")
+            if when == "lock":
+                d.enter("alice-pass")
+                d.wait_for_failure()
+                time.sleep(1)
+            d.unlock()
+
+
+@test("auth", keeps_clean=False)
+def an_old_check_starts_over(d):
+    """The account was locked when PAM started, and isn't any more. pam_faillock looks when it starts, and would refuse
+    the right password now."""
+    with faillock(d, 40):
+        start_check(d, "lock")
+        wrong_with_sudo(d, 3)
+        d.lock()
+        wait_for_pam(d, True)
+        first = d.processes()[3]
+        time.sleep(62)
+        expect(d.processes()[3] == first, "it started over, and nobody was there")
+        d.vm.type("alice-pas")
+        time.sleep(0.5)
+        expect(d.processes()[3] != first, "it is still the old one")
+        d.enter("s")
+        d.wait_for_desktop()
+
+
+@test("auth", keeps_clean=False)
+def a_reader_in_the_list_of_pam(d):
+    """pam_fprintd, the real one, before the password. It asks nothing, and gives up after some time."""
+    own = d.vm.root("cat /etc/pam.d/greetlock")
+    with with_pam(d, f"auth sufficient pam_fprintd.so timeout=4\n{own}\n"), Reader(d.vm) as reader:
+        scans = 0
+
+        def starts(within=3):
+            nonlocal scans
+            scans += 1
+            d.vm.wait_for(f"test $(grep -c '^VerifyStart' /tmp/fprintd.log) = {scans}", within)
+
+        def nothing(seconds=1.5):
+            time.sleep(seconds)
+            found = int(d.vm.root("grep -c '^VerifyStart' /tmp/fprintd.log; true"))
+            expect(found == scans, "the reader waits for a finger too early")
+            d.assert_locked()
+
+        # At Enter
+        start_check(d, "enter")
+        d.lock()
+        d.vm.press("x")
+        nothing()
+        d.vm.press("ret")
+        starts()
+        reader.say("signal 0 verify-match")
+        d.wait_for_desktop()
+
+        # With the first key. It unlocks with Enter, or the rest of the password would go to the desktop
+        start_check(d, "key")
+        d.lock()
+        nothing()
+        d.vm.press("x")
+        starts()
+        reader.say("signal 0 verify-match")
+        time.sleep(1.5)
+        d.assert_locked()
+        d.vm.png(d.vm.dir / "finger.png")
+        d.vm.press("ret")
+        d.wait_for_desktop()
+        # The reader is free again for the next one
+        d.lock()
+        for _ in range(2):
+            d.vm.press("x")
+            starts()
+            d.vm.press("backspace")
+            wait_for_pam(d, False)
+        reader.say("signal 0 verify-match")
+        time.sleep(1)
+        d.assert_locked()
+        # The password comes while it still waits for a finger, and counts after that
+        d.vm.type("alice-pass")
+        starts()
+        d.vm.press("ret")
+        d.wait_for_desktop()
+
+        # From the lock on. Nobody has to touch the keyboard
+        start_check(d, "lock")
+        d.lock()
+        starts()
+        reader.say("signal 0 verify-match")
+        d.wait_for_desktop()
+        # It gives up, and that is no error
+        d.lock()
+        starts()
+        time.sleep(5)
+        screen = d.vm.screen()
+        expect(screen.count(FAILED) == 0, "an error without anybody there")
+        d.unlock()
+        expect("refused" not in d.vm.root("cat /tmp/fprintd.log"), "the reader was still taken")
+
+
+@test("auth", keeps_clean=False)
+def a_list_of_pam_that_never_asks(d):
+    """As for a user without a password, or a token that is plugged in."""
+    with with_pam(d, "auth sufficient pam_permit.so\n"):
+        for when in ["enter", "key"]:
+            start_check(d, when)
+            d.lock()
+            time.sleep(1)
+            d.assert_locked()
+            d.vm.type("whatever")
+            time.sleep(1)
+            # Nothing that somebody types gets to the desktop
+            d.assert_locked()
+            d.vm.press("ret")
+            d.wait_for_desktop()
+        # Whoever wants this gets it: the README says so
+        start_check(d, "lock")
+        d.run("greetlock")
+        d.wait_for_desktop()
+        d.vm.wait_for("! pgrep -x greetlock", 5)
+
+
+@test("auth", keeps_clean=False)
+def a_waiting_check_does_not_keep_the_display_on(d):
+    goes_off(d, 2, 2)
+    for when in ["key", "lock"]:
+        start_check(d, when)
+        d.lock()
+        if when == "key":
+            d.vm.press("x")
+        wait_for_pam(d, True)
+        wait_until_lit(d, False)
+        stays(d, False, 2)
+        wait_for_pam(d, True)
+        d.vm.press("y")
+        wait_until_lit(d)
+        d.vm.press("esc")
+        d.unlock()
 
 
 @test("auth")
@@ -2572,11 +2857,15 @@ def others_turn_displays_on_as_well(d):
 
 @test("rest", keeps_clean=False, prepare=with_frames())
 def a_locked_screen_rests(d):
+    # Also with PAM waiting for a password
+    start_check(d, "lock")
     d.lock()
+    wait_for_pam(d, True)
     time.sleep(3)
     # The clock changes once
     woken, frames, _ = at_rest(d)
     expect(woken <= 12 and frames <= 2, f"woken {woken} times, {frames} frames")
+    wait_for_pam(d, True)
     d.unlock()
 
 

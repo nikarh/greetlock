@@ -16,6 +16,13 @@ renderer = "auto"
 
 [lock]
 pam_service = "greetlock"
+# When the check of the password starts. PAM gets the password with Enter in any case, this is about what it can do before.
+#   "key"    with the first character that is typed. As fast as it gets, and nothing waits while nobody is there
+#   "lock"   as soon as the screen is locked. For a fingerprint reader or a security key in /etc/pam.d/greetlock that should
+#            work without touching the keyboard. Unlocks by itself if that list never asks for anything
+#   "enter"  with Enter, and nothing before. One or two frames slower
+start_check = "key"
+# Also unlock with a finger, from the lock on. Doesn't depend on start_check, and pam_fprintd isn't needed for it
 fingerprint = false
 switch_user = true
 fade = "capture"

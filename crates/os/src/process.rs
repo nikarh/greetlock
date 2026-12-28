@@ -166,6 +166,12 @@ pub fn die_with_parent() {
     let _ = rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL));
 }
 
+/// Ends this process right here: nothing of the libraries in it gets a last word.
+pub fn end_now() -> ! {
+    // SAFETY: only takes a number, and never returns.
+    unsafe { libc::_exit(0) }
+}
+
 pub fn outlive_parent() {
     let _ = rustix::process::set_parent_process_death_signal(None);
 }

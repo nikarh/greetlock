@@ -22,7 +22,7 @@ use greetlock_secret::Secret;
 use super::displays::Displays;
 use super::{Exit, Progress};
 use crate::auth::greetd::{Greetd, Login};
-use crate::auth::pam::Pam;
+use crate::auth::pam::{Answered, Pam};
 use crate::auth::{Event, fingerprint};
 use crate::handover::{self, Handover};
 use crate::login1::{self, Presence, Sleep};
@@ -352,6 +352,7 @@ impl Core {
         self.phase = Phase::Locked;
         self.locked_at = Some(now);
         self.watch_sleep();
+        self.await_password();
         if self.displays.go_off() {
             self.displays.start(now);
             self.watch_power();
@@ -489,8 +490,7 @@ impl Core {
     /// Shows everybody, if there is a list and anybody else.
     fn choose(&mut self) {
         if self.stages.choosing && self.people.users.len() > 1 && !self.people.asked {
-            self.secret.clear();
-            self.state.field.typed = 0;
+            self.forget_typed();
             self.look_for_sessions();
             self.go_to(Stage::Choosing);
         }
@@ -715,6 +715,9 @@ impl Core {
         if self.is_lock() && self.phase == Phase::Locked {
             tracing::info!("unlocked");
             self.secret.clear();
+            if let Auth::Pam(pam) = &mut self.auth {
+                pam.leave();
+            }
             self.answer_clients();
             // There may be no frame before they are on. Nothing waits for one
             self.stay_on();
@@ -852,12 +855,19 @@ impl Core {
             Sleep::Soon(delay) => {
                 self.asleep = true;
                 self.forget_typed();
+                // Who wakes up has other devices and connections. Begins again then
+                if let Auth::Pam(pam) = &mut self.auth
+                    && pam.leave()
+                {
+                    self.forget_said();
+                }
                 self.keep_unreachable(true);
                 self.delay = delay.filter(|_| self.is_checking());
             }
             Sleep::Over => {
                 (self.asleep, self.delay) = (false, None);
                 self.stay_on();
+                self.await_password();
             }
             // Nobody would say when it has to be forgotten
             Sleep::Unknown => {
@@ -872,11 +882,41 @@ impl Core {
     fn keep_unreachable(&mut self, unreachable: bool) {
         self.secret.set_unreachable(unreachable);
         self.state.field.typed = self.secret.count();
+        self.typed();
     }
 
     fn forget_typed(&mut self) {
         self.secret.clear();
         self.state.field.typed = 0;
+        self.typed();
+    }
+
+    /// PAM may start now, or once somebody types: it depends on the config. Not for somebody else, whose password isn't
+    /// asked for here.
+    fn await_password(&mut self) {
+        let ready = self.phase == Phase::Locked && !self.asleep && !self.people.is_other();
+        if ready && let Auth::Pam(pam) = &mut self.auth {
+            pam.ready();
+            self.typed();
+        }
+    }
+
+    /// The field has changed, which can start PAM or end what it does.
+    fn typed(&mut self) {
+        let ready = self.phase == Phase::Locked && !self.asleep && !self.people.is_other();
+        if ready
+            && let Auth::Pam(pam) = &mut self.auth
+            && pam.typed(!self.secret.is_empty())
+        {
+            self.forget_said();
+        }
+    }
+
+    /// What PAM said in a conversation that is over.
+    fn forget_said(&mut self) {
+        self.said.clear();
+        self.state.variables.info.clear();
+        self.redraw();
     }
 
     fn is_checking(&self) -> bool {
@@ -931,6 +971,7 @@ impl Core {
         let field = &mut self.state.field;
         field.typed = self.secret.count();
         field.strokes = field.strokes.wrapping_add(1);
+        self.typed();
         self.redraw();
     }
 
@@ -983,6 +1024,13 @@ impl Core {
                 mailbox.send(Message::Presence(user.name, presence));
             });
         }
+        if let Auth::Pam(pam) = &mut self.auth
+            && self.people.is_other()
+            && pam.leave()
+        {
+            self.forget_said();
+        }
+        self.await_password();
         self.name_reader();
         self.ready();
     }
@@ -1088,8 +1136,12 @@ impl Core {
         if self.secret.is_empty() && self.config.general.ignore_empty && !self.people.asked {
             return;
         }
-        let answered = match &self.auth {
-            Auth::Pam(pam) => pam.answer(&self.secret),
+        let answered = match &mut self.auth {
+            Auth::Pam(pam) => match pam.answer(&self.secret) {
+                Ok(Answered::Approved) => return self.unlock(),
+                Ok(Answered::Checking) => Ok(()),
+                Err(error) => Err(error),
+            },
             Auth::Greetd(greetd) => {
                 // Ready by the time that the password is checked
                 self.handover = self.handover.take().or_else(Handover::prepare);
@@ -1128,7 +1180,10 @@ impl Core {
     }
 
     pub fn auth_event(&mut self, event: Event) {
-        self.stay_on();
+        // PAM may also say something while it waits for somebody, and nobody is there
+        if !self.is_lock() || self.is_checking() {
+            self.stay_on();
+        }
         match event {
             Event::Prompt(question) => {
                 self.people.asked = true;
@@ -1149,6 +1204,7 @@ impl Core {
                 self.state.variables.attempts = count.to_string();
                 let said = std::mem::take(&mut self.said);
                 self.failed(if said.is_empty() { error } else { said });
+                self.await_password();
             }
             Event::Success if self.is_lock() => self.unlock(),
             Event::Success => {
