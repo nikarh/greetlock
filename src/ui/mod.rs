@@ -126,7 +126,8 @@ pub fn lock(options: Options) -> Result<Exit, Error> {
         let all = users::all(&options.config.general.hidden_users);
         users.extend(all.into_iter().filter(|u| u.name != own.name));
     }
-    let pam = Pam::start(&options.config.lock.pam_service, &own.name)?;
+    let lock = &options.config.lock;
+    let pam = Pam::start(&lock.pam_service, &own.name, lock.start_check)?;
     let people = People {
         selected: 0,
         users,

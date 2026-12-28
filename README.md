@@ -296,7 +296,8 @@ key as well, which greetlock then takes for one that is typed.
 | Key | Default | |
 |---|---|---|
 | `pam_service` | `"greetlock"` | |
-| `fingerprint` | `false` | also unlock with fprintd |
+| `start_check` | `"key"` | when the check of the password starts: with `"enter"`, with the first `"key"`, or with the `"lock"`, see [below](#when-the-check-of-the-password-starts) |
+| `fingerprint` | `false` | also unlock with a finger, through fprintd. greetlock does this itself, from the moment the screen is locked and **whatever `start_check` says**. It has nothing to do with `pam_fprintd` in the list of PAM, see [below](#a-finger-fingerprint-or-pam_fprintd) |
 | `switch_user` | `true` | |
 | `fade` | `"capture"` | what the lock screen fades from and back to: `"capture"`, `"compositor"` or `"none"`, see [below](#the-fade-of-the-lock-screen) |
 
@@ -317,6 +318,84 @@ only looks different. If you see black, take `"capture"`.
 With `"compositor"` and `"none"` greetlock doesn't even ask for the protocols that pictures of the desktop are taken with. So a
 compositor that has rules for its programs can refuse them to the lock screen. The exception is a background with
 `path = "screenshot"`, which is a picture of the desktop.
+
+#### When the check of the password starts
+
+Checking a password takes a moment, and a part of that can be done before the password is there. `start_check` says when
+that part is done. **What you type is never checked before you press Enter.**
+
+The check is up to PAM, the part of Linux that every login goes through. `/etc/pam.d/greetlock` is its list of what to ask
+and to check for the lock screen, and starting the check means that PAM begins to go through that list. It stops where it needs
+the password, and waits.
+
+| `start_check` | The check starts | From Enter to an accepted password | In practice |
+|---|---|---|---|
+| `"enter"` | when you press Enter | 39 ms | Nothing happens before Enter. The slowest, by one or two frames of the display |
+| `"key"` (default) | with the first character you type | 21 ms | You type for longer than the first part takes, so it is over by then. If you delete everything, the check ends |
+| `"lock"` | as soon as the screen is locked | 17 ms | As fast as `"key"`. The check waits while nobody is there. Only useful if something in the list of PAM is to work without a key, such as a fingerprint reader |
+
+The times are medians of 20 unlocks each in a virtual machine with the PAM list of Arch Linux. Single
+ones took between 15 and 50 ms, so the 4 ms between `"key"` and `"lock"` mean little. The 18 ms to `"enter"` are there if your list
+has `nullok`, as Arch's does: PAM then first tries whether the user has no password at all, which takes as long as checking one.
+Without it there is less to gain. The desktop is there after the fade, 0.2 seconds later.
+
+**What it doesn't change**, with each value:
+
+- PAM gets the password when you press Enter, and not before.
+- A wrong password is refused, and counts as one wrong password. A check that ends without a password doesn't count, however
+  it ends.
+- `fingerprint = true` works on its own from the moment the screen is locked.
+- A check that waits keeps neither the displays on nor the machine awake.
+
+**What it does change:**
+
+- **How old the count of wrong passwords can be.** Many systems refuse even the right password for a while after some wrong ones
+  (`pam_faillock`: three, and ten minutes, unless `/etc/security/faillock.conf` says something else). It looks at that count when
+  the check starts. Say you lock the screen at 22:00 and are back at 8:00, and at 7:55 somebody got your password wrong three
+  times with `sudo`. A check from 22:00 wouldn't know. So greetlock never uses one that is older than **a minute**: it
+  starts over, and you are refused for the ten minutes, with each value. For a check that is younger than that it is up to
+  the list. The one of Arch looks at the count once more at the end, so wrong passwords from after the start count too.
+  The other way round, if the ten minutes end while a check waits, it still refuses you. The next one doesn't.
+  This concerns `"key"` and `"lock"`.
+- **A fingerprint reader or a security key in the list starts by itself**, if it comes before the password. `pam_fprintd`
+  waits for a finger for 30 seconds and then gives up, `pam_u2f` waits for a touch of the key.
+  - With `"lock"` that begins when the screen is locked, whether somebody is there or not. A finger unlocks right away, unless
+    you have begun to type. After the 30 seconds the reader is off. The first key that comes more than a minute after the
+    start turns it on again.
+  - With `"key"` it begins with the first character. After your finger was recognized, **press Enter**. It doesn't unlock by
+    itself, since you may be typing the password, and the rest of it would go into a window of your desktop.
+  - With `"enter"`, type anything and press Enter, and then touch the reader.
+  - A password only counts once the reader has given up, with each value. That is how PAM works: one after the other.
+- **A list that never asks for anything** unlocks the screen without a password: a user who has none, or a token that only has
+  to be plugged in. With `"lock"` that is **at once, so the screen doesn't stay locked**. With `"key"` and `"enter"` somebody has
+  to type something and press Enter.
+- **Passwords that are checked over the network.** What happens before the password depends on the module. The one of sssd
+  can ask its server first how you may log in, so with `"lock"` that is done each time the screen is locked, and with
+  `"key"` when somebody types. An answer from before is never older than a minute.
+
+**A check starts over**, without a message and without counting, when the next key or Enter comes more than a minute after it
+started. It ends when you select another user or the machine goes to sleep, and with `"key"` when the field is empty again.
+With `"lock"` the next one begins once you are back at your own name, when the machine wakes up, and after a wrong password. Nothing
+runs in between: greetlock only looks at the time when you press a key.
+
+**Which one to take:**
+
+- `"key"` if you type a password. It is as fast as `"lock"`, and nothing waits while you are away. That is why it is the default.
+- `"lock"` if your list has a reader or a security key that should work without touching the keyboard. For fingerprints
+  `fingerprint = true` is better, since it doesn't give up after 30 seconds. Don't take it if your list can be content without
+  asking you for anything.
+- `"enter"` if something in the list must not start before you mean it, or doesn't work well with the others.
+
+#### A finger: `fingerprint` or `pam_fprintd`
+
+There are two ways to unlock with a finger. They use the same reader, so take one of them:
+
+| | `fingerprint = true` | `pam_fprintd` in `/etc/pam.d/greetlock` |
+|---|---|---|
+| Who asks the reader | greetlock | PAM, as a part of its list |
+| When it works | from the lock on, until the screen is unlocked or four fingers were wrong | when `start_check` says, and for 30 seconds |
+| `start_check` | makes no difference | decides when it starts, see above |
+| The password | works at the same time | has to wait until the reader has given up |
 
 ### `[greeter]`
 

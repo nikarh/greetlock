@@ -30,10 +30,11 @@ IMAGE_URL = "https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-clo
 STATE = Path(os.environ.get("GREETLOCK_VM_DIR", Path.home() / ".cache/greetlock-e2e"))
 KEY = STATE / "id_ed25519"
 
-# swaybg shows the "desktop" whose color must never be seen while locked. python-dbus is for the fake fprintd.
+# swaybg shows the "desktop" whose color must never be seen while locked. python-dbus is for the fake fprintd. The real one
+# is only there for its PAM module, and never starts.
 PACKAGES = """
 sway hyprland niri labwc cage swaybg swaylock foot grim wlr-randr greetd polkit pam mesa ttf-dejavu cantarell-fonts
-fontconfig python-dbus python-gobject strace gdb jq wayland-utils tpm2-tss dracut
+fontconfig python-dbus python-gobject fprintd strace gdb jq wayland-utils tpm2-tss dracut
 """.split()
 
 USERS = {"alice": "Alice Liddell", "bob": "Bob Builder", "carol": "Carol Danvers"}
@@ -94,6 +95,7 @@ packages:
 runcmd:
 {logins}
   - systemctl set-default multi-user.target
+  - rm /usr/share/dbus-1/system-services/net.reactivated.Fprint.service
   # sshd waits for the time from the internet otherwise, more than a minute if no server answers
   - systemctl mask systemd-time-wait-sync.service systemd-timesyncd.service
   # Provisioned once: later boots of the image don't run cloud-init again

@@ -3,7 +3,7 @@
 ## Processes
 
 ```text
-greetlock ── supervisor ─┬─ lock screen ── PAM
+greetlock ── supervisor ─┬─ lock screen ── PAM ── one conversation with it
                          └─ watcher (only of `greetlock standby`)
 ```
 
@@ -17,8 +17,9 @@ greetlock ── supervisor ─┬─ lock screen ── PAM
   It is there all the time, so no request is lost while one lock screen ends and the next one starts.
 - **The lock screen** is the Wayland client. One thread around one loop, other threads only for what may block.
 - **PAM** has its own process: modules run arbitrary code, may block and may crash. It is forked before the lock screen
-  has threads, and gets answers over a socket pair, one packet each. If it dies, so does the lock screen, and the
-  supervisor starts both again.
+  has threads. It runs no modules itself and never sees a password, but forks another process for each conversation, which
+  gets answers over a socket pair, one packet each. If the first one dies, so does the lock screen, and the supervisor
+  starts both again. If a module crashes, that attempt has failed.
 
 The login screen is started again in the same way. When it doesn't come up at all, it ends its compositor, and greetd
 starts over.
@@ -104,6 +105,31 @@ than the picture, a copy of it stays for the next time (`crates/scene/src/avatar
 - A copy is written to another file first and then renamed. It is read like any other picture, and one that is broken is
   made again.
 - All of them together have up to 64 MiB. Where there is no place for them everything works, but it takes longer.
+
+## When PAM starts
+
+`start_check` lets a conversation with PAM begin before there is a password (`src/auth/pam.rs`). It then waits at its first
+question, and Enter answers that. What makes this safe:
+
+- **A conversation without an answer ends by being killed, never by an error.** PAM has no other way to give up: a module
+  that hears that there is no answer fails, `pam_unix` too, and in the usual list `pam_faillock authfail` comes next and
+  counts a wrong password. So the process also ends itself when the lock screen is gone, before PAM gets to know.
+- **It gets old after a minute.** Modules look at the world when they start: `pam_faillock preauth` whether the account is
+  locked, sssd what its server wants. A minute is what `login` gives people to type (`LOGIN_TIMEOUT`), so modules cope
+  with it. An older one is replaced with the next key, or with Enter. So there is no timer, and nothing wakes up. The clock is
+  the one that goes on while the machine sleeps.
+- **It is for the user on the screen, and for whoever is there now.** It ends when somebody else is selected and before the
+  machine sleeps, and with `"key"` when the field is empty again. A new one waits until the old one is gone, as that may
+  hold a reader.
+- **If PAM is content without having asked anything**, that unlocks at once while the field is empty, which only
+  `"lock"` gets to. If something is typed, it waits for Enter, and is worth nothing after the minute: otherwise the rest of
+  the password would be typed into the desktop.
+- **If PAM fails without having asked anything**, nobody typed a wrong password, so there is no error. The same process
+  asks PAM again once there is an answer.
+- **It isn't a check** in the sense of everything else here. It keeps neither the displays on nor the machine awake, and
+  there is no password in it.
+
+The first question isn't shown, since what is typed answers it whatever it is, with each value.
 
 ## What unlocks
 

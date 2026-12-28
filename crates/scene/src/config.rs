@@ -157,6 +157,7 @@ pub enum Renderer {
 #[serde(deny_unknown_fields, default)]
 pub struct Lock {
     pub pam_service: String,
+    pub start_check: StartCheck,
     pub fingerprint: bool,
     pub switch_user: bool,
     pub fade: Fade,
@@ -166,11 +167,23 @@ impl Default for Lock {
     fn default() -> Self {
         Self {
             pam_service: "greetlock".into(),
+            start_check: StartCheck::Key,
             fingerprint: false,
             switch_user: true,
             fade: Fade::Capture,
         }
     }
+}
+
+/// When PAM starts. It gets the password with Enter in any case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StartCheck {
+    Enter,
+    /// With the first character that is typed
+    Key,
+    /// As soon as the screen is locked
+    Lock,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
