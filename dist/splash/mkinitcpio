@@ -20,6 +20,6 @@ build() {
 help() {
   cat <<HELPEOF
 The boot splash of greetlock: it asks for the disk's password or PIN and shows what the boot is doing. It needs the
-hooks systemd, keyboard and kms.
+hooks systemd and keyboard, and the graphics card's driver (the hook kms, or MODULES).
 HELPEOF
 }
