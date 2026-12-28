@@ -2143,9 +2143,9 @@ def the_desktop_is_gone_before_the_switch(d):
     text = d.vm.root("cat /etc/greetlock/config.toml")
     fade = next(line for line in text.splitlines() if line.startswith("fade_in"))
     d.vm.write("/etc/greetlock/config.toml", text.replace(fade, "fade_in = { ms = 3000, curve = [0.0, 0.0, 1.0, 1.0] }"))
+    session = d.run("echo $XDG_SESSION_ID")
     d.run("setsid greetlock > /tmp/lock.log 2>&1 &")
-    d.vm.wait_for("loginctl show-session $(loginctl list-sessions --no-legend | awk '$3 == \"alice\" {print $1}' | head -n 1) "
-                  "-p LockedHint | grep yes", every=0.02)
+    d.vm.wait_for(f"loginctl show-session {session} -p LockedHint | grep yes", every=0.02)
     go_to_bob(d)
     seen = d.vm.screen()
     corner = seen.at(0.02, 0.5)
