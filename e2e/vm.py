@@ -239,6 +239,8 @@ class Screen:
         magic, size, _, self.pixels = data.split(b"\n", 3)
         assert magic == b"P6", magic
         self.width, self.height = map(int, size.split())
+        # Not while the graphics card changes the size
+        assert len(self.pixels) == self.width * self.height * 3, "a picture that isn't whole"
 
     def at(self, x, y):
         """The color at a place given in parts of the screen, or in pixels."""

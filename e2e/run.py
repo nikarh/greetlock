@@ -73,7 +73,7 @@ SECONDS = {
 }
 OTHERS = 8
 # So many tests that only wait run besides the others
-IDLE = 2
+IDLE = 4
 # They take a minute or more, but hold nobody up. Enough that no part gets more of them than that
 IDLE_SECONDS = 35
 

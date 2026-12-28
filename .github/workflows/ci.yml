@@ -136,16 +136,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { program: run, part: 1, of: 6 }
-          - { program: run, part: 2, of: 6 }
-          - { program: run, part: 3, of: 6 }
-          - { program: run, part: 4, of: 6 }
-          - { program: run, part: 5, of: 6 }
-          - { program: run, part: 6, of: 6 }
+          - { program: run, part: 1, of: 5 }
+          - { program: run, part: 2, of: 5 }
+          - { program: run, part: 3, of: 5 }
+          - { program: run, part: 4, of: 5 }
+          - { program: run, part: 5, of: 5 }
           # The boot splash
-          - { program: boot, part: 1, of: 3 }
-          - { program: boot, part: 2, of: 3 }
-          - { program: boot, part: 3, of: 3 }
+          - { program: boot, part: 1, of: 5 }
+          - { program: boot, part: 2, of: 5 }
+          - { program: boot, part: 3, of: 5 }
+          - { program: boot, part: 4, of: 5 }
+          - { program: boot, part: 5, of: 5 }
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -167,7 +168,7 @@ jobs:
           PROGRAM: ${{ matrix.program }}
           GREETLOCK_BINARY: ${{ github.workspace }}/out/greetlock
           GREETLOCK_TARGET: ${{ github.workspace }}/out
-          GREETLOCK_JOBS: 4
+          GREETLOCK_JOBS: 5
           GREETLOCK_PART: ${{ matrix.part }}/${{ matrix.of }}
           GREETLOCK_WAIT: 1200
         run: |
