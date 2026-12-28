@@ -39,6 +39,7 @@ rustix = { version = "1.1.7", features = ["event", "fs", "net", "pipe", "process
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.24"
+postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 toml = "1.2.3"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "std"] }

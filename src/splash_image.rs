@@ -15,6 +15,7 @@ use greetlock_scene::config::{self, Config, Mode, Only, SCREENSHOT};
 use greetlock_scene::manifest::{self, Font, Manifest};
 
 use crate::keymap::{self, variable};
+use crate::ttc;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -34,7 +35,7 @@ pub enum Error {
     #[error("/ is this system and no image")]
     ThisSystem,
     #[error("{0}")]
-    Manifest(#[from] toml::ser::Error),
+    Compile(#[from] postcard::Error),
 }
 
 struct Image<'a>(&'a Path);
@@ -58,6 +59,45 @@ impl Image<'_> {
             path: to.display().to_string(),
             source,
         })
+    }
+
+    /// Those that the splash draws with. Of a collection only the faces that it needs.
+    fn fonts(&self, config: &Config) -> Result<Vec<Font>, Error> {
+        let mut found = Vec::new();
+        for (family, weight) in fonts(config) {
+            let (file, index) = greetlock_fontconfig::find(&family, weight, &[])
+                .ok_or_else(|| Error::Font(family.clone()))?;
+            found.push(Font {
+                family,
+                weight,
+                file,
+                index,
+            });
+        }
+        // The lower half of an index is the face, the upper one a named instance of a variable font
+        let face = |index: u32| index & 0xffff;
+        let files: BTreeSet<_> = found.iter().map(|font| font.file.clone()).collect();
+        for file in files {
+            let of_it = found.iter().filter(|font| font.file == file);
+            let faces: BTreeSet<u32> = of_it.map(|font| face(font.index)).collect();
+            let faces: Vec<u32> = faces.into_iter().collect();
+            let path = file.display().to_string();
+            let content = std::fs::read(&file).map_err(|source| Error::File {
+                path: path.clone(),
+                source,
+            })?;
+            let Some(some) = ttc::only(&content, &faces) else {
+                self.write(&path, &content)?;
+                continue;
+            };
+            self.write(&path, &some)?;
+            for font in found.iter_mut().filter(|font| font.file == file) {
+                let new = faces.iter().position(|kept| *kept == face(font.index));
+                let new = new.and_then(|new| u32::try_from(new).ok());
+                font.index = font.index & !0xffff | new.unwrap_or_default();
+            }
+        }
+        Ok(found)
     }
 
     /// To the same place.
@@ -107,19 +147,13 @@ pub fn write(config_file: &Path, directory: &Path) -> Result<(), Error> {
     let image = Image(directory);
     // Without one it has the look it comes with, as everywhere
     let config = if config_file.exists() {
-        let config = Config::load(config_file)?;
-        let text = std::fs::read(config_file).map_err(|source| Error::File {
-            path: config_file.display().to_string(),
-            source,
-        })?;
-        image.write(config::PATH, &text)?;
-        if let Some(theme) = config.theme_file() {
-            image.copy(theme)?;
-        }
-        config
+        Config::load(config_file)?
     } else {
         Config::built_in()
     };
+    // Parsed here, so that the splash needs no parser
+    let file = |name: &str| format!("{}/{name}", manifest::DIRECTORY);
+    image.write(&file("config"), &config.compile()?)?;
 
     for path in pictures(&config) {
         match read_picture(&path) {
@@ -128,26 +162,14 @@ pub fn write(config_file: &Path, directory: &Path) -> Result<(), Error> {
         }
     }
 
-    let mut manifest = Manifest::default();
-    for (family, weight) in fonts(&config) {
-        let (file, index) = greetlock_fontconfig::find(&family, weight, &[])
-            .ok_or_else(|| Error::Font(family.clone()))?;
-        image.copy(&file)?;
-        manifest.font.push(Font {
-            family,
-            weight,
-            file,
-            index,
-        });
-    }
+    let mut manifest = Manifest {
+        font: image.fonts(&config)?,
+        ..Manifest::default()
+    };
     if let Ok(devices) = Devices::new() {
         manifest.display = greetlock_display::plugged(&devices, &config.general.scale);
     }
-    let file = |name: &str| format!("{}/{name}", manifest::DIRECTORY);
-    image.write(
-        &file("manifest.toml"),
-        toml::to_string(&manifest)?.as_bytes(),
-    )?;
+    image.write(&file("manifest"), &manifest.compile()?)?;
 
     let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
     let layout = keymap::layout(&config)?;
@@ -159,7 +181,7 @@ pub fn write(config_file: &Path, directory: &Path) -> Result<(), Error> {
 
     // How long the boots took until now
     match files::read_own(Path::new(manifest::BOOTS)) {
-        Ok(boots) => image.write(manifest::BOOTS, boots.as_bytes())?,
+        Ok(boots) => image.write(manifest::BOOTS, &boots)?,
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => tracing::warn!("{}: {error}", manifest::BOOTS),
     }

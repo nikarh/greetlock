@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// Where the splash keeps how long the last boots took. The image has a copy, for as long as the disk is locked.
-pub const BOOTS: &str = "/var/lib/greetlock-splash/boots.toml";
+pub const BOOTS: &str = "/var/lib/greetlock-splash/boots";
 pub const DIRECTORY: &str = "/usr/lib/greetlock-splash";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -40,13 +40,18 @@ thread_local! {
 impl Manifest {
     #[must_use]
     pub fn load(directory: &Path) -> Self {
-        let read = std::fs::read_to_string(directory.join("manifest.toml"))
+        let read = std::fs::read(directory.join("manifest"))
             .map_err(|error| error.to_string())
-            .and_then(|text| toml::from_str(&text).map_err(|error| error.to_string()));
+            .and_then(|bytes| postcard::from_bytes(&bytes).map_err(|error| error.to_string()));
         read.unwrap_or_else(|error| {
             tracing::error!("there will be no text: {error}");
             Self::default()
         })
+    }
+
+    /// What `load` reads.
+    pub fn compile(&self) -> Result<Vec<u8>, postcard::Error> {
+        postcard::to_stdvec(self)
     }
 
     /// From this directory, which is laid out like `/`.
@@ -103,8 +108,8 @@ mod tests {
                 scale: 1.64,
             }],
         };
-        let text = toml::to_string(&manifest).unwrap();
-        assert_eq!(toml::from_str::<Manifest>(&text).unwrap(), manifest);
+        let bytes = manifest.compile().unwrap();
+        assert_eq!(postcard::from_bytes::<Manifest>(&bytes).unwrap(), manifest);
         manifest.use_fonts(Path::new("/copy"));
         for (family, weight, file) in [
             ("Sans", 700, "/b"),

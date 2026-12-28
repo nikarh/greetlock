@@ -222,6 +222,18 @@ sudo cp /usr/share/greetlock/themes/dusk.toml /etc/greetlock/theme.toml   # them
 
 Without `theme` there is only what the config itself has.
 
+### Fonts
+
+| What is drawn | Font it asks for | Arch package |
+|---|---|---|
+| Theme `default` | `sans-serif`: whatever your fontconfig has for it | any TTF font, which `greetlock-git` requires |
+| Theme `dusk` | [Inter](https://rsms.me/inter/) | `inter-font`, an optional dependency: install it for this theme |
+| The boot splash's log, on Esc, with either theme | `monospace`: whatever your fontconfig has for it | any TTF font |
+
+Without Inter, `dusk` is drawn with the font that fontconfig gives instead. `font` under `[general]`, or `font` of a
+widget, names another one. The initramfs gets only the faces that are drawn with, so after a change of fonts build it
+again.
+
 - `default`: a clock and a field in the middle, for the keyboard.
 - `dusk`: the colors of an evening sky, with the picture and the name of who locked the screen. The field appears with
   the first key or a click, and a click on the picture shows everybody side by side, with a mark on who is logged in.

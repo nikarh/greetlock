@@ -2,12 +2,12 @@
 
 use std::f32::consts::PI;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::style::Color;
 use crate::{Bitmap, Pixels};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Icon {
     PowerOff,
