@@ -564,6 +564,43 @@ def shut_down(vm, film, before):
     assert any(writes(screen, 0.89) and writes(screen, 0.93) for screen in seen), "it didn't say what it does"
 
 
+# Its red goes up as time passes
+MOVING = """
+void mainImage(out vec4 color, in vec2 pixel) {
+    color = vec4(mod(iTime * 60.0, 200.0) / 255.0, 100.0 / 255.0, 200.0 / 255.0, 1.0);
+}
+"""
+
+
+@test()
+def shutting_down_the_background_moves(vm, film):
+    """Drawn by the GPU, where the boot shows a still color."""
+    vm.write("/etc/greetlock/test.frag", MOVING)
+    vm.write("/etc/greetlock/config.toml",
+             config() + '\n[[background]]\ncolor = "#1e1f29"\nshader = "/etc/greetlock/test.frag"\n')
+    vm.root("systemctl isolate graphical.target")
+    film.until(is_login, 30, "the login screen")
+    unit(vm, "slow.service", "[Unit]\nDescription=Something slow\n[Service]\nType=oneshot\nRemainAfterExit=yes\n"
+         "ExecStart=true\nExecStop=sleep 7\n")
+    vm.root("systemctl daemon-reload; systemctl start slow")
+    vm.events.clear()
+    film.pictures.clear()
+    vm.root("systemctl reboot", check=False)
+    film.until(lambda _: "RESET" in vm.events, 60, "the restart")
+    vm.wait_for("true", 60)
+    log = vm.root("journalctl -b -1 -o cat -u greetlock-splash-shutdown")
+    assert "drawing with" in log and "the backgrounds move after" in log and "can't" not in log, log
+    print(*(line for line in log.splitlines() if "move after" in line))
+    # Where only the shader is, on the splash: it says what is being stopped
+    splash = [screen for screen in film.after(lambda s: not is_login(s)) if screen.at(0.02, 0.5)[2] in range(190, 210)]
+    reds = {screen.at(0.02, 0.5)[0] for screen in splash}
+    assert len(reds) > 3, f"{len(reds)} colors in {len(splash)} pictures of the splash"
+    console = (vm.dir / "console.log").read_text(errors="replace")
+    assert "Failed to remount '/'" not in console, "the root file system stayed busy"
+    kernel = vm.root("journalctl -b -k -o cat")
+    assert "recovering journal" not in kernel and "orphan cleanup" not in kernel, "it wasn't unmounted cleanly"
+
+
 @test()
 def shutting_down_from_the_login_screen(vm, film):
     vm.root("systemctl isolate graphical.target")

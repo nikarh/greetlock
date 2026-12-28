@@ -7,9 +7,9 @@ use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::rc::Rc;
 
-use drm::buffer::{Buffer as _, DrmFourcc};
+use drm::buffer::{Buffer as _, DrmFourcc, DrmModifier, PlanarBuffer};
 use drm::control::{
-    Device as _, Event, Mode, ModeTypeFlags, PageFlipFlags, connector, crtc,
+    Device as _, Event, FbCmd2Flags, Mode, ModeTypeFlags, PageFlipFlags, connector, crtc,
     dumbbuffer::DumbBuffer, framebuffer, plane, property,
 };
 use greetlock_os::mailbox::{Inbox, Mailbox};
@@ -95,11 +95,18 @@ pub struct Screen<T> {
     /// Until the kernel says that the last picture is on the screen
     flipping: bool,
     turned: Option<Turned>,
+    /// Framebuffers of buffers that somebody else draws into, by their handles
+    foreign: Vec<(u32, framebuffer::Handle)>,
 }
 
 impl<T> Screen<T> {
     pub fn is_ready(&self) -> bool {
         self.stale && !self.flipping
+    }
+
+    /// The panel is mounted on its side, so pictures are turned by the CPU.
+    pub fn is_turned(&self) -> bool {
+        self.turned.is_some()
     }
 
     /// The last picture that was drawn is the one on the screen.
@@ -353,6 +360,17 @@ impl<T> Cards<T> {
 }
 
 impl<T> Card<T> {
+    /// Below `/dev`
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    #[must_use]
+    pub fn fd(&self) -> BorrowedFd<'_> {
+        self.device.as_fd()
+    }
+
     fn open(devices: &dyn Open, name: &str) -> io::Result<Self> {
         let device = Device(devices.open(name)?);
         // Whoever opens a card first is its master anyway
@@ -495,6 +513,7 @@ impl<T> Card<T> {
             buffers: [first, second],
             lit: false,
             flipping: false,
+            foreign: Vec::new(),
         })
     }
 
@@ -573,6 +592,49 @@ impl<T> Card<T> {
         Ok(())
     }
 
+    /// Puts a picture on a display that the GPU drew: an `XRGB8888` buffer of this card, of the display's size.
+    pub fn present(&mut self, index: usize, picture: &Picture) -> io::Result<()> {
+        let device = &self.device;
+        let Some(screen) = self.screens.get_mut(index) else {
+            return Ok(());
+        };
+        screen.stale = false;
+        let handle = picture.handles[0];
+        let known = screen.foreign.iter().find(|(known, _)| *known == handle);
+        let framebuffer = if let Some((_, framebuffer)) = known {
+            *framebuffer
+        } else {
+            let size = screen.mode.size();
+            let buffer = Foreign {
+                size: (size.0.into(), size.1.into()),
+                picture: *picture,
+            };
+            // Cards that don't take how the pixels lie have to find out themselves
+            let framebuffer = picture
+                .modifier
+                .and_then(|_| {
+                    device
+                        .add_planar_framebuffer(&buffer, FbCmd2Flags::MODIFIERS)
+                        .ok()
+                })
+                .map_or_else(|| device.add_framebuffer(&buffer, 24, 32), Ok)?;
+            screen.foreign.push((handle, framebuffer));
+            framebuffer
+        };
+        let flipped = screen.lit
+            && device
+                .page_flip(screen.crtc, framebuffer, PageFlipFlags::EVENT, None)
+                .is_ok();
+        if flipped {
+            screen.flipping = true;
+        } else {
+            let (connectors, mode) = ([screen.connector], Some(screen.mode));
+            device.set_crtc(screen.crtc, Some(framebuffer), (0, 0), &connectors, mode)?;
+            screen.lit = true;
+        }
+        Ok(())
+    }
+
     /// Takes the news of which pictures are on the screen.
     pub fn read(&mut self) {
         while let Ok(events) = self.device.receive_events() {
@@ -585,6 +647,72 @@ impl<T> Card<T> {
                 }
             }
         }
+    }
+}
+
+/// A picture that somebody else drew: an `XRGB8888` buffer of the display's card, of the display's size.
+#[derive(Clone, Copy)]
+pub struct Picture {
+    /// For each plane its buffer, the bytes of a line, and where it starts
+    pub handles: [u32; 4],
+    pub pitches: [u32; 4],
+    pub offsets: [u32; 4],
+    /// How the pixels lie in memory, if the driver says
+    pub modifier: Option<u64>,
+}
+
+struct Foreign {
+    size: (u32, u32),
+    picture: Picture,
+}
+
+/// Zero is no buffer
+fn buffer(handle: u32) -> Option<drm::buffer::Handle> {
+    drm::control::from_u32(handle)
+}
+
+impl drm::buffer::Buffer for Foreign {
+    fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    fn format(&self) -> DrmFourcc {
+        DrmFourcc::Xrgb8888
+    }
+
+    fn pitch(&self) -> u32 {
+        self.picture.pitches[0]
+    }
+
+    fn handle(&self) -> drm::buffer::Handle {
+        // libgbm gives no picture without one
+        buffer(self.picture.handles[0]).unwrap_or_else(|| unreachable!("a buffer 0"))
+    }
+}
+
+impl PlanarBuffer for Foreign {
+    fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    fn format(&self) -> DrmFourcc {
+        DrmFourcc::Xrgb8888
+    }
+
+    fn modifier(&self) -> Option<DrmModifier> {
+        self.picture.modifier.map(DrmModifier::from)
+    }
+
+    fn pitches(&self) -> [u32; 4] {
+        self.picture.pitches
+    }
+
+    fn handles(&self) -> [Option<drm::buffer::Handle>; 4] {
+        self.picture.handles.map(buffer)
+    }
+
+    fn offsets(&self) -> [u32; 4] {
+        self.picture.offsets
     }
 }
 

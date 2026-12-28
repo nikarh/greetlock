@@ -22,7 +22,9 @@ use khronos_egl as egl;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Proxy};
 
+mod gbm;
 mod shared;
+pub use gbm::{Frame, Scanout};
 pub use shared::{Format, Plane, Shared};
 
 const PLATFORM_WAYLAND: egl::Enum = 0x31D8;
@@ -62,7 +64,9 @@ struct Display {
     config: egl::Config,
     context: egl::Context,
     /// EGL uses its `wl_display`, so it has to live as long
-    connection: Connection,
+    connection: Option<Connection>,
+    /// Or without a compositor the card, which has to live as long as well
+    gbm: Option<Rc<gbm::Gbm>>,
 }
 
 /// A window of the compositor to draw in.
@@ -86,15 +90,37 @@ impl Window {
 }
 
 impl Display {
-    /// Its context is current afterwards.
+    /// For a compositor. Its context is current afterwards.
     fn new(connection: &Connection) -> Result<Self, Error> {
         let display: *mut c_void = connection.backend().display_ptr().cast();
-        // SAFETY: loading a library runs its initializers, libEGL is made for that. The display is a valid one, of a
-        // connection that is kept in `Display` until EGL is done with it.
+        // SAFETY: a valid `wl_display`, of a connection that is kept in `Display` until EGL is done with it.
+        let mut display = unsafe { Self::open(PLATFORM_WAYLAND, display, None)? };
+        display.connection = Some(connection.clone());
+        Ok(display)
+    }
+
+    /// Without one. Its context is current afterwards.
+    fn on_card(gbm: Rc<gbm::Gbm>) -> Result<Self, Error> {
+        // SAFETY: a valid `gbm_device`, which is kept in `Display` until EGL is done with it.
+        let mut display =
+            unsafe { Self::open(gbm::PLATFORM_GBM, gbm.device(), Some(gbm::XRGB8888))? };
+        display.gbm = Some(gbm);
+        Ok(display)
+    }
+
+    /// # Safety
+    ///
+    /// `native` has to be what `platform` expects, and live as long as the result.
+    unsafe fn open(
+        platform: egl::Enum,
+        native: *mut c_void,
+        visual: Option<u32>,
+    ) -> Result<Self, Error> {
+        // SAFETY: loading a library runs its initializers, libEGL is made for that. `native` as above.
         unsafe {
             let egl = Egl::load_required().map_err(|e| fail("libEGL", e))?;
             let display = egl
-                .get_platform_display(PLATFORM_WAYLAND, display, &[egl::ATTRIB_NONE])
+                .get_platform_display(platform, native, &[egl::ATTRIB_NONE])
                 .map_err(|e| fail("EGL display", e))?;
             egl.initialize(display).map_err(|e| fail("EGL", e))?;
             egl.bind_api(egl::OPENGL_ES_API)
@@ -111,13 +137,21 @@ impl Display {
                 egl::BLUE_SIZE,
                 8,
                 egl::ALPHA_SIZE,
-                8,
+                // A display scans out nothing behind it
+                if visual.is_some() { 0 } else { 8 },
                 egl::NONE,
             ];
-            let config = egl
-                .choose_first_config(display, &attributes)
-                .map_err(|e| fail("EGL config", e))?
-                .ok_or_else(|| Error("no EGL config".into()))?;
+            let mut configs = Vec::with_capacity(256);
+            egl.choose_config(display, &attributes, &mut configs)
+                .map_err(|e| fail("EGL config", e))?;
+            let fits = |config: &egl::Config| {
+                visual.is_none_or(|visual| {
+                    let id = egl.get_config_attrib(display, *config, egl::NATIVE_VISUAL_ID);
+                    id.is_ok_and(|id| id.cast_unsigned() == visual)
+                })
+            };
+            let config = configs.into_iter().find(fits);
+            let config = config.ok_or_else(|| Error("no EGL config".into()))?;
             let context = egl
                 .create_context(
                     display,
@@ -133,7 +167,8 @@ impl Display {
                 display,
                 config,
                 context,
-                connection: connection.clone(),
+                connection: None,
+                gbm: None,
             })
         }
     }
@@ -270,7 +305,10 @@ unsafe fn load(egl: &Egl) -> glow::Context {
 
 impl Gl {
     pub fn new(connection: &Connection) -> Result<Self, Error> {
-        let display = Display::new(connection)?;
+        Self::with(Display::new(connection)?)
+    }
+
+    fn with(display: Display) -> Result<Self, Error> {
         // SAFETY: the display's context is current from here on, on this thread only.
         unsafe {
             let gl = load(&display.egl);
@@ -363,7 +401,7 @@ impl Gl {
             ..
         } = &*self.display;
         let backend = surface.backend().upgrade().map(Connection::from_backend);
-        if backend.as_ref() != Some(connection) {
+        if backend != *connection {
             return Err(Error("a surface of another connection".into()));
         }
         let (width, height) = (size.0.cast_signed(), size.1.cast_signed());
@@ -402,6 +440,11 @@ impl Gl {
                 .window
                 .resize(size.0.cast_signed(), size.1.cast_signed(), 0, 0);
         }
+        self.paint(size, ops)
+    }
+
+    /// On what is current.
+    fn paint(&mut self, size: (u32, u32), ops: &[Op]) -> Result<(), Error> {
         self.forget_unused();
         // SAFETY: OpenGL calls with objects of the context made current above.
         unsafe {

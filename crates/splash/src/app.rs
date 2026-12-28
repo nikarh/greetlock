@@ -27,6 +27,7 @@ use rustix::event::{PollFd, PollFlags, Timespec};
 
 use crate::console_prompt;
 use crate::control::Control;
+use crate::gpu::Gpu;
 use crate::journal::Journal;
 use crate::keyboards::{Keyboards, Pressed};
 use crate::prompts::{self, Prompt, Prompts};
@@ -38,6 +39,8 @@ use news::News;
 
 /// Displays that don't say when they show a picture get no more than this.
 const FRAME: Duration = Duration::from_millis(8);
+/// How long the backgrounds take to get going when the machine shuts down, which is soon over.
+const SHUTDOWN_EASE: Duration = Duration::from_millis(500);
 
 /// The last virtual terminal, which nobody uses and where logind starts no login.
 const TERMINAL: u32 = 63;
@@ -104,6 +107,29 @@ pub struct App {
     watchdog: Option<Watchdog>,
     /// Set while systemd doesn't ask on the console
     held: Option<Held>,
+    gpu: GpuState,
+}
+
+/// Only while shutting down.
+enum GpuState {
+    Off,
+    /// The first picture comes without it, which takes no time
+    Wanted,
+    On(Box<Gpu>),
+}
+
+impl GpuState {
+    fn draws(&self, output: &str) -> bool {
+        matches!(self, Self::On(gpu) if gpu.draws(output))
+    }
+
+    /// From one picture of an output to the next.
+    fn every(&self, output: &str) -> Duration {
+        match self {
+            Self::On(gpu) if gpu.draws(output) => gpu.every,
+            _ => FRAME,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -216,6 +242,11 @@ impl App {
             phase: Phase::Shown,
             watchdog: Watchdog::new(),
             held: None,
+            gpu: if shutdown.is_some() {
+                GpuState::Wanted
+            } else {
+                GpuState::Off
+            },
             config,
         };
         app.read_pictures();
@@ -276,10 +307,23 @@ impl App {
             self.look_for_a_display(now)?;
             if self.phase == Phase::Shown {
                 self.draw();
+                if matches!(self.gpu, GpuState::Wanted) {
+                    self.start_gpu();
+                }
             }
             self.wait()?;
         }
         Ok(())
+    }
+
+    fn start_gpu(&mut self) {
+        let started = Instant::now();
+        let gpu = Gpu::new(&self.config, &self.cards);
+        if gpu.is_some() {
+            tracing::info!("the backgrounds move after {:?}", started.elapsed());
+        }
+        self.gpu = gpu.map_or(GpuState::Off, |gpu| GpuState::On(Box::new(gpu)));
+        self.redraw();
     }
 
     fn wait(&mut self) -> io::Result<()> {
@@ -408,7 +452,7 @@ impl App {
                     return self.patience.saturating_duration_since(now);
                 }
                 drawn.map_or(Duration::ZERO, |at| {
-                    (at + FRAME).saturating_duration_since(now)
+                    (at + self.gpu.every(&screen.name.name)).saturating_duration_since(now)
                 })
             });
             [clock, frame].into_iter().flatten().min()
@@ -482,20 +526,25 @@ impl App {
         if self.is_waiting(now) {
             return;
         }
+        if let GpuState::On(gpu) = &mut self.gpu {
+            let passed = gpu.passed(now);
+            self.state.motion.advance_within(passed, SHUTDOWN_EASE);
+        }
         for card in &mut self.cards.cards {
             for index in 0..card.screens.len() {
                 let Some(screen) = card.screens.get_mut(index) else {
                     continue;
                 };
                 let drawn = screen.content.drawn;
-                if !screen.is_ready() || drawn.is_some_and(|at| at + FRAME > now) {
+                let every = self.gpu.every(&screen.name.name);
+                if !screen.is_ready() || drawn.is_some_and(|at| at + every > now) {
                     continue;
                 }
                 let mut tools = Tools {
                     fonts: &mut self.fonts,
                     images: &mut self.images,
                     desktop: None,
-                    shaders: false,
+                    shaders: self.gpu.draws(&screen.name.name),
                     now,
                 };
                 let ops = match &self.log {
@@ -511,9 +560,23 @@ impl App {
                 let animating = screen.content.scene.is_animating();
                 screen.content.drawn = Some(now);
                 let name = screen.name.name.clone();
-                if let Err(error) = card.show(index, ops, &mut self.painter) {
+                let moving = self.gpu.draws(&name);
+                let shown = match &mut self.gpu {
+                    GpuState::On(gpu) if moving => match gpu.draw(&name, &ops) {
+                        Ok(picture) => card.present(index, &picture),
+                        Err(error) => Err(io::Error::other(error)),
+                    },
+                    _ => card.show(index, ops, &mut self.painter),
+                };
+                if let Err(error) = shown {
                     tracing::warn!("can't draw on {name}: {error}");
-                } else if animating && let Some(screen) = card.screens.get_mut(index) {
+                    // The CPU goes on there
+                    if let GpuState::On(gpu) = &mut self.gpu {
+                        gpu.give_up(&name);
+                    }
+                } else if (animating || moving)
+                    && let Some(screen) = card.screens.get_mut(index)
+                {
                     screen.stale = true;
                 }
                 tracing::debug!("{name}: a picture took {:?}", now.elapsed());

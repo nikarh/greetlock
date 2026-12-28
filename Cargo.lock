@@ -449,6 +449,7 @@ dependencies = [
  "greetlock-bus",
  "greetlock-display",
  "greetlock-fontconfig",
+ "greetlock-gl",
  "greetlock-keys",
  "greetlock-os",
  "greetlock-render",
