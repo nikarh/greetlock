@@ -713,6 +713,21 @@ impl App {
             view.surface.frame(qh, FrameOf::Complete(id));
         }
         view.drawn = None;
+        // A login screen hides all that is behind it, once it has faded in. Compositors that keep a boot splash's picture
+        // until something covers it need to know. It goes with the next commit
+        if let Some(compositor) = &self.globals.compositor
+            && !self.core.is_lock()
+        {
+            let region = (view.opacity >= 1.0).then(|| {
+                let region = compositor.create_region(qh, ());
+                region.add(0, 0, logical.0.cast_signed(), logical.1.cast_signed());
+                region
+            });
+            view.surface.set_opaque_region(region.as_ref());
+            if let Some(region) = region {
+                region.destroy();
+            }
+        }
         if let Some(first) = view.first.take() {
             view.surface.attach(Some(&first), 0, 0);
             view.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);

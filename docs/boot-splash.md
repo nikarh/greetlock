@@ -181,7 +181,9 @@ A compositor behind the splash may set another refresh rate than the display's p
 while it changes. To have the splash draw in that mode from the start, name it on the kernel's command line, such as
 `video=DP-1:2560x1440@165`. That mode comes before any other, as with Plymouth.
 
-A login screen inside a compositor doesn't have that: compositors start with a black picture. `handover = false` under
+A login screen inside a compositor doesn't have that: compositors start with a black picture. sway can keep the splash's
+picture until an opaque surface covers it, which the login screen is once it has faded in: with `greeter_fade_in` at
+0 ms and sway's `inherited_frame_fade 0`, one picture follows the other. `handover = false` under
 `[splash]` ends the splash before greetd starts, for a login screen that needs the card for itself.
 
 Other login managers get what they get from Plymouth: `plymouth-quit.service`, or `quit --retain-splash`.

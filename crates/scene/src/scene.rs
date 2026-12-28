@@ -59,18 +59,13 @@ pub struct Motion {
     pub on_battery: bool,
     /// From nothing, at rest, to `EASE`, at full speed
     speed: Duration,
-    /// For this long they stay where they are, however much time passes
-    pub wait: Duration,
 }
 
 /// How long they take to come to rest on the battery, and to get going again.
 const EASE: Duration = Duration::from_millis(1500);
 
 impl Motion {
-    pub fn advance(&mut self, mut by: Duration) {
-        let waited = by.min(self.wait);
-        self.wait -= waited;
-        by -= waited;
+    pub fn advance(&mut self, by: Duration) {
         self.all += by;
         let before = self.speed;
         self.speed = if self.on_battery {
@@ -935,20 +930,6 @@ mod tests {
             places.push(*rect);
         }
         assert_eq!(places[0], places[1]);
-    }
-
-    #[test]
-    fn waits() {
-        let mut motion = Motion {
-            wait: Duration::from_secs(1),
-            ..Motion::default()
-        };
-        motion.advance(Duration::from_millis(900));
-        assert_eq!(motion.all, Duration::ZERO);
-        motion.advance(Duration::from_millis(200));
-        assert_eq!(motion.all, Duration::from_millis(100));
-        // Next to nothing at first
-        assert!(motion.on_ac < Duration::from_millis(1));
     }
 
     #[test]
