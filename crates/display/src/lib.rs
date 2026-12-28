@@ -10,6 +10,6 @@ mod shown;
 mod uevent;
 
 pub use devices::{Devices, Open};
-pub use screens::{Card, Cards, Scales, Screen, paint, plugged};
+pub use screens::{Card, Cards, Picture, Scales, Screen, paint, plugged};
 pub use shown::Shown;
 pub use uevent::{Action, Event, Uevents};

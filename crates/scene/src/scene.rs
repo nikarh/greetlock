@@ -66,16 +66,21 @@ const EASE: Duration = Duration::from_millis(1500);
 
 impl Motion {
     pub fn advance(&mut self, by: Duration) {
+        self.advance_within(by, EASE);
+    }
+
+    /// As `advance`, taking `ease` to get going or to come to rest.
+    pub fn advance_within(&mut self, by: Duration, ease: Duration) {
         self.all += by;
         let before = self.speed;
         self.speed = if self.on_battery {
             before.saturating_sub(by)
         } else {
-            (before + by).min(EASE)
+            (before + by).min(ease)
         };
         let changing = before.abs_diff(self.speed);
-        let way = (way(self.speed) - way(before)).abs();
-        self.on_ac += EASE.mul_f64(way);
+        let way = (way(self.speed, ease) - way(before, ease)).abs();
+        self.on_ac += ease.mul_f64(way);
         if !self.on_battery {
             self.on_ac += by.saturating_sub(changing);
         }
@@ -91,10 +96,10 @@ impl Motion {
     }
 }
 
-/// How far a background has come on its way from rest to full speed, as a part of `EASE` at full speed. Its speed follows
+/// How far a background has come on its way from rest to full speed, as a part of the ease at full speed. Its speed follows
 /// a smooth step, so that it sets off and arrives without a jerk.
-fn way(speed: Duration) -> f64 {
-    let t = speed.div_duration_f64(EASE);
+fn way(speed: Duration, ease: Duration) -> f64 {
+    let t = speed.div_duration_f64(ease);
     t * t * t * (1.0 - t / 2.0)
 }
 

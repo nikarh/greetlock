@@ -204,6 +204,13 @@ stopped and its time limit. It is on the screen before the desktop is gone, and 
 
 If any of this takes longer than 5 seconds, the machine shuts down without it.
 
+A background with a shader moves while the machine shuts down, as far as `animate` and `fps` of the config say. It gets
+going within half a second, from the still picture that is there at once. The GPU draws it where the display scans it out,
+so nothing is copied. It is loaded from the disk at that point: the initramfs and the boot don't have it, and the boot
+splash stays still. Without a GPU that can, or on a panel that is mounted on its side, the picture stays still.
+`journalctl -b -1 -u greetlock-splash-shutdown` says after how long it moved. The GPU's libraries aren't copied to `/run`,
+so a file system with them on it is remounted read-only instead of unmounted.
+
 For updates, PackageKit and others say how far they are through Plymouth's protocol, and the bar shows that.
 
 ## Security

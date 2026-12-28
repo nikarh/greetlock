@@ -14,6 +14,7 @@ publish = false
 [dependencies]
 greetlock-bus = { version = "0.1.0", path = "../bus" }
 greetlock-display = { path = "../display" }
+greetlock-gl = { path = "../gl" }
 greetlock-keys = { path = "../keys" }
 greetlock-os = { path = "../os" }
 greetlock-render = { path = "../render" }

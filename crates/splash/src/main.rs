@@ -10,6 +10,7 @@ mod client;
 mod console_prompt;
 mod control;
 mod copy;
+mod gpu;
 mod journal;
 mod keyboards;
 mod prompts;
