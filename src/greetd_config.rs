@@ -7,10 +7,12 @@
 use std::fs::File;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
+use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
 
-use crate::login1;
+use crate::{login1, next_terminal};
 
 const GREETD: &str = "/etc/greetd/config.toml";
 
@@ -28,6 +30,8 @@ pub enum Error {
     File { path: PathBuf, error: String },
     #[error("{GREETD} has no command in [default_session]")]
     Command,
+    #[error("the login screen draws nothing, so the lock screen is back")]
+    NoLoginScreen,
 }
 
 pub fn write(instance: &str, output: &Path) -> Result<(), Error> {
@@ -43,7 +47,6 @@ pub fn write(instance: &str, output: &Path) -> Result<(), Error> {
         return Err(Error::User(user.into()));
     }
     let text = std::fs::read_to_string(GREETD).map_err(|e| file(Path::new(GREETD))(&e))?;
-    let config = convert(&text, from, user)?;
     let folder = output.parent().unwrap_or(Path::new("/"));
     let mut builder = std::fs::DirBuilder::new();
     let created = builder.recursive(true).mode(0o755).create(folder);
@@ -56,7 +59,21 @@ pub fn write(instance: &str, output: &Path) -> Result<(), Error> {
     }
     let mark = output.with_extension(STARTING);
     std::fs::write(&mark, "").map_err(|e| file(&mark)(&e))?;
-    std::fs::write(output, config).map_err(|e| file(output)(&e))
+    // Only a lock screen stays on the displays until the login screen is there. For anything else greetd shows a terminal
+    let locked = login1::is_session_locked(from).map_err(|e| Error::Logind(e.to_string()))?;
+    let terminal = locked.then(next_terminal::find).and_then(|found| {
+        found
+            .inspect_err(|error| tracing::warn!("no terminal is free: {error}"))
+            .ok()
+    });
+    let config = convert(&text, from, user, terminal)?;
+    std::fs::write(output, config).map_err(|e| file(output)(&e))?;
+    if let Some(terminal) = terminal
+        && let Err(error) = next_terminal::show(terminal, from, output)
+    {
+        tracing::warn!("the console shows before the login screen: {error}");
+    }
+    Ok(())
 }
 
 /// Until the file is closed. Only root can open it, so nobody else can hold it.
@@ -81,20 +98,66 @@ fn is_one_starting(folder: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
+/// What `write` has put there: the terminal, if it was chosen already, and the session that the user came from.
+fn read(config: &Path) -> Option<(u32, String)> {
+    let table: toml::Table = toml::from_str(&std::fs::read_to_string(config).ok()?).ok()?;
+    let number = table.get("terminal")?.get("vt")?.as_integer()?;
+    let instance = config.file_stem()?.to_str()?;
+    let (from, _) = instance.split_once(':')?;
+    Some((number.try_into().ok()?, from.into()))
+}
+
+/// A login screen that hasn't drawn anything by then doesn't work.
+const PATIENCE: Duration = Duration::from_secs(15);
+
 /// Runs next to greetd, whose number systemd says, until its login screen is there. From then on logind says that one
 /// waits, or that somebody has logged in there.
-pub fn started(config: &Path) {
+///
+/// If the login screen draws nothing, this goes back to the lock screen and fails, and systemd then ends greetd.
+pub fn started(config: &Path) -> Result<(), Error> {
+    let start = Instant::now();
     let pid = std::env::var("MAINPID")
         .ok()
         .and_then(|pid| pid.parse().ok());
     let greetd = pid.and_then(Pid::from_raw);
     let greetd = greetd.and_then(|pid| pidfd_open(pid, PidfdFlags::empty()).ok());
-    if let Some(greetd) = greetd
-        && let Err(error) = login1::wait_for_greeter(&greetd)
-    {
+    let greeter = greetd
+        .as_ref()
+        .map(|greetd| login1::wait_for_greeter(greetd, PATIENCE));
+    if let Some(Err(error)) = greeter {
         tracing::warn!("logind: {error}");
     }
     let _ = std::fs::remove_file(config.with_extension(STARTING));
+    let (Some(greetd), Some((terminal, from))) = (greetd, read(config)) else {
+        return Ok(());
+    };
+    let left = Timespec::try_from(PATIENCE.saturating_sub(start.elapsed())).unwrap_or_default();
+    let mut polls = [PollFd::new(&greetd, PollFlags::IN)];
+    // Once greetd is gone `ended` does the rest
+    if !matches!(rustix::event::poll(&mut polls, Some(&left)), Ok(0)) {
+        return Ok(());
+    }
+    match next_terminal::is_waiting(terminal, config) {
+        Ok(false) => return Ok(()),
+        Ok(true) => {}
+        Err(error) => {
+            tracing::warn!("can't tell whether there is a login screen: {error}");
+            return Ok(());
+        }
+    }
+    // greetd may take long to end
+    login1::show_locked_session(&from).map_err(|e| Error::Logind(e.to_string()))?;
+    Err(Error::NoLoginScreen)
+}
+
+/// After greetd, however it ended, also if `write` failed or was killed.
+pub fn ended(config: &Path) {
+    if let Some((terminal, from)) = read(config)
+        && let Err(error) = next_terminal::leave(terminal, &from, config)
+    {
+        tracing::warn!("can't go back to the lock screen: {error}");
+    }
+    next_terminal::forget(config);
 }
 
 /// Only what is safe in a shell, too.
@@ -111,7 +174,8 @@ fn parse(instance: &str) -> Result<(&str, &str), Error> {
         .ok_or_else(|| Error::Instance(instance.into()))
 }
 
-fn convert(text: &str, from: &str, user: &str) -> Result<String, Error> {
+/// For a `terminal` that is on the screen already, or the next one that is free when greetd starts.
+fn convert(text: &str, from: &str, user: &str, terminal: Option<u32>) -> Result<String, Error> {
     let error = |e: &dyn std::fmt::Display| Error::File {
         path: GREETD.into(),
         error: e.to_string(),
@@ -119,9 +183,8 @@ fn convert(text: &str, from: &str, user: &str) -> Result<String, Error> {
     let mut config: toml::Table = toml::from_str(text).map_err(|e| error(&e))?;
     // Logs somebody in without a password, once after the start of the machine
     config.remove("initial_session");
-    let mut terminal = toml::Table::new();
-    terminal.insert("vt".into(), "next".into());
-    terminal.insert("switch".into(), true.into());
+    let vt = terminal.map_or_else(|| "next".into(), |number| i64::from(number).into());
+    let terminal = toml::Table::from_iter([("vt".into(), vt), ("switch".into(), true.into())]);
     config.insert("terminal".into(), terminal.into());
 
     let session = config
@@ -175,7 +238,7 @@ mod tests {
         assert!(!starts(), "that one has ended");
         std::fs::write(&config, "").unwrap();
         assert!(starts());
-        started(&config);
+        started(&config).unwrap();
         assert!(!starts());
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -185,7 +248,8 @@ mod tests {
         let text = "[terminal]\nvt = 1\nswitch = false\n\
             [default_session]\ncommand = \"sway --config '/etc/a b'\"\nuser = \"greeter\"\n\
             [initial_session]\ncommand = \"sway\"\nuser = \"alice\"\n";
-        let config: toml::Table = toml::from_str(&convert(text, "4", "bob").unwrap()).unwrap();
+        let config: toml::Table =
+            toml::from_str(&convert(text, "4", "bob", None).unwrap()).unwrap();
         assert_eq!(config["terminal"]["vt"].as_str(), Some("next"));
         assert_eq!(config["terminal"]["switch"].as_bool(), Some(true));
         assert!(
@@ -200,9 +264,23 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_that_is_there_already() {
+        let folder = std::env::temp_dir().join(format!("greetlock-config-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let config = folder.join("c4:some\\x2done.toml");
+        let text = "[terminal]\nvt = 1\n[default_session]\ncommand = \"greeter\"\n";
+        for (terminal, expected) in [(Some(3), Some((3, "c4".to_owned()))), (None, None)] {
+            std::fs::write(&config, convert(text, "c4", "some-one", terminal).unwrap()).unwrap();
+            assert_eq!(read(&config), expected);
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+        assert_eq!(read(&config), None);
+    }
+
+    #[test]
     fn needs_a_command() {
         assert!(matches!(
-            convert("[terminal]\nvt = 1", "4", "bob"),
+            convert("[terminal]\nvt = 1", "4", "bob", None),
             Err(Error::Command)
         ));
     }

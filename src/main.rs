@@ -7,6 +7,7 @@ mod greetd_config;
 mod handover;
 mod keymap;
 mod login1;
+mod next_terminal;
 use greetlock_os::mailbox;
 mod splash;
 mod splash_image;
@@ -111,7 +112,7 @@ fn run() -> Result<(), Error> {
     let second = rest.next();
     let command = command.as_deref();
     let takes = match command {
-        Some("check" | "splash-image" | "greetd-started") => 1,
+        Some("check" | "splash-image" | "greetd-started" | "greetd-ended") => 1,
         Some("greetd-config") => 2,
         _ => 0,
     };
@@ -141,7 +142,11 @@ fn run() -> Result<(), Error> {
         },
         Some("greetd-started") => {
             let config = first.ok_or_else(|| Error::Arguments("the file is missing".into()))?;
-            greetd_config::started(&config);
+            Ok(greetd_config::started(&config)?)
+        }
+        Some("greetd-ended") => {
+            let config = first.ok_or_else(|| Error::Arguments("the file is missing".into()))?;
+            greetd_config::ended(&config);
             Ok(())
         }
         // For greetlock-handover@.service

@@ -2,6 +2,7 @@
 
 import contextlib
 import re
+import shlex
 import struct
 import time
 import zlib
@@ -2027,17 +2028,145 @@ def the_display_is_on_when_a_session_comes_back(d):
     d.unlock()
 
 
-@test("users", keeps_clean=False)
-def the_login_screen_does_not_fade_in(d):
-    """Black is only what greetd shows before it, and then the picture of the lock screen is back at once."""
-    d.lock()
+def go_to_bob(d):
     d.vm.press("down")
     d.vm.press("ret")
-    seen, end = set(), time.monotonic() + 5
-    while time.monotonic() < end:
-        seen.add(d.vm.screen().at(0.02, 0.5))
-    expect(BACKGROUND in seen, "there is no login screen")
-    expect(seen <= {BACKGROUND, (0, 0, 0)}, f"there is something in between: {seen}")
+
+
+@contextlib.contextmanager
+def unit_with(d, text):
+    """More lines for the unit of the second login screen."""
+    path = "/run/systemd/system/greetlock-greeter@.service.d/e2e.conf"
+    d.vm.write(path, f"[Service]\n{text}\n")
+    d.vm.root("systemctl daemon-reload")
+    try:
+        yield
+    finally:
+        d.vm.root(f"rm {path}; systemctl daemon-reload")
+
+
+def nothing_is_left(d):
+    """Of a second login screen that has ended."""
+    d.vm.wait_for("! systemctl list-units --no-legend 'greetlock-greeter@*' | grep .", 15)
+    left = d.vm.root("ls /run/greetlock-greeter; cat /sys/module/drm_kms_helper/parameters/fbdev_emulation")
+    expect(left.split() == ["lock", "Y"], f"this is left: {left}")
+
+
+@test("users", keeps_clean=False)
+def no_console_before_the_second_login_screen(d):
+    """The picture of the lock screen stays until the one of the login screen is there, which doesn't fade in."""
+    d.lock()
+    # The compositor's pointer, which is a picture of its own in front of the other one
+    d.vm.click(0.3, 0.3)
+    with watched(d) as shown:
+        go_to_bob(d)
+        pictures = film(d, 20, boot.is_login)
+        pictures += film(d, 1)
+        owners = shown()
+    expect(owners == ["sway", "greetlock"], f"there was something in between: {owners}")
+    expect(boot.is_login(pictures[-1]), "there is no login screen")
+    seen = {screen.at(0.02, 0.5) for screen in pictures}
+    expect(seen == {BACKGROUND}, f"there is something in between: {seen}")
+    planes = d.vm.root("cat /sys/kernel/debug/dri/0000:00:05.0/state").split("plane[")[1:]
+    expect(not any("allocated by = sway" in plane for plane in planes), "the pointer of the lock screen is still there")
+    d.unlock("bob")
+
+
+@test("users", keeps_clean=False)
+def only_the_picture_of_a_locked_session_stays(d):
+    """Whoever sits there can also start a login screen when nothing is locked, and then the desktop must not stay."""
+    session = d.run("echo $XDG_SESSION_ID")
+    # In front of greetd, as nobody could see it otherwise
+    with unit_with(d, "ExecStartPre=/usr/bin/sleep 1.5"), watched(d) as shown:
+        d.run(f"systemctl --no-ask-password --no-block start greetlock-greeter@{session}:bob.service")
+        wait_for_switch(d, away=True)
+        d.assert_locked()
+        d.wait_for_color(BACKGROUND)
+        owners = shown()
+    expect(owners == ["sway", CONSOLE, "greetlock"], f"the desktop may have stayed: {owners}")
+
+
+@test("users", keeps_clean=False)
+def back_to_the_lock_screen_if_no_login_screen_comes(d):
+    greetd = d.vm.root("cat /etc/greetd/config.toml")
+    broken = "import re, sys; print(re.sub('(?s)(.default_session..command = )\".*?\"', r'\\1\"' + sys.argv[1] + '\"', sys.stdin.read()))"
+    # As if it was killed before the terminal has a program that looks after it
+    killed = ("ExecStartPre=/usr/bin/python3 -I -c 'import fcntl, os; "
+              "fcntl.ioctl(os.open(\"/dev/tty0\", os.O_RDWR | os.O_NOCTTY), 0x4B3A, 1); os.kill(os.getpid(), 9)'")
+    for command, more in [("exit 1", ""), ("sleep 100", ""), ("sleep 100", "ExecStart=\nExecStart=/usr/bin/sleep 100"),
+                          ("exit 1", killed)]:
+        d.lock()
+        config = d.vm.root(f"python3 -I -c {shlex.quote(broken)} {shlex.quote(command)}", input=greetd)
+        expect(command in config, "greetd's config isn't as this test knows it")
+        d.vm.write("/etc/greetd/config.toml", config)
+        with unit_with(d, more):
+            go_to_bob(d)
+            time.sleep(1)
+            d.assert_locked()
+            d.vm.wait_for("test $(cat /sys/class/tty/tty0/active) = tty1", 20)
+            d.wait_for_color(BACKGROUND)
+            time.sleep(1)
+            d.assert_locked()
+            d.unlock()
+            nothing_is_left(d)
+        # And it works again
+        d.vm.write("/etc/greetd/config.toml", greetd)
+    d.lock()
+    go_to_bob(d)
+    d.wait(boot.is_login, 15, "there is no login screen")
+
+
+@test("users", keeps_clean=False)
+def the_desktop_is_gone_before_the_switch(d):
+    """The picture that stays has nothing of it, also if somebody is faster than the fade."""
+    text = d.vm.root("cat /etc/greetlock/config.toml")
+    fade = next(line for line in text.splitlines() if line.startswith("fade_in"))
+    d.vm.write("/etc/greetlock/config.toml", text.replace(fade, "fade_in = { ms = 3000, curve = [0.0, 0.0, 1.0, 1.0] }"))
+    d.run("setsid greetlock > /tmp/lock.log 2>&1 &")
+    d.vm.wait_for("loginctl show-session $(loginctl list-sessions --no-legend | awk '$3 == \"alice\" {print $1}' | head -n 1) "
+                  "-p LockedHint | grep yes", every=0.02)
+    go_to_bob(d)
+    seen = d.vm.screen()
+    corner = seen.at(0.02, 0.5)
+    expect(corner[0] > BACKGROUND[0] + 20, f"the fade was over already: {corner}")
+    d.vm.wait_for("test $(cat /sys/class/tty/tty0/active) != tty1", 15, every=0.02)
+    d.assert_locked()
+    d.wait(boot.is_login, 15, "there is no login screen")
+
+
+@test("users", keeps_clean=False)
+def nothing_unlocks_on_the_way_to_somebody_else(d):
+    """What unlocks fades back to the desktop, and that must not be the picture that stays."""
+    d.vm.write("/etc/greetlock/config.toml",
+               d.vm.root("cat /etc/greetlock/config.toml").replace("fingerprint = false", "fingerprint = true"))
+    first = "ExecStartPre=\nExecStartPre=/usr/bin/{}\nExecStartPre=/usr/bin/greetlock greetd-config %I /run/greetlock-greeter/%i.toml"
+    with Reader(d.vm) as reader:
+        d.lock()
+        reader.wait_for("VerifyStart")
+        with unit_with(d, first.format("sleep 1.5")):
+            go_to_bob(d)
+            time.sleep(0.4)
+            reader.say("signal 0 verify-match")
+            reader.wait_for("VerifyStatus verify-match")
+            # Nor is anything typed any more, it may be meant for the login screen
+            d.enter("alice-pass")
+            pictures = film(d, 15, boot.is_login)
+        expect(boot.is_login(pictures[-1]), "there is no login screen")
+        for screen in pictures:
+            expect(screen.count(COLORS["alice"], 40) == 0 and screen.at(0.02, 0.5) == BACKGROUND, "the desktop was there")
+            expect(boot.dots(screen) == 0, "what stays says how much was typed")
+        d.vm.press("esc")
+        wait_for_switch(d, away=False)
+        d.assert_locked()
+        d.unlock()
+        # If nobody comes the finger counts
+        d.lock()
+        reader.wait_for("VerifyStart", 2)
+        with unit_with(d, first.format("false")):
+            go_to_bob(d)
+            time.sleep(0.4)
+            reader.say("signal 0 verify-match")
+            d.wait_for_desktop()
 
 
 @test("users", keeps_clean=False)

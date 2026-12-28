@@ -9,16 +9,16 @@
 //! The kernel gets the screen back by itself when that program ends, however it does, or when somebody switches to another
 //! terminal.
 
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use greetlock_display::Shown;
 use greetlock_os::console;
-use rustix::fs::OFlags;
 
 /// Of `greetlock-handover.socket`, which only the user of the login screen can connect to.
 const SOCKET: &str = "/run/greetlock-handover.sock";
@@ -78,6 +78,17 @@ impl Handover {
     }
 }
 
+/// Sets the terminal on the screen to text mode, and what is on the displays stays. Somebody has to be the master of them.
+/// `mark` is for `console::show_again`.
+pub fn hide_console(terminal: &File, mark: &Path) -> io::Result<()> {
+    console::hide_text(terminal, mark)?;
+    // Or the first line that somebody writes there would clear the screen
+    if let Err(error) = console::take_over(terminal, TAKE_OVER) {
+        tracing::warn!("the console may show when something is written: {error}");
+    }
+    Ok(())
+}
+
 /// The service, whose input is the connection to a login screen.
 pub fn serve() -> io::Result<()> {
     let folder = folder()?;
@@ -99,16 +110,8 @@ pub fn serve() -> io::Result<()> {
         )));
     }
     // The one on the screen, also when another one is later
-    let screen = std::fs::File::options()
-        .read(true)
-        .write(true)
-        .custom_flags(OFlags::NONBLOCK.bits().cast_signed())
-        .open("/dev/tty0")?;
-    console::hide_text(&screen, &folder.join(MARK))?;
-    // Or the first line that the session writes would clear the screen
-    if let Err(error) = console::take_over(&screen, TAKE_OVER) {
-        tracing::warn!("the console may show when the session writes something: {error}");
-    }
+    let screen = console::open("tty0")?;
+    hide_console(&screen, &folder.join(MARK))?;
     std::fs::write(folder.join(KEEPS), "")?;
     greeter.write_all(&[KEPT])?;
     drop(greeter);

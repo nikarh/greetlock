@@ -10,8 +10,9 @@ CollectMode=inactive-or-failed
 [Service]
 ExecStartPre=/usr/bin/greetlock greetd-config %I /run/greetlock-greeter/%i.toml
 ExecStart=/usr/bin/greetd --config /run/greetlock-greeter/%i.toml
-# Until its login screen is there, no other one starts
-ExecStartPost=-/usr/bin/greetlock greetd-started /run/greetlock-greeter/%i.toml
+# Until its login screen is there, no other one starts. If none comes this fails, and the lock screen is back
+ExecStartPost=/usr/bin/greetlock greetd-started /run/greetlock-greeter/%i.toml
+ExecStopPost=-/usr/bin/greetlock greetd-ended /run/greetlock-greeter/%i.toml
 ExecStopPost=/usr/bin/rm -f /run/greetlock-greeter/%i.toml /run/greetlock-greeter/%i.starting
 # As in greetd.service
 IgnoreSIGPIPE=no

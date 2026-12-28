@@ -130,6 +130,7 @@ pub fn show_session(user: &str, authenticated: bool) -> Result<bool> {
         return Ok(false);
     };
     activate(&mut bus, &session.id)?;
+    wait_until(&mut bus, &session.id, Duration::from_secs(1), true)?;
     Ok(true)
 }
 
@@ -141,14 +142,45 @@ pub fn show_locked_session(id: &str) -> Result<()> {
         let message = format!("session {id} isn't locked");
         return Err(Error::new_failed(&message));
     }
-    activate(&mut bus, id)
+    activate(&mut bus, id)?;
+    wait_until(&mut bus, id, Duration::from_secs(1), true)
 }
 
-/// Until there is a login screen, or the process that should start it is gone. Not longer than any of them takes.
-pub fn wait_for_greeter(starter: &impl AsFd) -> Result<()> {
-    const LONGEST: Duration = Duration::from_secs(30);
+/// Whether logind was told that this session is locked.
+pub fn is_session_locked(id: &str) -> Result<bool> {
+    let sessions = sessions(&mut Bus::connect()?)?;
+    Ok(sessions.iter().any(|s| s.id == id && s.locked))
+}
+
+/// Until another terminal than the one of this session is on the screen, and logind knows that and has taken the devices
+/// from it.
+pub fn wait_until_away(id: &str, patience: Duration) -> Result<()> {
+    wait_until(&mut Bus::connect()?, id, patience, false)
+}
+
+/// Until a session is on the screen, or not any more. `ActivateSession` returns before that.
+fn wait_until(bus: &mut Bus, id: &str, patience: Duration, active: bool) -> Result<()> {
+    let deadline = Instant::now() + patience;
+    let reply = bus.call(SERVICE, MANAGER_PATH, MANAGER, "GetSession", (id,))?;
+    let path: Path = reply.read1()?;
+    loop {
+        let reply = bus.call(SERVICE, &path, PROPERTIES, "Get", (SESSION, "Active"))?;
+        let Variant(is_active): Variant<bool> = reply.read1()?;
+        if is_active == active {
+            return Ok(());
+        }
+        if Instant::now() > deadline {
+            let message = format!("session {id} doesn't come to the screen, or doesn't leave it");
+            return Err(Error::new_failed(&message));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Until there is a login screen, or the process that should start it is gone.
+pub fn wait_for_greeter(starter: &impl AsFd, patience: Duration) -> Result<()> {
     let failed = |error: &dyn std::fmt::Display| Error::new_failed(&error.to_string());
-    let deadline = Instant::now() + LONGEST;
+    let deadline = Instant::now() + patience;
     let mut bus = Bus::connect()?;
     bus.subscribe(SERVICE, MANAGER, "SessionNew")?;
     let new = bus.file().map_err(|e| failed(&e))?;

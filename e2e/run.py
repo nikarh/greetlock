@@ -29,6 +29,7 @@ SECONDS = {
     "an_old_check_starts_over": 78,
     "the_login_screen_rests": 72,
     "a_locked_screen_rests": 66,
+    "back_to_the_lock_screen_if_no_login_screen_comes": 64,
     "wrong_passwords_elsewhere_count": 62,
     "nothing_happens_once_it_has_turned_the_display_off": 51,
     "only_answers_are_counted": 47,
