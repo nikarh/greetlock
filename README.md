@@ -242,6 +242,9 @@ fps = 30
 resolution = 1.0     # of the display. 0.5 is a quarter of the pixels, and enough for soft pictures
 ```
 
+On the login screen a shader stays still for its first second and then eases into motion, so that a boot splash with the
+same picture can fade out first.
+
 A shader is a program that says for each pixel which color it has at a time. `glow` comes with greetlock and is the
 background of the theme `dusk`, with its lights drifting around. A file is GLSL (OpenGL ES 3.0) with a `mainImage`, as on
 [Shadertoy](https://www.shadertoy.com), and has `iTime` and `iResolution`:

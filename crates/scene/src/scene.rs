@@ -59,13 +59,18 @@ pub struct Motion {
     pub on_battery: bool,
     /// From nothing, at rest, to `EASE`, at full speed
     speed: Duration,
+    /// For this long they stay where they are, however much time passes
+    pub wait: Duration,
 }
 
 /// How long they take to come to rest on the battery, and to get going again.
 const EASE: Duration = Duration::from_millis(1500);
 
 impl Motion {
-    pub fn advance(&mut self, by: Duration) {
+    pub fn advance(&mut self, mut by: Duration) {
+        let waited = by.min(self.wait);
+        self.wait -= waited;
+        by -= waited;
         self.all += by;
         let before = self.speed;
         self.speed = if self.on_battery {
@@ -73,9 +78,9 @@ impl Motion {
         } else {
             (before + by).min(EASE)
         };
-        // The speed changes evenly, so on the way there it is the middle of both that counts
         let changing = before.abs_diff(self.speed);
-        self.on_ac += changing.mul_f64((before + self.speed).div_duration_f64(EASE * 2));
+        let way = (way(self.speed) - way(before)).abs();
+        self.on_ac += EASE.mul_f64(way);
         if !self.on_battery {
             self.on_ac += by.saturating_sub(changing);
         }
@@ -89,6 +94,13 @@ impl Motion {
             Animate::Never => (Duration::ZERO, false),
         }
     }
+}
+
+/// How far a background has come on its way from rest to full speed, as a part of `EASE` at full speed. Its speed follows
+/// a smooth step, so that it sets off and arrives without a jerk.
+fn way(speed: Duration) -> f64 {
+    let t = speed.div_duration_f64(EASE);
+    t * t * t * (1.0 - t / 2.0)
 }
 
 /// Who can log in.
@@ -926,6 +938,20 @@ mod tests {
     }
 
     #[test]
+    fn waits() {
+        let mut motion = Motion {
+            wait: Duration::from_secs(1),
+            ..Motion::default()
+        };
+        motion.advance(Duration::from_millis(900));
+        assert_eq!(motion.all, Duration::ZERO);
+        motion.advance(Duration::from_millis(200));
+        assert_eq!(motion.all, Duration::from_millis(100));
+        // Next to nothing at first
+        assert!(motion.on_ac < Duration::from_millis(1));
+    }
+
+    #[test]
     fn eases() {
         let linear = [0.0, 0.0, 1.0, 1.0];
         assert!((ease(linear, 0.25) - 0.25).abs() < 0.01);
@@ -1134,7 +1160,7 @@ mod tests {
 
         screen.state.motion.on_battery = true;
         screen.state.motion.advance(EASE / 2);
-        let slower = before + ease * 0.375;
+        let slower = before + ease * 0.40625;
         assert!((seconds(&screen.draw(0)) - slower).abs() < 0.001);
         assert!(screen.scene.pace().is_some(), "it isn't at rest yet");
         screen.state.motion.advance(Duration::from_secs(60));
