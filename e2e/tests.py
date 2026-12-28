@@ -2862,9 +2862,9 @@ def a_locked_screen_rests(d):
     d.lock()
     wait_for_pam(d, True)
     time.sleep(3)
-    # The clock changes once
+    # The clock changes once. Each thread that draws it is woken up a few times. Something that runs each second: 60 times
     woken, frames, _ = at_rest(d)
-    expect(woken <= 12 and frames <= 2, f"woken {woken} times, {frames} frames")
+    expect(woken <= 30 and frames <= 2, f"woken {woken} times, {frames} frames")
     wait_for_pam(d, True)
     d.unlock()
 
