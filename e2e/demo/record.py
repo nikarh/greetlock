@@ -262,7 +262,7 @@ def is_field(screen):
 
 
 def machine(name):
-    return VM(f"demo-{name}", memory="3G", cpus=4, cards=CARDS)
+    return VM(f"demo-{name}", cpus=4, cards=CARDS)
 
 
 def desktop_of_alice(vm, theme="dusk"):

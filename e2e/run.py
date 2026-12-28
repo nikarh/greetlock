@@ -1,4 +1,4 @@
-"""Runs the end-to-end tests in virtual machines, several at once. A long group is split over more than one.
+"""Runs the end-to-end tests, several at once and each in a virtual machine of its own.
 
     python3 -B e2e/run.py               all of them
     python3 -B e2e/run.py lock          the groups or tests with this in their name
@@ -10,7 +10,7 @@ has room for), GREETLOCK_PART (2/7 for the second of seven parts of them, which 
 """
 
 import concurrent.futures
-import math
+import contextlib
 import os
 import sys
 import time
@@ -18,7 +18,7 @@ import traceback
 
 import tests
 from desktop import ROOT, VM, Desktop, install
-from vm import jobs, share
+from vm import Once, jobs, share
 
 BINARY = os.environ.get("GREETLOCK_BINARY", ROOT / "target/debug/greetlock")
 # How many seconds the long ones take. Only for sharing them out: a wrong one costs time, nothing else
@@ -52,8 +52,8 @@ SECONDS = {
     "outputs_come_and_go": 17,
 }
 OTHERS = 10
-# Of a virtual machine, as long as there is more than one test for it. Each takes a quarter of a minute to start
-LONGEST = 100
+# So many tests that only wait run besides the others
+IDLE = 4
 
 
 def groups():
@@ -65,66 +65,60 @@ def groups():
     return found
 
 
-def seconds(some):
-    return sum(SECONDS.get(test.__name__, OTHERS) for test in some)
+def seconds(test):
+    return SECONDS.get(test.__name__, OTHERS)
 
 
-def split(some):
-    """A group's tests in parts of about the same length. Each test can be the first one of a virtual machine."""
-    parts = math.ceil(seconds(some) / LONGEST)
-    share, found = seconds(some) / parts, [[]]
-    for test in some:
-        if found[-1] and seconds(found[-1]) + seconds([test]) / 2 > share:
-            found.append([])
-        found[-1].append(test)
-    return found
-
-
-def run_group(name, compositor, selected, attach=None, part=0):
-    results = []
-
-    class Lines(list):
-        """Printed at once, with the name since several groups run."""
-
-        def append(self, line):
-            print(f"{name:16} {line}", flush=True)
-
-    lines = Lines()
-    context = VM.attach(attach) if attach else VM(name.replace("/", "-") + (f"-{part}" if part else ""))
-    try:
-        vm = context if attach else context.__enter__()
+@Once
+def installed():
+    """What all tests start from."""
+    with VM("installed", saves=True) as vm:
         install(vm, BINARY)
-        desktop = Desktop(vm, compositor)
-        clean = False
-        for test in selected:
-            started = time.monotonic()
-            try:
-                if not clean:
-                    test.prepare(desktop)
-                test(desktop)
-                clean = test.keeps_clean
-                results.append((f"{name}/{test.__name__}", None))
-                lines.append(f"ok    {test.__name__} ({time.monotonic() - started:.1f} s)")
-            except Exception as error:  # noqa: BLE001 - whatever it is, the others still run
-                clean = False
-                results.append((f"{name}/{test.__name__}", error))
-                where = traceback.extract_tb(error.__traceback__)
-                line = next((f.lineno for f in reversed(where) if f.filename.endswith("tests.py")), "?")
-                lines.append(f"FAIL  {test.__name__} ({time.monotonic() - started:.1f} s) tests.py:{line}: {error}")
-                log = vm.root("journalctl -n 12 --no-pager -t greetlock -t greetlock-handover -o cat | cut -c1-200; "
-                              "tail -n 6 /tmp/greeter.log | cut -c1-200", check=False)
-                for text in log.splitlines():
-                    lines.append(f"      | {text}")
-                vm.png(vm.dir / f"{test.__name__}.png")
-    except Exception as error:  # noqa: BLE001
-        results.append((name, error))
-        lines.append(f"FAIL  {name}: {error}")
-    finally:
+        return vm.save()
+
+
+@Once
+def logged_in(compositor):
+    with VM(f"logged-in-{compositor}", start=installed(), saves=True) as vm:
+        Desktop(vm, compositor).start()
+        return vm.save()
+
+
+def run_test(group, compositor, test, attach=None):
+    name = f"{group}/{test.__name__}"
+    vm = None
+    started = time.monotonic()
+    try:
         if attach:
-            context.detach()
+            vm = VM.attach(attach)
+            install(vm, BINARY)
         else:
-            context.stop()
-    return results
+            saved = installed() if test.prepare else logged_in(compositor)
+            started = time.monotonic()
+            vm = VM(name.replace("/", "-"), start=saved)
+            vm.boot()
+        desktop = Desktop(vm, compositor)
+        if test.prepare or attach:
+            (test.prepare or Desktop.start)(desktop)
+        test(desktop)
+        print(f"{group:16} ok    {test.__name__} ({time.monotonic() - started:.1f} s)", flush=True)
+        return None
+    except Exception as error:  # noqa: BLE001 - whatever it is, the others still run
+        where = traceback.extract_tb(error.__traceback__)
+        line = next((f.lineno for f in reversed(where) if f.filename.endswith("tests.py")), "?")
+        lines = [f"FAIL  {test.__name__} ({time.monotonic() - started:.1f} s) tests.py:{line}: {error}"]
+        with contextlib.suppress(Exception):
+            log = vm.root("journalctl -n 12 --no-pager -t greetlock -t greetlock-handover -o cat | cut -c1-200; "
+                          "tail -n 6 /tmp/greeter.log | cut -c1-200", check=False)
+            lines += [f"      | {text}" for text in log.splitlines()]
+            vm.png(vm.dir / "at-the-end.png")
+        print("\n".join(f"{group:16} {line}" for line in lines), flush=True)
+        return name
+    finally:
+        if attach and vm:
+            vm.detach()
+        elif vm:
+            vm.stop()
 
 
 def main():
@@ -144,17 +138,14 @@ def main():
             print(*(f"{name}/{t.__name__}" for t in some), sep="\n")
         return
     started = time.monotonic()
-    if attach:
-        parts = [(name, *group, attach) for name, group in chosen.items()]
-    else:
-        parts = [(name, compositor, some, None, part) for name, (compositor, tests_of_it) in chosen.items()
-                 for part, some in enumerate(split(tests_of_it))]
-        # Starting a machine and its desktop takes a while too
-        parts = share(parts, lambda part: 20 + seconds(part[2]))
-    with concurrent.futures.ThreadPoolExecutor(1 if attach else jobs()) as pool:
-        running = [pool.submit(run_group, *part) for part in parts]
-        results = [result for group in running for result in group.result()]
-    failed = [name for name, error in results if error]
+    each = [(name, compositor, test, attach) for name, (compositor, some) in chosen.items() for test in some]
+    if not attach:
+        each = share(each, lambda one: seconds(one[2]))
+    with (concurrent.futures.ThreadPoolExecutor(1 if attach else jobs()) as pool,
+          concurrent.futures.ThreadPoolExecutor(1 if attach else IDLE) as idle):
+        running = [(idle if one[2].idle else pool).submit(run_test, *one) for one in each]
+        results = [test.result() for test in running]
+    failed = [name for name in results if name]
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed, {time.monotonic() - started:.0f} s")
     if failed or not results:
         sys.exit("\n".join(["failed:", *failed]))

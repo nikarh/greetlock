@@ -111,8 +111,9 @@ def install(vm, binary):
     vm.put(HERE / "agent.py", "/opt/e2e/agent.py", "644")
     vm.write(START, START_SCRIPT, "755")
     vm.write("/opt/e2e/niri-in-sway.conf", NIRI_IN_SWAY)
-    # Otherwise three wrong passwords lock the account for ten minutes
-    vm.write("/etc/security/faillock.conf", "deny = 0\n")
+    # Otherwise three wrong passwords lock the account for ten minutes, and there are two seconds after each
+    vm.write("/etc/security/faillock.conf", "deny = 0\nnodelay\n")
+    vm.root("sed -i '/^auth.*pam_unix.so/ s/$/ nodelay/' /etc/pam.d/system-auth && grep -q 'pam_unix.so.* nodelay' /etc/pam.d/system-auth")
     vm.root("faillock --user alice --reset; faillock --user bob --reset")
     vm.root("systemd-tmpfiles --create greetlock.conf; systemctl daemon-reload; systemctl restart polkit; "
             "systemctl enable --now greetlock-handover.socket")
@@ -291,7 +292,7 @@ user = "{self.user}"
             if time.monotonic() > deadline:
                 self.vm.png(self.vm.dir / "failed.png")
                 raise Failed(f"{otherwise}, see {self.vm.dir}/failed.png")
-            time.sleep(0.1)
+            time.sleep(0.03)
 
 
 __all__ = ["SCALE", "BACKGROUND", "COLORS", "COMPOSITORS", "FAILED", "GREETERS", "MAGENTA", "ROOT", "Reader", "USERS", "VM", "Desktop", "Failed", "install", "install_module"]
