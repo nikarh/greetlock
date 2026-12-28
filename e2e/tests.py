@@ -1166,12 +1166,12 @@ def counted(d):
 @contextlib.contextmanager
 def faillock(d, unlock_time):
     """As Arch has it: after three wrong passwords none is good enough for a while."""
-    d.vm.write("/etc/security/faillock.conf", f"deny = 3\nunlock_time = {unlock_time}\n")
+    d.vm.write("/etc/security/faillock.conf", f"deny = 3\nunlock_time = {unlock_time}\nnodelay\n")
     d.vm.root("faillock --user alice --reset")
     try:
         yield
     finally:
-        d.vm.write("/etc/security/faillock.conf", "deny = 0\n")
+        d.vm.write("/etc/security/faillock.conf", "deny = 0\nnodelay\n")
         d.vm.root("faillock --user alice --reset")
 
 

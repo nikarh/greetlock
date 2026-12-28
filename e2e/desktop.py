@@ -94,6 +94,23 @@ GREETERS = {
 }
 
 
+# QEMU's monitor has 75 pictures a second, and each is drawn without a GPU: most of what a machine computes. This makes it
+# the same one with 30, by a slower clock of the pixels. The driver only looks at that when it starts
+SLOWER = """import os
+from pathlib import Path
+edid = bytearray(Path("/sys/class/drm/card0-Virtual-1/edid").read_bytes())
+edid[54:56] = (int.from_bytes(edid[54:56], "little") * 30 // 75).to_bytes(2, "little")
+edid[127] = -sum(edid[:127]) % 256
+os.makedirs("/usr/lib/firmware/edid", exist_ok=True)
+Path("/usr/lib/firmware/edid/slower.bin").write_bytes(edid)
+Path("/sys/module/drm/parameters/edid_firmware").write_text("edid/slower.bin")
+driver = Path("/sys/bus/virtio/drivers/virtio_gpu")
+for card in [path.name for path in driver.glob("virtio*")]:
+    (driver / "unbind").write_text(card)
+    (driver / "bind").write_text(card)
+"""
+
+
 def install(vm, binary):
     """greetlock as its package would install it."""
     vm.put(binary, "/usr/bin/greetlock")
@@ -119,6 +136,8 @@ def install(vm, binary):
     vm.root("faillock --user alice --reset; faillock --user bob --reset")
     vm.root("systemd-tmpfiles --create greetlock.conf; systemctl daemon-reload; systemctl restart polkit; "
             "systemctl enable --now greetlock-handover.socket")
+    vm.write("/opt/e2e/slower.py", SLOWER)
+    vm.root("python3 -I /opt/e2e/slower.py")
     # For half a minute it would ask for the rules of a wireless network that isn't there, and everybody hears each time
     vm.root("modprobe -r cfg80211")
 
