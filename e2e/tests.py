@@ -1602,15 +1602,23 @@ CONSOLE = "[fbcon]"
 @test("greeter", GREETERS, keeps_clean=False, prepare=lambda d: None)
 def no_console_before_the_session(d):
     with greeter_of(d), watched(d) as shown:
+        # The session draws nothing before this has seen what stays until then. In a film the last picture can be missing:
+        # it may be there for less time than two screenshots are apart
+        d.vm.root("rm -f /tmp/draw; sed -i 's|^exec |until test -e /tmp/draw; do sleep 0.02; done; exec |' /opt/e2e/session.sh")
         d.enter("alice-pass")
+        d.vm.wait_for("pgrep -u alice -f session.sh && ! pgrep -u greeter 'greetlock|sway|Hyprland|labwc|cage'")
+        stays = d.vm.screen()
+        d.vm.root("touch /tmp/draw")
         pictures = film(d, 30, lambda screen: screen.count(COLORS["alice"]) > 500_000)
         owners = shown()
     expect(pictures[-1].count(COLORS["alice"]) > 500_000, "there is no desktop")
     expect(CONSOLE not in owners, f"the console was there: {owners}")
     if d.greeter_name == "direct":
         expect(owners == ["greetlock", "sway"], f"there was something in between: {owners}")
-    logins = [screen for screen in pictures if boot.is_login(screen)]
-    expect(logins and boot.dots(logins[-1]) == 0, "what stays says how much was typed")
+    # Hyprland turns the display off when it ends
+    if d.greeter_name != "hyprland":
+        expect(boot.is_login(stays), "the picture didn't stay")
+    expect(boot.dots(stays) == 0, "what stays says how much was typed")
     lets_go(d)
 
 

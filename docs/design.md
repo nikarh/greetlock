@@ -208,7 +208,10 @@ Only root can keep the first from happening, so there is a small service for it,
 screen connects to its socket when somebody has typed a password, so that it has started by the time that is checked:
 
 1. After the right password the login screen draws once more, without a trace of what was typed. Only when that picture is
-   on all displays it goes on. Otherwise there is no picture to keep, and the console comes.
+   on all displays it goes on. Otherwise there is no picture to keep, and the console comes. Without a compositor the kernel
+   says when it is there. With one the compositor does (`wp_presentation`), since a frame callback is no proof: it comes
+   when the compositor draws, or while it still does, and the picture before is on the display until the next page flip. A
+   compositor without that protocol only has the callback, and that has to do.
 2. The service sets the terminal to text mode while the login screen is still the DRM master. For that moment it tells the
    kernel that there is no console on the displays (`drm_kms_helper.fbdev_emulation`). When logind and greetd set text mode
    afterwards, nothing changes any more. After a boot with `quiet` the kernel may not have put its console on the displays
