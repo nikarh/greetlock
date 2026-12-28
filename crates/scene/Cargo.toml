@@ -14,6 +14,7 @@ publish = false
 [dependencies]
 greetlock-os = { path = "../os" }
 greetlock-render = { path = "../render" }
+postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 serde = { version = "1.0.230", features = ["derive"] }
 thiserror = "2.0.24"
 toml = "1.2.3"

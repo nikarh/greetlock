@@ -132,7 +132,7 @@ others. The time in which a prompt waited for somebody is taken out.
 - Of the last five boots, the median counts.
 - Without a record (first boot, after a big change) there are only steps, and no number that would be made up.
 
-The record is in `/var/lib/greetlock-splash/boots.toml`, which only root can write. The disk is still locked when the splash starts, so the initramfs has a copy
+The record is in `/var/lib/greetlock-splash/boots`, which only root can write. The disk is still locked when the splash starts, so the initramfs has a copy
 from when it was built, and the current one is read once the disk is mounted. Plymouth reads its own only from the disk
 and lost it when `/var` came late (Plymouth 22).
 
@@ -225,7 +225,7 @@ For updates, PackageKit and others say how far they are through Plymouth's proto
 
 ## In the initramfs
 
-`greetlock splash-image DIRECTORY` puts what the image needs into it: the config, the pictures it names, the fonts it
+`greetlock splash-image DIRECTORY` puts what the image needs into it: the config, already parsed and with its theme in it, the pictures it names, the faces of the fonts it
 resolves to, the compiled keymap, the record and the time zone. The hook for mkinitcpio and the module for dracut only
 add the program and its units to that. After a change of the config the image has to be built again.
 

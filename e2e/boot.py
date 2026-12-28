@@ -404,7 +404,7 @@ def the_bar_knows_the_last_boot(vm, film):
         lengths = [b for b in (bar(screen) for _, screen in film.pictures) if b is not None]
         if boot == "first":
             assert not lengths, "it made something up"
-            vm.wait_for("test -s /var/lib/greetlock-splash/boots.toml")
+            vm.wait_for("test -s /var/lib/greetlock-splash/boots")
             # The image has a copy for as long as the disk is locked
             build_image(vm)
         else:
@@ -947,9 +947,9 @@ def only_roots_questions_are_shown(vm, film):
     film.during(3)
     assert not film.after(asks), "the splash asks in the directory of alice"
     # The times of a boot as well
-    vm.root("mkdir -p /var/lib/greetlock-splash; echo 'boots = []' > /var/lib/greetlock-splash/boots.toml; "
-            "chown alice /var/lib/greetlock-splash/boots.toml; greetlock splash-image /root/image")
-    copied = vm.root("test -e /root/image/var/lib/greetlock-splash/boots.toml; echo $?", check=False)
+    vm.root("mkdir -p /var/lib/greetlock-splash; echo old > /var/lib/greetlock-splash/boots; "
+            "chown alice /var/lib/greetlock-splash/boots; greetlock splash-image /root/image")
+    copied = vm.root("test -e /root/image/var/lib/greetlock-splash/boots; echo $?", check=False)
     assert copied == "1", "it took alice's record of the boots"
 
 

@@ -1,7 +1,7 @@
 //! Colors and the like, as they are written in a config.
 
 use serde::de;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// `#rrggbb` or `#rrggbbaa`, in parts of one, not premultiplied.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -54,8 +54,19 @@ impl Color {
     }
 }
 
+impl Serialize for Color {
+    /// Only for the compiled form
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (self.r, self.g, self.b, self.a).serialize(serializer)
+    }
+}
+
 impl<'de> Deserialize<'de> for Color {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if !deserializer.is_human_readable() {
+            let (r, g, b, a) = Deserialize::deserialize(deserializer)?;
+            return Ok(Self { r, g, b, a });
+        }
         let text = String::deserialize(deserializer)?;
         Self::parse(&text).ok_or_else(|| {
             de::Error::invalid_value(
@@ -156,6 +167,13 @@ impl Gradient {
     }
 }
 
+impl Serialize for Gradient {
+    /// Only for the compiled form
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (self.colors, self.count, self.angle).serialize(serializer)
+    }
+}
+
 impl<'de> Deserialize<'de> for Gradient {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -171,6 +189,14 @@ impl<'de> Deserialize<'de> for Gradient {
                 angle: f32,
             },
         }
+        if !deserializer.is_human_readable() {
+            let (colors, count, angle) = Deserialize::deserialize(deserializer)?;
+            return Ok(Self {
+                colors,
+                count,
+                angle,
+            });
+        }
         match Repr::deserialize(deserializer)? {
             Repr::One(color) => Ok(Self::solid(color)),
             Repr::Many { colors, angle } if (1..=Self::MAX).contains(&colors.len()) => {
@@ -184,7 +210,7 @@ impl<'de> Deserialize<'de> for Gradient {
 }
 
 /// A light that fades to nothing towards its edge.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Glow {
     pub color: Color,
@@ -195,7 +221,7 @@ pub struct Glow {
     pub size: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Blur {
     /// More of them blur wider. 0: no blur
@@ -222,7 +248,7 @@ impl Default for Blur {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Align {
     Left,

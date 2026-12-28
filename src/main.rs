@@ -12,6 +12,7 @@ use greetlock_os::mailbox;
 mod splash;
 mod splash_image;
 mod supervisor;
+mod ttc;
 mod ui;
 mod users;
 

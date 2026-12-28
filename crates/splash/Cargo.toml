@@ -21,13 +21,17 @@ greetlock-render = { path = "../render" }
 greetlock-scene = { path = "../scene" }
 greetlock-secret = { path = "../secret" }
 pico-args = "0.5.0"
+postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 rustix = { version = "1.1.7", features = ["event", "fs", "net", "process", "time"] }
 serde = { version = "1.0.230", features = ["derive"] }
 thiserror = "2.0.24"
-toml = "1.2.3"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "std"] }
 zeroize = "1.9.2"
+
+# For the config that it comes with, which is compiled like the one of the image
+[build-dependencies]
+greetlock-scene = { path = "../scene" }
 
 [dev-dependencies]
 greetlock-bench = { path = "../bench" }

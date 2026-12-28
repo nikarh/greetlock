@@ -15,7 +15,6 @@ const KEPT: usize = 5;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Record {
-    #[serde(default)]
     boot: Vec<Past>,
 }
 
@@ -50,23 +49,27 @@ fn middle(mut times: Vec<u64>) -> Option<u64> {
 
 impl Record {
     fn read(path: &Path) -> Self {
-        let text = files::read_own(path).unwrap_or_else(|error| {
+        let bytes = files::read_own(path).unwrap_or_else(|error| {
             if error.kind() != io::ErrorKind::NotFound {
                 tracing::warn!("{}: {error}", path.display());
             }
-            String::new()
+            Vec::new()
         });
-        toml::from_str(&text).unwrap_or_else(|error| {
+        // None yet
+        if bytes.is_empty() {
+            return Self::default();
+        }
+        postcard::from_bytes(&bytes).unwrap_or_else(|error| {
             tracing::warn!("{}: {error}", path.display());
             Self::default()
         })
     }
 
     fn write(&self, path: &Path) -> io::Result<()> {
-        let text = toml::to_string(self).map_err(io::Error::other)?;
+        let bytes = postcard::to_stdvec(self).map_err(io::Error::other)?;
         let new = path.with_extension("new");
         std::fs::create_dir_all(path.parent().unwrap_or(Path::new("/")))?;
-        std::fs::write(&new, text)?;
+        std::fs::write(&new, bytes)?;
         std::fs::rename(new, path)
     }
 }
@@ -187,7 +190,7 @@ mod tests {
     impl File {
         fn new(name: &str) -> Self {
             let name = format!("greetlock-times-{name}-{}", std::process::id());
-            Self(std::env::temp_dir().join(name).join("boots.toml"))
+            Self(std::env::temp_dir().join(name).join("boots"))
         }
     }
 
@@ -300,7 +303,7 @@ mod tests {
     fn a_broken_file_is_no_record() {
         let file = File::new("broken");
         std::fs::create_dir_all(file.0.parent().unwrap()).unwrap();
-        std::fs::write(&file.0, "[[boot]]\nwhole = \"x\"").unwrap();
+        std::fs::write(&file.0, [0xff; 16]).unwrap();
         let mut times = Times::default();
         times.learn(&file.0);
         assert_eq!(times.progress(at(1)), None);

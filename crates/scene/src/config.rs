@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use greetlock_render::Shader;
 use serde::de::{self, IntoDeserializer, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub use greetlock_render::icon::Icon;
 pub use greetlock_render::style::{Align, Blur, Color, Glow, Gradient};
@@ -39,7 +39,7 @@ pub enum Error {
     Theme { path: PathBuf, name: String },
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
     pub general: General,
@@ -58,7 +58,7 @@ pub struct Config {
     pub input: Vec<Input>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct General {
     /// The look that this config adds to: one that greetlock has, or the path of a file
@@ -124,7 +124,7 @@ impl Default for General {
 }
 
 /// After how many seconds with nobody there the displays are turned off. 0: never.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct DisplayOff {
     pub ac: u32,
@@ -144,7 +144,7 @@ impl Default for DisplayOff {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Renderer {
     /// The GPU, or the CPU where that doesn't work
@@ -153,7 +153,7 @@ pub enum Renderer {
     Cpu,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Lock {
     pub pam_service: String,
@@ -176,7 +176,7 @@ impl Default for Lock {
 }
 
 /// When PAM starts. It gets the password with Enter in any case.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StartCheck {
     Enter,
@@ -186,7 +186,7 @@ pub enum StartCheck {
     Lock,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Fade {
     /// From and to a picture of the desktop, taken right before locking
@@ -196,7 +196,7 @@ pub enum Fade {
     None,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Greeter {
     /// Where the last user and their sessions are remembered
@@ -217,7 +217,7 @@ impl Default for Greeter {
 }
 
 /// The boot splash.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Splash {
     /// Instead of the keyboard layout in `/etc/vconsole.conf`
@@ -230,7 +230,7 @@ pub struct Splash {
     pub console_prompt: ConsolePrompt,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ConsolePrompt {
     /// Once the splash has ended with an error
@@ -252,7 +252,7 @@ impl Default for Splash {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Animations {
     pub fade_in: Animation,
@@ -303,7 +303,7 @@ impl Default for Animations {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Animation {
     pub ms: u32,
@@ -317,7 +317,7 @@ const fn ease() -> [f32; 4] {
 }
 
 /// Where a widget is shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     Lock,
@@ -326,7 +326,7 @@ pub enum Mode {
 }
 
 /// What the user is doing. Only for themes with widgets that aren't there all the time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Stage {
     /// Nothing yet
@@ -355,6 +355,12 @@ impl<T: PartialEq> Only<T> {
     }
 }
 
+impl<T: Serialize> Serialize for Only<T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Only<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct OnlyVisitor<T>(PhantomData<T>);
@@ -378,12 +384,16 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Only<T> {
                 Ok(some)
             }
         }
+        // Compiled, it is as `serialize` below wrote it
+        if !deserializer.is_human_readable() {
+            return Option::deserialize(deserializer).map(Self);
+        }
         let some = deserializer.deserialize_any(OnlyVisitor(PhantomData))?;
         Ok(Self(Some(some)))
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Anchor {
     #[default]
@@ -399,7 +409,7 @@ pub enum Anchor {
 }
 
 /// The distance from the edge or corner it is anchored to. From the center: to the right and down.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Place {
     pub anchor: Anchor,
@@ -478,11 +488,31 @@ impl<'de> Deserialize<'de> for Length {
                     .ok_or_else(|| E::invalid_value(de::Unexpected::Str(value), &self))
             }
         }
+        if !deserializer.is_human_readable() {
+            let (percent, units) = <(Option<f32>, Option<f32>)>::deserialize(deserializer)?;
+            return Ok(match (percent, units) {
+                (Some(percent), Some(units)) => Length::Sum(percent, units),
+                (Some(percent), None) => Length::Percent(percent),
+                (None, units) => Length::Units(units.unwrap_or_default()),
+            });
+        }
         deserializer.deserialize_any(LengthVisitor)
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+impl Serialize for Length {
+    /// Only for the compiled form: the percentage and the units, as far as there are any
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match *self {
+            Self::Units(units) => (None, Some(units)),
+            Self::Percent(percent) => (Some(percent), None),
+            Self::Sum(percent, units) => (Some(percent), Some(units)),
+        }
+        .serialize(serializer)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Shadow {
     pub size: f32,
@@ -502,7 +532,7 @@ impl Default for Shadow {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Background {
     /// The name of an output, or the start of its description
@@ -525,7 +555,7 @@ pub struct Background {
 }
 
 /// When a shader moves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Animate {
     /// Not while the machine runs on its battery
@@ -591,7 +621,7 @@ impl Default for Background {
 
 pub const SCREENSHOT: &str = "screenshot";
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Shape {
     pub output: Option<String>,
@@ -630,7 +660,7 @@ impl Default for Shape {
 }
 
 /// How far the boot is. Only the boot splash has something to show there, and only if it knows.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Bar {
     pub output: Option<String>,
@@ -684,6 +714,17 @@ impl Radius {
     }
 }
 
+impl Serialize for Radius {
+    /// Only for the compiled form
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match *self {
+            Self::Units(units) => Some(units),
+            Self::Round => None,
+        }
+        .serialize(serializer)
+    }
+}
+
 impl<'de> Deserialize<'de> for Radius {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -691,6 +732,10 @@ impl<'de> Deserialize<'de> for Radius {
         enum Repr {
             Units(f32),
             Word(String),
+        }
+        if !deserializer.is_human_readable() {
+            let units = Option::deserialize(deserializer)?;
+            return Ok(units.map_or(Self::Round, Self::Units));
         }
         match Repr::deserialize(deserializer)? {
             Repr::Units(units) => Ok(Self::Units(units)),
@@ -703,7 +748,7 @@ impl<'de> Deserialize<'de> for Radius {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Image {
     pub output: Option<String>,
@@ -741,7 +786,7 @@ impl Default for Image {
 }
 
 /// The picture of the selected user in a circle, or the first letter of the name.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Avatar {
     pub output: Option<String>,
@@ -776,7 +821,7 @@ impl Default for Avatar {
 }
 
 /// Everybody side by side while somebody is chosen, and otherwise only who is, in the middle.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Users {
     pub output: Option<String>,
@@ -827,7 +872,7 @@ impl Default for Users {
 }
 
 /// An icon in a circle.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Button {
     pub output: Option<String>,
@@ -863,7 +908,7 @@ impl Default for Button {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Label {
     pub output: Option<String>,
@@ -908,7 +953,7 @@ impl Default for Label {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Input {
     pub output: Option<String>,
@@ -993,7 +1038,7 @@ impl Default for Input {
 }
 
 /// What a click or tap on a widget does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Action {
     NextUser,
@@ -1006,15 +1051,16 @@ pub enum Action {
     Ask,
     /// What Enter does
     Submit,
+    Suspend,
+    Reboot,
+    PowerOff,
+    // Last: serde numbers what it writes with those that are skipped, and what it reads without them
     /// One of the list, by their number
     #[serde(skip)]
     User(usize),
     /// Only selects them, so that others get into view
     #[serde(skip)]
     Look(usize),
-    Suspend,
-    Reboot,
-    PowerOff,
 }
 
 impl Config {
@@ -1056,6 +1102,20 @@ impl Config {
             tracing::warn!("using the built-in config");
             Self::built_in()
         })
+    }
+
+    /// Parsed, with the theme merged into it: what the boot splash reads, which then needs no parser. Only the programs
+    /// of the same build can read it.
+    pub fn compile(&self) -> Result<Vec<u8>, postcard::Error> {
+        postcard::to_stdvec(self)
+    }
+
+    /// From `compile`.
+    pub fn from_compiled(bytes: &[u8]) -> Result<Self, postcard::Error> {
+        match postcard::take_from_bytes(bytes)? {
+            (config, []) => Ok(config),
+            _ => Err(postcard::Error::DeserializeBadEncoding),
+        }
     }
 
     /// If it isn't one of greetlock's own.
@@ -1132,6 +1192,40 @@ mod tests {
 
     fn parse(text: &str) -> Result<Config, String> {
         Config::parse(text, Path::new("test.toml")).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn nothing_gets_lost_by_compiling() {
+        let every = r##"
+            [general]
+            theme = "dusk"
+            scale = { "eDP-1" = 2.0 }
+            [[background]]
+            mode = "splash"
+            glow = [{ color = "#ff000080", x = 1, y = 2, size = 3 }]
+            blur = { size = 5 }
+            color = { colors = ["#000000", "#ffffff"], angle = 45 }
+            [[shape]]
+            mode = ["lock", "greeter"]
+            width = "12% + 40"
+            height = "3%"
+            radius = 4
+            on_click = "power-off"
+            [[button]]
+            on_click = "reboot"
+            [[button]]
+            on_click = "suspend"
+            [[button]]
+            on_click = "submit"
+            [[bar]]
+            radius = "round"
+        "##;
+        let default = BUILT_IN.to_owned();
+        for text in [every, default.as_str()] {
+            let config = Config::parse(text, Path::new("test")).unwrap();
+            let read = Config::from_compiled(&config.compile().unwrap()).unwrap();
+            assert_eq!(format!("{read:?}"), format!("{config:?}"));
+        }
     }
 
     #[test]

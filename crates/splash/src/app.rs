@@ -17,7 +17,7 @@ use greetlock_os::mailbox::{Inbox, Mailbox};
 use greetlock_os::process;
 use greetlock_render::cpu::Painter;
 use greetlock_render::text::Fonts;
-use greetlock_scene::config::{self, Config, ConsolePrompt, Mode, SCREENSHOT, Stage};
+use greetlock_scene::config::{Config, ConsolePrompt, Mode, SCREENSHOT, Stage};
 use greetlock_scene::images::{Decoded, Images};
 use greetlock_scene::manifest::{self, Manifest};
 use greetlock_scene::scene::{Field, Motion, OutputName, Scene, State, Status, Tools};
@@ -170,13 +170,26 @@ enum Phase {
     Over,
 }
 
+/// The one that `greetlock splash-image` has compiled. Never fails: a splash that doesn't come can't ask for a passphrase.
+fn config(file: &Path) -> Config {
+    let read = std::fs::read(file)
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| Config::from_compiled(&bytes).map_err(|error| error.to_string()));
+    read.unwrap_or_else(|error| {
+        tracing::error!("{}: {error}", file.display());
+        tracing::warn!("using the built-in config");
+        let built_in = include_bytes!(concat!(env!("OUT_DIR"), "/built_in"));
+        Config::from_compiled(built_in).unwrap_or_default()
+    })
+}
+
 impl App {
     /// `shutdown` is where `greetlock splash-image` has put what it needs when it takes the screen from a desktop. In the
     /// initramfs that is `/`.
     pub fn new(shutdown: Option<&Path>) -> io::Result<Self> {
         let root = shutdown.unwrap_or(Path::new("/"));
-        let config = Rc::new(Config::load_or_built_in(Path::new(config::PATH)));
         let files = root.join(manifest::DIRECTORY.trim_start_matches('/'));
+        let config = Rc::new(config(&files.join("config")));
         let manifest = Manifest::load(&files);
         let scales = Scales {
             config: config.general.scale.clone(),

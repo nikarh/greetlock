@@ -144,7 +144,7 @@ impl OwnDirectory {
 }
 
 /// The text of a file, if that and its directory belong to the user this runs as.
-pub fn read_own(path: &Path) -> io::Result<String> {
+pub fn read_own(path: &Path) -> io::Result<Vec<u8>> {
     // First, as in the directory of somebody else opening a file can take for ever
     if !is_own(&path.parent().unwrap_or(Path::new("/")).metadata()?) {
         return Err(of_others());
@@ -153,9 +153,9 @@ pub fn read_own(path: &Path) -> io::Result<String> {
     if !is_own(&file.metadata()?) {
         return Err(of_others());
     }
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
-    Ok(text)
+    let mut content = Vec::new();
+    file.read_to_end(&mut content)?;
+    Ok(content)
 }
 
 /// Another descriptor for the same file, for one that a C library keeps to itself.
@@ -197,7 +197,7 @@ mod tests {
         std::fs::create_dir(&directory).unwrap();
         let own = directory.join("file");
         std::fs::write(&own, "own").unwrap();
-        assert_eq!(read_own(&own).unwrap(), "own");
+        assert_eq!(read_own(&own).unwrap(), b"own");
         let refused = |path: &Path| read_own(path).unwrap_err().kind();
         assert_eq!(refused(&directory.join("none")), io::ErrorKind::NotFound);
         // Of root, in a directory of root's and in an own one
