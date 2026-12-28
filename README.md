@@ -112,7 +112,10 @@ The sessions are the ones in `/usr/share/wayland-sessions`.
 
 ## Boot splash
 
-<p align="center"><img src="docs/media/boot.webp" width="800" alt="A boot: the splash asks for the passphrase of a disk, a bar shows how long it still takes and what is starting, and then the pictures of the users appear on the same background. A click on Alice and her password lead to her desktop."></p>
+<p align="center"><img src="docs/media/boot.webp" width="800" alt="A boot: the splash asks for the passphrase of a disk, a bar shows how long it still takes and what is starting, and then the pictures of the users appear on the same background. A click on Alice and her password lead to her desktop, which fades in."></p>
+
+<sub>Recorded with [a fork of sway](https://github.com/nikarh/sway) that fades from the last picture to the desktop. sway as
+it is shows a black picture for about 0.1 s before the desktop.</sub>
 
 `greetlock-splash` takes the place of Plymouth, which has to be uninstalled. It needs an initramfs with systemd. Put both
 programs into `/usr/bin`, run `dist/splash/install.sh`, and then:
@@ -160,7 +163,10 @@ they have none. Escape on that one goes back. With the theme `dusk` a click on t
 a click on somebody goes there. Passwords are only ever typed into a program of the user they belong to,
 or into the login screen: your lock screen never sees the ones of others.
 
-<p align="center"><img src="docs/media/switch.webp" width="800" alt="On the lock screen of Alice a click on her picture shows everybody side by side. A click on Bob leads to a login screen that asks for his password, and that to his own desktop."></p>
+<p align="center"><img src="docs/media/switch.webp" width="800" alt="On the lock screen of Alice a click on her picture shows everybody side by side. A click on Bob leads to a login screen on the same background that asks for his password, and that fades to his own desktop."></p>
+
+<sub>Recorded with [a fork of sway](https://github.com/nikarh/sway) that fades from the last picture to the desktop. sway as
+it is shows a black picture for about 0.1 s before the desktop.</sub>
 
 It works by starting a second greetd on another virtual terminal, with the config of the first one. The picture of your lock
 screen stays until the login screen is there. If none comes, you are back on your lock screen. Set
