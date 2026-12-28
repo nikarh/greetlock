@@ -48,7 +48,7 @@ fontconfig python-dbus python-gobject fprintd strace gdb jq wayland-utils tpm2-t
 """.split()
 
 # Of each machine, in megabytes
-MEMORY = 3072
+MEMORY = 2048
 
 USERS = {"alice": "Alice Liddell", "bob": "Bob Builder", "carol": "Carol Danvers"}
 
@@ -88,14 +88,18 @@ def jobs():
     return max(1, min(os.cpu_count() // 3, memory // (4 << 20)))
 
 
-def share(tests, seconds):
+def share(tests, seconds, together=lambda test: None):
     """Those for this machine, of the parts that GREETLOCK_PART says. The long ones first: one that starts last is what
-    everything else waits for."""
+    everything else waits for. Tests with the same `together` are in the same part, because they need something that takes
+    time and memory to prepare."""
     part, parts = map(int, (os.environ.get("GREETLOCK_PART") or "1/1").split("/"))
+    lumps = {}
+    for test in tests:
+        lumps.setdefault(together(test) or id(test), []).append(test)
     found = [[] for _ in range(parts)]
-    for test in sorted(tests, key=lambda test: -seconds(test)):
-        min(found, key=lambda some: sum(map(seconds, some))).append(test)
-    return found[part - 1]
+    for lump in sorted(lumps.values(), key=lambda lump: -sum(map(seconds, lump))):
+        min(found, key=lambda some: sum(map(seconds, some))).extend(lump)
+    return sorted(found[part - 1], key=lambda test: -seconds(test))
 
 
 def arrived(program):

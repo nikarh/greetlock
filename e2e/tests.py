@@ -1680,6 +1680,8 @@ def there_is_a_way_out_of_a_kept_picture(d):
             expect(boot.is_login(d.vm.screen()), f"{way}: the picture didn't stay")
             take()
             d.wait(console, 20, f"{way}: the console doesn't come")
+            # The picture may be faster than who watches
+            time.sleep(0.5)
             expect(shown()[-1] == CONSOLE, f"{way}: {shown()}")
         lets_go(d)
 

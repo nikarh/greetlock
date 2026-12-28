@@ -164,7 +164,9 @@ def main():
     started = time.monotonic()
     each = [(name, compositor, test, attach) for name, (compositor, some) in chosen.items() for test in some]
     if not attach:
-        each = share(each, lambda one: seconds(one[2]))
+        # Most need the desktop of sway, and each of the others only a few
+        each = share(each, lambda one: seconds(one[2]),
+                     lambda one: None if one[2].prepare or one[1] == "sway" else one[1])
     with (concurrent.futures.ThreadPoolExecutor(1 if attach else jobs()) as pool,
           concurrent.futures.ThreadPoolExecutor(1 if attach else IDLE) as idle):
         running = [(idle if one[2].idle else pool).submit(run_test, *one) for one in each]
