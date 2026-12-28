@@ -168,7 +168,7 @@ jobs:
           GREETLOCK_BINARY: ${{ github.workspace }}/out/greetlock
           GREETLOCK_TARGET: ${{ github.workspace }}/out
           # They wait more than they work
-          GREETLOCK_JOBS: ${{ matrix.program == 'run' && 5 || 4 }}
+          GREETLOCK_JOBS: ${{ matrix.program == 'run' && 3 || 4 }}
           GREETLOCK_PART: ${{ matrix.part }}/${{ matrix.of }}
           GREETLOCK_WAIT: 1200
         run: |

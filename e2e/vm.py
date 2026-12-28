@@ -429,6 +429,11 @@ class VM:
         self.qmp.close()
         self.qmp_socket.close()
 
+    def worked(self):
+        """How long it has had a processor, in seconds."""
+        fields = Path(f"/proc/{self.process.pid}/stat").read_text().rsplit(")", 1)[1].split() if self.process else [0] * 13
+        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
     def stop(self):
         if self.process and self.process.poll() is None:
             self.process.kill()

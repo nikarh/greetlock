@@ -73,7 +73,7 @@ SECONDS = {
 }
 OTHERS = 8
 # So many tests that only wait run besides the others
-IDLE = 4
+IDLE = 2
 # They take a minute or more, but hold nobody up. Enough that no part gets more of them than that
 IDLE_SECONDS = 35
 
@@ -124,7 +124,8 @@ def run_test(group, compositor, test, attach=None):
         if test.prepare or attach:
             (test.prepare or Desktop.start)(desktop)
         test(desktop)
-        print(f"{group:16} ok    {test.__name__} ({time.monotonic() - started:.1f} s)", flush=True)
+        print(f"{group:16} ok    {test.__name__} ({time.monotonic() - started:.1f} s, {vm.worked():.1f} s of a processor)",
+              flush=True)
         return None
     except Exception as error:  # noqa: BLE001 - whatever it is, the others still run
         where = traceback.extract_tb(error.__traceback__)

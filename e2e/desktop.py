@@ -1,6 +1,7 @@
 """A desktop in a VM: greetd starts a compositor for a user, with a magenta background that no lock screen may let
 through, and the agent that runs commands in the session."""
 
+import contextlib
 import json
 import shlex
 import subprocess
@@ -280,6 +281,19 @@ user = "{self.user}"
     def processes(self, name="greetlock"):
         """The processes of a user's greetlock: [supervisor, lock screen, PAM]"""
         return [int(pid) for pid in self.vm.root(f"pgrep -u {self.user} -x {name}", check=False).split()]
+
+    @contextlib.contextmanager
+    def relocked(self):
+        """Waits until another lock screen has the keyboard: it looks like the one before, but what is typed too early is
+        lost."""
+        locked = "$(journalctl -b -t greetlock -o cat | grep -c ' locked$')"
+        before = int(self.vm.root(f"echo {locked}"))
+        yield
+        self.vm.wait_for(f"test {locked} -gt {before}", 15)
+
+    def crash(self, signal="KILL"):
+        with self.relocked():
+            self.vm.root(f"kill -{signal} {self.processes()[1]}")
 
     # The screen
 

@@ -224,9 +224,9 @@ def an_unreachable_compositor_is_tried_again(d):
     d.vm.root("mv /run/user/1001/wayland-1 /run/user/1001/away")
     d.vm.root(f"kill -KILL {d.processes()[1]}")
     time.sleep(5)
-    d.vm.root("mv /run/user/1001/away /run/user/1001/wayland-1")
+    with d.relocked():
+        d.vm.root("mv /run/user/1001/away /run/user/1001/wayland-1")
     expect(d.processes(), "nobody is left who could unlock it")
-    d.wait_for_color(BACKGROUND)
     d.assert_locked()
     d.unlock()
 
@@ -787,8 +787,7 @@ def crashes_leave_no_core(d):
     d.vm.root("ulimit -c unlimited; echo '/tmp/core.%p' > /proc/sys/kernel/core_pattern")
     d.lock()
     d.vm.type("hunter2")
-    d.vm.root(f"kill -ABRT {d.processes()[1]}")
-    time.sleep(1)
+    d.crash("ABRT")
     expect(d.vm.root("ls /tmp/core.* 2>/dev/null", check=False) == "", "there is a core")
     d.unlock()
 
@@ -1196,9 +1195,7 @@ def only_answers_are_counted(d):
                 time.sleep(0.4)
                 match end:
                     case "kill":
-                        d.vm.root(f"kill -KILL {d.processes()[1]}")
-                        time.sleep(2)
-                        d.wait_for_color(BACKGROUND)
+                        d.crash()
                     case key:
                         d.vm.press(key)
                         time.sleep(0.2)
