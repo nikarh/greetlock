@@ -153,6 +153,9 @@ without a working driver there is no splash at all.
 | Escape, Ctrl+U | delete everything |
 | Escape on an empty field, or without one | the log, and back |
 
+If the firmware's logo turns black for a moment before the splash is there, see
+[The console's prompt](docs/boot-splash.md#the-consoles-prompt).
+
 The bar and the time that is left come from the last five boots, so the first one has none. If the splash ever fails,
 systemd's own prompt is there, on the text console. How it works is in [docs/boot-splash.md](docs/boot-splash.md).
 
