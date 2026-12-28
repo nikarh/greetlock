@@ -62,8 +62,10 @@ impl Shown {
 
     fn open_all() -> io::Result<Self> {
         let mut cards = Vec::new();
-        for entry in std::fs::read_dir("/dev/dri")? {
-            let entry = entry?;
+        let mut entries = std::fs::read_dir("/dev/dri")?.collect::<io::Result<Vec<_>>>()?;
+        // Always in the same order, since pictures are compared
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
             if !entry.file_name().to_string_lossy().starts_with("card") {
                 continue;
             }

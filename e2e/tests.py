@@ -2117,6 +2117,27 @@ def back_to_the_lock_screen_if_no_login_screen_comes(d):
 
 
 @test("users", keeps_clean=False)
+def a_session_that_draws_nothing_stays(d):
+    """Somebody who has logged in isn't taken for a login screen that hangs, whatever is on the screen by then."""
+    session = d.vm.root("cat /opt/e2e/session.sh")
+    d.lock()
+    instead_of_the_session(d, "echo nothing to see here; exec sleep 60")
+    go_to_bob(d)
+    start = time.monotonic()
+    d.wait(boot.is_login, 15, "there is no login screen")
+    d.vm.type("bob-pass")
+    d.vm.press("ret")
+    d.vm.wait_for("pgrep -u bob -x sleep", 10)
+    terminal = d.vm.root("cat /sys/class/tty/tty0/active")
+    expect(terminal != "tty1", "the lock screen is on the screen")
+    # The patience of greetd-started is 15 s, and it began after the switch
+    time.sleep(max(0, start + 19 - time.monotonic()))
+    expect(d.vm.root("pgrep -u bob -x sleep || true"), "the session of the other user is gone")
+    expect(d.vm.root("cat /sys/class/tty/tty0/active") == terminal, "it isn't on the screen any more")
+    d.vm.write("/opt/e2e/session.sh", session + "\n", "755")
+
+
+@test("users", keeps_clean=False)
 def the_desktop_is_gone_before_the_switch(d):
     """The picture that stays has nothing of it, also if somebody is faster than the fade."""
     text = d.vm.root("cat /etc/greetlock/config.toml")
@@ -2132,6 +2153,24 @@ def the_desktop_is_gone_before_the_switch(d):
     d.vm.wait_for("test $(cat /sys/class/tty/tty0/active) != tty1", 15, every=0.02)
     d.assert_locked()
     d.wait(boot.is_login, 15, "there is no login screen")
+
+
+@test("auth", keeps_clean=False)
+def logind_knows_it_before_the_desktop_is_seen(d):
+    """Whoever lets the picture of a locked session stay for somebody else goes by that."""
+    text = d.vm.root("cat /etc/greetlock/config.toml")
+    fade = next(line for line in text.splitlines() if line.startswith("fade_out"))
+    d.vm.write("/etc/greetlock/config.toml", text.replace(fade, "fade_out = { ms = 4000, curve = [0.0, 0.0, 1.0, 1.0] }"))
+    session = d.run("echo $XDG_SESSION_ID")
+    d.lock()
+    d.vm.wait_for(f"loginctl show-session {session} -p LockedHint | grep -q yes", 5)
+    d.enter("alice-pass")
+    d.vm.wait_for(f"loginctl show-session {session} -p LockedHint | grep -q no", 10, every=0.02)
+    seen = d.vm.screen().at(0.02, 0.5)
+    middle = [(a + b) / 2 for a, b in zip(BACKGROUND, COLORS["alice"])]
+    nearer = sum(abs(a - b) for a, b in zip(seen, BACKGROUND)) < sum(abs(a - b) for a, b in zip(middle, BACKGROUND))
+    expect(nearer, f"the fade was half over already: {seen}")
+    d.wait_for_desktop()
 
 
 @test("users", keeps_clean=False)

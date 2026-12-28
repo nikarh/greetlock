@@ -130,7 +130,7 @@ pub fn show_session(user: &str, authenticated: bool) -> Result<bool> {
         return Ok(false);
     };
     activate(&mut bus, &session.id)?;
-    wait_until(&mut bus, &session.id, Duration::from_secs(1), true)?;
+    wait_for_switch(&mut bus, &session.id);
     Ok(true)
 }
 
@@ -143,7 +143,15 @@ pub fn show_locked_session(id: &str) -> Result<()> {
         return Err(Error::new_failed(&message));
     }
     activate(&mut bus, id)?;
-    wait_until(&mut bus, id, Duration::from_secs(1), true)
+    wait_for_switch(&mut bus, id);
+    Ok(())
+}
+
+/// logind has agreed to the switch, so one that takes long is no error: it most likely still comes.
+fn wait_for_switch(bus: &mut Bus, id: &str) {
+    if let Err(error) = wait_until(bus, id, Duration::from_secs(10), true) {
+        tracing::warn!("the switch takes long: {error}");
+    }
 }
 
 /// Whether logind was told that this session is locked.

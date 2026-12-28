@@ -56,27 +56,57 @@ fn take(terminal: &File, number: u32, from: &str, config: &Path) -> io::Result<(
         return Err(io::Error::other(format!("session {from} isn't locked")));
     }
     let held = Shown::hold()?;
-    std::fs::write(config.with_extension(KEPT), pictures(held.shown()))?;
+    let kept: Vec<_> = numbers(held.shown()).iter().map(u32::to_string).collect();
+    std::fs::write(config.with_extension(KEPT), kept.join(" "))?;
     handover::hide_console(terminal, &config.with_extension(MARK))
 }
 
-fn pictures(shown: &Shown) -> String {
-    format!("{:?}", shown.pictures())
+/// The number of the picture on each display, 0 if there is none.
+fn numbers(shown: &Shown) -> Vec<u32> {
+    let number = |picture: Option<_>| picture.map_or(0, u32::from);
+    shown.pictures().into_iter().map(number).collect()
 }
 
-/// Whether the picture of the lock screen is still there and nothing else came, as the login screen hangs.
-pub fn is_waiting(number: u32, config: &Path) -> io::Result<bool> {
-    if console::on_screen()? != name(number) {
-        return Ok(false);
+/// Whether something else than the picture of the lock screen has come.
+pub struct Watch {
+    terminal: String,
+    kept: Vec<u32>,
+    shown: Shown,
+}
+
+impl Watch {
+    /// Before the login screen starts: whoever opens a graphics card keeps others from drawing there for a moment. None if
+    /// the picture didn't stay, and the console is there.
+    pub fn start(number: u32, config: &Path) -> io::Result<Option<Self>> {
+        let kept = match std::fs::read_to_string(config.with_extension(KEPT)) {
+            Ok(kept) => kept,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let kept: Result<_, _> = kept.split_whitespace().map(str::parse).collect();
+        Ok(Some(Self {
+            terminal: name(number),
+            kept: kept.map_err(io::Error::other)?,
+            shown: Shown::open()?,
+        }))
     }
-    let kept = match std::fs::read_to_string(config.with_extension(KEPT)) {
-        Ok(kept) => kept,
-        // The console is there
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    // In text mode nobody has begun to draw
-    Ok(console::is_text(console::open(&name(number))?)? || pictures(&Shown::open()?) == kept)
+
+    /// Whether the terminal is on the screen.
+    pub fn is_seen(&self) -> io::Result<bool> {
+        Ok(console::on_screen()? == self.terminal)
+    }
+
+    /// Whether anything else is on a display now. What is on another terminal doesn't count.
+    pub fn has_come(&self) -> io::Result<bool> {
+        // Somebody can go to another terminal between two of these
+        Ok(self.is_seen()? && is_other(&self.kept, &numbers(&self.shown)) && self.is_seen()?)
+    }
+}
+
+/// A display that has nothing any more isn't enough: the session of the lock screen may have ended.
+fn is_other(kept: &[u32], now: &[u32]) -> bool {
+    let mut now = now.iter().enumerate();
+    now.any(|(display, picture)| *picture != 0 && kept.get(display) != Some(picture))
 }
 
 /// After greetd, however it ended. If its terminal is still on the screen there is nothing any more where somebody could
@@ -90,16 +120,30 @@ pub fn leave(number: u32, from: &str, config: &Path) -> io::Result<()> {
     if !console::is_text(&terminal)? {
         console::show_text(&terminal)?;
     }
-    if let Err(error) = login1::show_locked_session(from) {
+    let back = login1::show_locked_session(from).map_err(io::Error::other);
+    if console::on_screen()? == name(number) {
         console::draw_again(&terminal)?;
-        return Err(io::Error::other(error));
     }
-    shown
+    back.and(shown)
 }
 
 /// What there may be next to the config.
 pub fn forget(config: &Path) {
     for extension in [MARK, KEPT] {
         let _ = std::fs::remove_file(config.with_extension(extension));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_new_on_a_display() {
+        assert!(!is_other(&[47, 0], &[47, 0]));
+        assert!(is_other(&[47, 0], &[50, 0]));
+        assert!(is_other(&[47, 0], &[47, 50]));
+        assert!(!is_other(&[47, 48], &[0, 48]), "turned off");
+        assert!(is_other(&[47], &[47, 50]), "a new graphics card");
     }
 }

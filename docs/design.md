@@ -251,16 +251,19 @@ shows the terminal itself (`src/next_terminal.rs`):
   unit can also be started without the lock screen.
 - The lock screen asks for the switch only once all displays had a frame without the desktop, also if somebody is faster than
   the fade.
+- When it unlocks, logind knows that before the first picture of the fade back to the desktop.
 - From then on nothing unlocks it until the other terminal is there: what unlocks fades back to the desktop. A finger that
   matches meanwhile counts if nobody comes within three seconds, and is forgotten otherwise. Nothing is typed there either: it
   is most likely meant for the login screen.
 
-**No way ends with that picture.** A program that hangs would leave a lock screen that hears nobody. So whenever greetd ends
-and its terminal is still on the screen, `greetlock greetd-ended` goes back to the real lock screen, and
-`greetlock greetd-started` does the same if the login screen has drawn nothing after 15 seconds. That also helps if
-`greetd-config` was killed in the middle: the kernel lets nobody leave a terminal in graphics mode that no program looks
-after. If the session isn't there any more, or isn't locked, the console comes. Ctrl+Alt+F1 works all the time. A login screen
-that leaves for another session ends only once that is on the screen, so that this isn't taken for an end.
+**No way ends with that picture.** A program that hangs would leave a lock screen that hears nobody. So whenever greetd
+ends and its terminal is still on the screen, `greetlock greetd-ended` goes back to the real lock screen, and `greetlock
+greetd-started` does the same if nothing but that picture was there for 15 seconds. It looks ten times a second and is
+done for good as soon as there is another one, so a session that draws late, or only writes text, isn't touched. That
+also helps if `greetd-config` was killed in the middle: the kernel lets nobody leave a terminal in graphics mode that no
+program looks after. If the session isn't there any more, or isn't locked, the console comes. Ctrl+Alt+F1 works all the
+time. A login screen that leaves for another session ends only once that is on the screen, so that this isn't taken for
+an end.
 
 A pointer that the compositor had on a plane of its own is taken away with the first picture of a login screen that draws
 itself.

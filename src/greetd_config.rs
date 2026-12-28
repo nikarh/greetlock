@@ -109,6 +109,11 @@ fn read(config: &Path) -> Option<(u32, String)> {
 
 /// A login screen that hasn't drawn anything by then doesn't work.
 const PATIENCE: Duration = Duration::from_secs(15);
+/// The kernel doesn't tell when the picture on a display changes.
+const LOOK_AGAIN: Timespec = Timespec {
+    tv_sec: 0,
+    tv_nsec: 100_000_000,
+};
 
 /// Runs next to greetd, whose number systemd says, until its login screen is there. From then on logind says that one
 /// waits, or that somebody has logged in there.
@@ -116,6 +121,13 @@ const PATIENCE: Duration = Duration::from_secs(15);
 /// If the login screen draws nothing, this goes back to the lock screen and fails, and systemd then ends greetd.
 pub fn started(config: &Path) -> Result<(), Error> {
     let start = Instant::now();
+    let from = read(config).and_then(|(terminal, from)| {
+        let watch = next_terminal::Watch::start(terminal, config);
+        let watch = watch.inspect_err(|error| {
+            tracing::warn!("can't tell whether the login screen draws: {error}");
+        });
+        Some((watch.ok()??, from))
+    });
     let pid = std::env::var("MAINPID")
         .ok()
         .and_then(|pid| pid.parse().ok());
@@ -128,25 +140,31 @@ pub fn started(config: &Path) -> Result<(), Error> {
         tracing::warn!("logind: {error}");
     }
     let _ = std::fs::remove_file(config.with_extension(STARTING));
-    let (Some(greetd), Some((terminal, from))) = (greetd, read(config)) else {
+    let (Some(greetd), Some((watch, from))) = (greetd, from) else {
         return Ok(());
     };
-    let left = Timespec::try_from(PATIENCE.saturating_sub(start.elapsed())).unwrap_or_default();
-    let mut polls = [PollFd::new(&greetd, PollFlags::IN)];
-    // Once greetd is gone `ended` does the rest
-    if !matches!(rustix::event::poll(&mut polls, Some(&left)), Ok(0)) {
-        return Ok(());
+    // Once it was there it isn't asked for again: a session comes after it, whatever that draws and however late
+    let mut come = Ok(false);
+    while matches!(come, Ok(false)) && start.elapsed() < PATIENCE {
+        let mut polls = [PollFd::new(&greetd, PollFlags::IN)];
+        // Once greetd is gone `ended` does the rest
+        if !matches!(rustix::event::poll(&mut polls, Some(&LOOK_AGAIN)), Ok(0)) {
+            return Ok(());
+        }
+        come = watch.has_come();
     }
-    match next_terminal::is_waiting(terminal, config) {
-        Ok(false) => return Ok(()),
-        Ok(true) => {}
+    match come {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
         Err(error) => {
             tracing::warn!("can't tell whether there is a login screen: {error}");
             return Ok(());
         }
     }
-    // greetd may take long to end
-    login1::show_locked_session(&from).map_err(|e| Error::Logind(e.to_string()))?;
+    // greetd may take long to end. Whoever went to another terminal by themselves stays there
+    if watch.is_seen().unwrap_or(true) {
+        login1::show_locked_session(&from).map_err(|e| Error::Logind(e.to_string()))?;
+    }
     Err(Error::NoLoginScreen)
 }
 
