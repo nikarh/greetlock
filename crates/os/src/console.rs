@@ -1,7 +1,7 @@
 //! The text console, and the virtual terminals.
 
 use std::fs::File;
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -60,6 +60,38 @@ pub fn show_again(mark: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
+}
+
+/// Booted with `quiet`, the kernel only puts its console on the displays once something is written there, and then clears
+/// them. This has it done now, when somebody draws whom it doesn't disturb. `terminal` has to be the one on the screen, in
+/// text mode, and not block. Whether there was anything to do.
+pub fn take_over(mut terminal: &File, patience: Duration) -> io::Result<bool> {
+    // The first is there from the start, the second only once the console is on it
+    if !Path::new("/sys/class/graphics/fb0").exists() || is_on_displays()?.is_some() {
+        return Ok(false);
+    }
+    // Something that can be seen, and gone again with the cursor where it was
+    terminal.write_all(b"\x1b7.\x1b8 \x1b8")?;
+    let deadline = Instant::now() + patience;
+    while is_on_displays()? != Some(true) {
+        if Instant::now() > deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Ok(true)
+}
+
+/// `None` if the kernel hasn't got a console for them yet. If it has one, somebody may have detached it.
+fn is_on_displays() -> io::Result<Option<bool>> {
+    for console in std::fs::read_dir("/sys/class/vtconsole")? {
+        let console = console?.path();
+        if std::fs::read_to_string(console.join("name"))?.contains("frame buffer") {
+            let attached = std::fs::read_to_string(console.join("bind"))?;
+            return Ok(Some(attached.trim() == "1"));
+        }
+    }
+    Ok(None)
 }
 
 /// The name of the virtual terminal on the screen, such as "tty1".

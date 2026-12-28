@@ -11,13 +11,14 @@
 
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use greetlock_display::Shown;
 use greetlock_os::console;
+use rustix::fs::OFlags;
 
 /// Of `greetlock-handover.socket`, which only the user of the login screen can connect to.
 const SOCKET: &str = "/run/greetlock-handover.sock";
@@ -30,6 +31,8 @@ const MARK: &str = "console";
 const KEPT: u8 = b'K';
 /// The login screen doesn't wait longer than this. The console is better than no session.
 const PATIENCE: Duration = Duration::from_millis(500);
+/// Less than that. The kernel needs a few milliseconds.
+const TAKE_OVER: Duration = Duration::from_millis(200);
 /// A session that draws nothing by then may be one that writes, and that has to be seen.
 const LONGEST: Duration = Duration::from_secs(10);
 /// How often to look whether the session draws: the kernel tells nobody.
@@ -99,8 +102,13 @@ pub fn serve() -> io::Result<()> {
     let screen = std::fs::File::options()
         .read(true)
         .write(true)
+        .custom_flags(OFlags::NONBLOCK.bits().cast_signed())
         .open("/dev/tty0")?;
     console::hide_text(&screen, &folder.join(MARK))?;
+    // Or the first line that the session writes would clear the screen
+    if let Err(error) = console::take_over(&screen, TAKE_OVER) {
+        tracing::warn!("the console may show when the session writes something: {error}");
+    }
     std::fs::write(folder.join(KEEPS), "")?;
     greeter.write_all(&[KEPT])?;
     drop(greeter);

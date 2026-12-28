@@ -185,7 +185,9 @@ screen connects to its socket when somebody has typed a password, so that it has
    on all displays it goes on. Otherwise there is no picture to keep, and the console comes.
 2. The service sets the terminal to text mode while the login screen is still the DRM master. For that moment it tells the
    kernel that there is no console on the displays (`drm_kms_helper.fbdev_emulation`). When logind and greetd set text mode
-   afterwards, nothing changes any more.
+   afterwards, nothing changes any more. After a boot with `quiet` the kernel may not have put its console on the displays
+   at all yet, and would with the first line that the session writes. So the service writes one character and deletes it
+   again, for that to be over while nobody sees it.
 3. It has the graphics cards open, only to look. It ends with the first picture of the session's compositor: the terminal
    is in graphics mode again, and another framebuffer is on a display. The kernel has no event for that, so it looks 50
    times a second.

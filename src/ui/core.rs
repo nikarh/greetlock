@@ -33,7 +33,7 @@ use crate::users::{self, Session, User};
 /// How long the first frame may wait for images before it comes without them.
 pub const IMAGES_TIMEOUT: Duration = Duration::from_secs(1);
 /// For the last picture of the login screen. A display is only slower than this if something is wrong with it.
-pub const LAST_TIMEOUT: Duration = Duration::from_millis(100);
+pub const LAST_TIMEOUT: Duration = Duration::from_millis(500);
 
 pub enum Message {
     Image(Decoded),
@@ -396,10 +396,10 @@ impl Core {
     /// Keeps that picture on the screen. If it isn't there, the one before it may show how much was typed, and then the
     /// console comes as if there was no service.
     pub fn hand_over(&mut self, last_is_shown: bool) {
-        if let Some(handover) = self.handover.take()
-            && last_is_shown
-        {
-            handover.keep();
+        match self.handover.take() {
+            Some(handover) if last_is_shown => handover.keep(),
+            Some(_) => tracing::warn!("the console shows: the last picture isn't on all displays"),
+            None => {}
         }
     }
 

@@ -61,7 +61,7 @@ def run_group(name, compositor, selected, attach=None):
                 where = traceback.extract_tb(error.__traceback__)
                 line = next((f.lineno for f in reversed(where) if f.filename.endswith("tests.py")), "?")
                 lines.append(f"FAIL  {test.__name__} ({time.monotonic() - started:.1f} s) tests.py:{line}: {error}")
-                log = vm.root("journalctl -n 12 --no-pager -t greetlock -o cat | cut -c1-200; "
+                log = vm.root("journalctl -n 12 --no-pager -t greetlock -t greetlock-handover -o cat | cut -c1-200; "
                               "tail -n 6 /tmp/greeter.log | cut -c1-200", check=False)
                 for text in log.splitlines():
                     lines.append(f"      | {text}")
