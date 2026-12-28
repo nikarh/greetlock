@@ -1,6 +1,7 @@
 """A desktop in a VM: greetd starts a compositor for a user, with a magenta background that no lock screen may let
 through, and the agent that runs commands in the session."""
 
+import contextlib
 import json
 import shlex
 import subprocess
@@ -53,6 +54,7 @@ hl.config({{
     misc = {{
         disable_hyprland_logo = true,
         disable_splash_rendering = true,
+        disable_watchdog_warning = true,
         allow_session_lock_restore = true,
     }},
     ecosystem = {{ no_update_news = true, no_donation_nag = true }},
@@ -92,6 +94,23 @@ GREETERS = {
 }
 
 
+# QEMU's monitor has 75 pictures a second, and each is drawn without a GPU: most of what a machine computes. This makes it
+# the same one with 30, by a slower clock of the pixels. The driver only looks at that when it starts
+SLOWER = """import os
+from pathlib import Path
+edid = bytearray(Path("/sys/class/drm/card0-Virtual-1/edid").read_bytes())
+edid[54:56] = (int.from_bytes(edid[54:56], "little") * 30 // 75).to_bytes(2, "little")
+edid[127] = -sum(edid[:127]) % 256
+os.makedirs("/usr/lib/firmware/edid", exist_ok=True)
+Path("/usr/lib/firmware/edid/slower.bin").write_bytes(edid)
+Path("/sys/module/drm/parameters/edid_firmware").write_text("edid/slower.bin")
+driver = Path("/sys/bus/virtio/drivers/virtio_gpu")
+for card in [path.name for path in driver.glob("virtio*")]:
+    (driver / "unbind").write_text(card)
+    (driver / "bind").write_text(card)
+"""
+
+
 def install(vm, binary):
     """greetlock as its package would install it."""
     vm.put(binary, "/usr/bin/greetlock")
@@ -111,11 +130,14 @@ def install(vm, binary):
     vm.put(HERE / "agent.py", "/opt/e2e/agent.py", "644")
     vm.write(START, START_SCRIPT, "755")
     vm.write("/opt/e2e/niri-in-sway.conf", NIRI_IN_SWAY)
-    # Otherwise three wrong passwords lock the account for ten minutes
-    vm.write("/etc/security/faillock.conf", "deny = 0\n")
+    # Otherwise three wrong passwords lock the account for ten minutes, and there are two seconds after each
+    vm.write("/etc/security/faillock.conf", "deny = 0\nnodelay\n")
+    vm.root("sed -i '/^auth.*pam_unix.so/ s/$/ nodelay/' /etc/pam.d/system-auth && grep -q 'pam_unix.so.* nodelay' /etc/pam.d/system-auth")
     vm.root("faillock --user alice --reset; faillock --user bob --reset")
     vm.root("systemd-tmpfiles --create greetlock.conf; systemctl daemon-reload; systemctl restart polkit; "
             "systemctl enable --now greetlock-handover.socket")
+    vm.write("/opt/e2e/slower.py", SLOWER)
+    vm.root("python3 -I /opt/e2e/slower.py")
     # For half a minute it would ask for the rules of a wireless network that isn't there, and everybody hears each time
     vm.root("modprobe -r cfg80211")
 
@@ -279,6 +301,19 @@ user = "{self.user}"
         """The processes of a user's greetlock: [supervisor, lock screen, PAM]"""
         return [int(pid) for pid in self.vm.root(f"pgrep -u {self.user} -x {name}", check=False).split()]
 
+    @contextlib.contextmanager
+    def relocked(self):
+        """Waits until another lock screen has the keyboard: it looks like the one before, but what is typed too early is
+        lost."""
+        locked = "$(journalctl -b -t greetlock -o cat | grep -c ' locked$')"
+        before = int(self.vm.root(f"echo {locked}"))
+        yield
+        self.vm.wait_for(f"test {locked} -gt {before}", 15)
+
+    def crash(self, signal="KILL"):
+        with self.relocked():
+            self.vm.root(f"kill -{signal} {self.processes()[1]}")
+
     # The screen
 
     def wait_for_color(self, color, share=0.5, seconds=20):
@@ -291,7 +326,7 @@ user = "{self.user}"
             if time.monotonic() > deadline:
                 self.vm.png(self.vm.dir / "failed.png")
                 raise Failed(f"{otherwise}, see {self.vm.dir}/failed.png")
-            time.sleep(0.1)
+            time.sleep(0.03)
 
 
 __all__ = ["SCALE", "BACKGROUND", "COLORS", "COMPOSITORS", "FAILED", "GREETERS", "MAGENTA", "ROOT", "Reader", "USERS", "VM", "Desktop", "Failed", "install", "install_module"]

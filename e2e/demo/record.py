@@ -262,7 +262,7 @@ def is_field(screen):
 
 
 def machine(name):
-    return VM(f"demo-{name}", memory="3G", cpus=4, cards=CARDS)
+    return VM(f"demo-{name}", cpus=4, cards=CARDS)
 
 
 def desktop_of_alice(vm, theme="dusk"):
@@ -331,8 +331,7 @@ def switch(vm):
 
 
 def film_boot():
-    image = boot.prepare()
-    with VM("demo-boot", backing=image, disks=1, cpus=4, cards=CARDS) as vm:
+    with VM("demo-boot", start=boot.installed((("disks", 1), ("cpus", 4), ("cards", CARDS)))) as vm:
         # The splash is there already
         desktop.install(vm, boot.TARGET / "greetlock")
         dress(vm)
