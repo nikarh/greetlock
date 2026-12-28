@@ -29,11 +29,27 @@ WORK = STATE / "demo"
 FILMING = Path("/dev/shm") / f"greetlock-demo-{os.getpid()}"
 # The lowest hill of each wallpaper of art.py: the desktop of that user is there
 HILLS = {"alice": (0x1B, 0x18, 0x2F), "bob": (0x12, 0x28, 0x2A), "carol": (0x2F, 0x18, 0x22)}
+# With a virtio-gpu, or several threads, the software renderer of Mesa crashes as the fork draws the inherited picture
+CARDS = ("bochs-display",)
 # Where things are in the theme dusk, in parts of the screen
 PICTURE = (0.5, 0.75)
 FACES = [(0.392, 0.75), (0.5, 0.75), (0.608, 0.75)]
 
+# A sway that fades from the picture of the login screen to the desktop. The one of the distribution starts with a black
+# picture of its own. The README says so
+FORK = """
+grep -q nikarh /etc/pacman.conf || {
+    printf '[nikarh]\\nServer = https://github.com/nikarh/arch-repo/releases/download/repo-$arch\\n' >> /etc/pacman.conf
+    curl -fsSL https://raw.githubusercontent.com/nikarh/arch-repo/main/repo-signing.pub.asc | pacman-key --add -
+    pacman-key --lsign-key BA62FFDA500B760F
+}
+pacman -Sy
+pacman -Rdd --noconfirm sway
+pacman -S --noconfirm sway-nikarh-git
+"""
 SWAY = """
+inherited_frame_fade 600
+inherited_frame_timeout 2000
 default_border normal 0
 default_floating_border normal 0
 font pango:Inter Medium 10
@@ -111,7 +127,10 @@ class Film:
         path = FILMING / "film.ppm"
         self.vm.command("screendump", filename=str(path))
         at, data = time.monotonic() - self.started, path.read_bytes()
-        if data != self.last and data.startswith(b"P6\n1280 800\n"):
+        # Not left out: somebody at the display would see it, too
+        if not data.startswith(b"P6\n1280 800\n"):
+            raise Failed(f"another size after {at:.2f} s: {data[:15]}")
+        if data != self.last:
             self.queue.put((len(self.times), data))
             self.times.append(at)
             self.last = data
@@ -187,12 +206,13 @@ class Film:
 
 def dress(vm):
     """Fonts, wallpapers, pictures and windows, so that it looks like somebody's computer."""
+    vm.root(f"set -e; exec > /tmp/fork.log 2>&1; {FORK}", timeout=300)
     vm.root("pacman -Sy --noconfirm --needed inter-font ttf-jetbrains-mono > /dev/null 2>&1 && fc-cache", timeout=300)
     art = FILMING
     subprocess.run([sys.executable, HERE / "art.py", art], check=True)
     vm.put(HERE.parent / "agent.py", "/opt/e2e/agent.py", "644")
     vm.write("/opt/demo/start.sh", START, "755")
-    vm.write("/opt/demo/session.sh", f"#!/bin/sh\ncd\nexec {desktop.ENVIRONMENT} WLR_NO_HARDWARE_CURSORS=1 sway > /tmp/sway-$USER.log 2>&1\n", "755")
+    vm.write("/opt/demo/session.sh", f"#!/bin/sh\ncd\nexec {desktop.ENVIRONMENT} LP_NUM_THREADS=0 WLR_NO_HARDWARE_CURSORS=1 sway > /tmp/sway-$USER.log 2>&1\n", "755")
     vm.write("/opt/demo/sessions/sway.desktop", "[Desktop Entry]\nName=Sway\nExec=/opt/demo/session.sh\nDesktopNames=sway\n")
     for name, (file, text) in NOTES.items():
         vm.put(art / f"wallpaper-{name}.png", f"/opt/demo/wallpaper-{name}.png", "644")
@@ -242,7 +262,7 @@ def is_field(screen):
 
 
 def machine(name):
-    return VM(f"demo-{name}", memory="3G", cpus=4)
+    return VM(f"demo-{name}", memory="3G", cpus=4, cards=CARDS)
 
 
 def desktop_of_alice(vm, theme="dusk"):
@@ -312,7 +332,9 @@ def switch(vm):
 
 def film_boot():
     image = boot.prepare()
-    with VM("demo-boot", backing=image, disks=1, cpus=4) as vm:
+    with VM("demo-boot", backing=image, disks=1, cpus=4, cards=CARDS) as vm:
+        # The splash is there already
+        desktop.install(vm, boot.TARGET / "greetlock")
         dress(vm)
         vm.write("/etc/greetlock/config.toml", config("dusk"))
         start(vm)
