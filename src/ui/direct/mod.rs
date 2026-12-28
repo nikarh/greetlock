@@ -21,7 +21,7 @@ use rustix::event::{PollFd, PollFlags, Timespec};
 
 use self::cursor::Cursor;
 use self::input::Input;
-use super::core::{Auth, Core, IMAGES_TIMEOUT, Message, People};
+use super::core::{Auth, Core, IMAGES_TIMEOUT, LAST_TIMEOUT, Message, People};
 use super::{Error, Exit, Options};
 use crate::login1::{self, Turn};
 use crate::mailbox::{Inbox, Mailbox};
@@ -64,6 +64,55 @@ fn view(config: &Rc<Config>) -> impl FnMut(&OutputName) -> View {
         scene: Scene::new(config, Mode::Greeter, output),
         drawn: None,
         whole: false,
+    }
+}
+
+/// The login screen without what was typed, and without the pointer, which the desktop has somewhere else. Whether it
+/// is on all displays.
+fn draw_last(core: &mut Core, cards: &mut Cards<View>, painter: &mut Painter) -> bool {
+    let deadline = Instant::now() + LAST_TIMEOUT;
+    // As it is, and not on its way there
+    let mut new = view(&core.config);
+    for screen in cards.screens() {
+        screen.content = new(&screen.name);
+        screen.stale = true;
+    }
+    loop {
+        let now = Instant::now();
+        for card in &mut cards.cards {
+            for index in 0..card.screens.len() {
+                let Some(screen) = card.screens.get_mut(index).filter(|s| s.is_ready()) else {
+                    continue;
+                };
+                let mut tools = Tools {
+                    fonts: &mut core.fonts,
+                    images: &mut core.images,
+                    desktop: None,
+                    shaders: false,
+                    now,
+                };
+                let size = screen.size;
+                let ops = screen.content.scene.draw(&core.state, size, &mut tools);
+                if let Err(error) = card.show(index, ops, painter) {
+                    tracing::warn!("can't draw the last picture: {error}");
+                }
+            }
+        }
+        let on_all = cards.screens().all(|s| s.is_shown() && !s.stale);
+        let left = deadline.saturating_duration_since(now);
+        if on_all || left.is_zero() {
+            return on_all;
+        }
+        let mut polls: Vec<_> = cards
+            .fds()
+            .map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN))
+            .collect();
+        let left = Timespec::try_from(left).unwrap_or_default();
+        let _ = rustix::event::poll(&mut polls, Some(&left));
+        drop(polls);
+        for card in &mut cards.cards {
+            card.read();
+        }
     }
 }
 
@@ -134,6 +183,11 @@ impl Direct {
         let result = self.show();
         self.core.secret.clear();
         if result.is_ok() {
+            if self.active && matches!(result, Ok(Exit::Session)) {
+                self.core.forget_for_last();
+                let shown = draw_last(&mut self.core, &mut self.cards, &mut self.painter);
+                self.core.hand_over(shown);
+            }
             // Until the desktop draws
             self.cards.leave_pictures();
         }

@@ -502,6 +502,19 @@ impl App {
         Ok(())
     }
 
+    /// The next picture shows everything as it is, and nothing on its way there. The compositor gets it at once.
+    pub fn start_scenes_over(&mut self) {
+        for output in &mut self.outputs {
+            if let Some(view) = &mut output.view {
+                view.scene = Scene::new(&self.core.config, self.core.mode, &output.name);
+                view.dirty = true;
+                view.drawn = None;
+                view.waiting = false;
+                view.complete = Complete::No;
+            }
+        }
+    }
+
     /// Draws what changed, wherever the compositor is ready for it.
     pub fn render(&mut self, now: Instant, qh: &QueueHandle<Self>) -> Result<(), Error> {
         if std::mem::take(&mut self.core.stale) {

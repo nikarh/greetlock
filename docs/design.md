@@ -168,6 +168,42 @@ of its own before the login screen could draw into it. It is also less that runs
 Inside a compositor it is a Wayland client. `src/ui/core.rs` has what both have in common, and the lock screen too: who is
 selected, what was typed, what the answer was.
 
+### To the desktop
+
+greetd ends the login screen before it starts the session, and nobody draws in between. Three things would put the text
+console on the displays then:
+
+- The virtual terminal goes back to text mode, which logind does when the login screen is gone, and greetd once more. The
+  kernel draws its console at that moment, whoever is the DRM master.
+- Nobody has the graphics card open any more.
+- The login screen closes its framebuffer. It leaves it to the kernel instead (`DRM_IOCTL_MODE_CLOSEFB`, Linux 6.8).
+
+Only root can keep the first from happening, so there is a small service for it, `greetlock keep-picture`. The login
+screen connects to its socket when somebody has typed a password, so that it has started by the time that is checked:
+
+1. After the right password the login screen draws once more, without a trace of what was typed. Only when that picture is
+   on all displays it goes on. Otherwise there is no picture to keep, and the console comes.
+2. The service sets the terminal to text mode while the login screen is still the DRM master. For that moment it tells the
+   kernel that there is no console on the displays (`drm_kms_helper.fbdev_emulation`). When logind and greetd set text mode
+   afterwards, nothing changes any more. After a boot with `quiet` the kernel may not have put its console on the displays
+   at all yet, and would with the first line that the session writes. So the service writes one character and deletes it
+   again, for that to be over while nobody sees it.
+3. It has the graphics cards open, only to look. It ends with the first picture of the session's compositor: the terminal
+   is in graphics mode again, and another framebuffer is on a display. The kernel has no event for that, so it looks 50
+   times a second.
+
+The service never has a password, a keyboard or the DRM master, and doesn't draw. It does something only for the user of
+the login screen, and only on the terminal on the screen while that belongs to them.
+
+**No way ends with a picture that stays.** When the service ends, however it does, the kernel has its console back. It
+ends when somebody switches to another terminal, and after 10 seconds in which the session drew nothing, as it may be one
+that writes. If the session ends before that, the next login screen takes over from the picture of the last one, and
+nothing else is seen in between. Without the service, or if it doesn't answer within half a second, the login goes on with
+the console in between.
+
+From the desktop back to the login screen the console is there for a moment: logind sets text mode as soon as the
+compositor is gone, and nobody can know that before.
+
 ## Users
 
 A user's password goes to a process of that user, or to the login screen, never to the lock screen of somebody else. So
@@ -274,7 +310,7 @@ The binary is the package at the root: the processes, the lock and the users. Be
 
 | Crate | What it does | `unsafe` |
 | --- | --- | --- |
-| `os` | Forking, closed memory, shared memory, accounts, local time, keyboards and the console for the splash, libraries that are loaded | yes |
+| `os` | Forking, closed memory, shared memory, accounts, local time, keyboards, the text console, libraries that are loaded | yes |
 | `secret` | The memory for typed passwords | yes |
 | `pam` | One conversation with PAM | yes |
 | `fontconfig` | Finding a font file | yes |
@@ -284,7 +320,7 @@ The binary is the package at the root: the processes, the lock and the users. Be
 | `keys` | What the keys of a keyboard mean, over xkbcommon | forbidden |
 | `bus` | Calls and signals on the system bus, over libdbus | forbidden |
 | `bench` | What the benchmarks share, only built for them | forbidden |
-| `display` | Drawing on the displays without a compositor, and finding them | forbidden |
+| `display` | Drawing on the displays without a compositor, finding them, and what is on them | forbidden |
 | `splash` | The boot splash, a program of its own: [boot-splash.md](boot-splash.md) | forbidden |
 
 Each crate with `unsafe` can be read by itself: what it offers is safe to call, whatever the caller does. Everything that

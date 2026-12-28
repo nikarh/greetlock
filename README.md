@@ -60,6 +60,7 @@ libdbus, libinput, PAM, udev, Wayland and libxkbcommon. The binary goes to `/usr
 | `greetlock.tmpfiles` | `/usr/lib/tmpfiles.d/greetlock.conf` | remembering the last user and session, and the compiled shaders of the login screen |
 | `greeter/` | `/usr/share/greetlock/greeter/` | only for a login screen in a compositor, see below |
 | `themes/` | `/usr/share/greetlock/themes/` | only to copy one from, see [Themes](#themes) |
+| `greetlock-handover.socket`, `greetlock-handover@.service` | `/usr/lib/systemd/system/` | no text console between the login screen and the desktop |
 | `greetlock-greeter@.service` | `/usr/lib/systemd/system/` | switching the user |
 | `greetlock.rules` | `/usr/share/polkit-1/rules.d/50-greetlock.rules` | switching the user |
 
@@ -85,6 +86,11 @@ user = "greeter"
 
 It draws straight on the displays, in the resolution that they have already, and gets them from logind. The keyboard has
 the layout of `[splash]` in the config, or else of `XKB_DEFAULT_LAYOUT`, or else of the console.
+
+Without more, the text console is on the screen from there until the desktop's compositor starts. With
+`systemctl enable --now greetlock-handover.socket` the login screen's last picture stays instead, without what was typed,
+until the compositor draws. Most of them start with a black picture, which is then all that is left. It needs Linux 6.8. If
+greetd runs the login screen as somebody else than `greeter`, that name also has to be the `SocketUser=` of the unit.
 
 It can also run inside a compositor, for example to arrange several displays. The screen is black for a moment then, while
 the compositor starts:

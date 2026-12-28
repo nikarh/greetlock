@@ -24,6 +24,7 @@ use super::{Exit, Progress};
 use crate::auth::greetd::{Greetd, Login};
 use crate::auth::pam::Pam;
 use crate::auth::{Event, fingerprint};
+use crate::handover::{self, Handover};
 use crate::login1::{self, Presence, Sleep};
 use crate::mailbox::Mailbox;
 use crate::splash::Splash;
@@ -31,6 +32,8 @@ use crate::users::{self, Session, User};
 
 /// How long the first frame may wait for images before it comes without them.
 pub const IMAGES_TIMEOUT: Duration = Duration::from_secs(1);
+/// For the last picture of the login screen. A display is only slower than this if something is wrong with it.
+pub const LAST_TIMEOUT: Duration = Duration::from_millis(500);
 
 pub enum Message {
     Image(Decoded),
@@ -135,6 +138,24 @@ impl People {
     }
 }
 
+/// What the login screen finds on the displays.
+enum Before {
+    Splash(Splash),
+    /// The last picture of the login screen before this one, whose session ended without drawing anything
+    LoginScreen,
+    Other,
+}
+
+impl Before {
+    fn find() -> Self {
+        match Splash::find() {
+            Some(splash) => Self::Splash(splash),
+            None if handover::is_kept() => Self::LoginScreen,
+            None => Self::Other,
+        }
+    }
+}
+
 pub struct Core {
     pub mode: Mode,
     pub config: Rc<Config>,
@@ -165,7 +186,9 @@ pub struct Core {
     pub locked_at: Option<Instant>,
     pub said_shown: bool,
     stages: Stages,
-    splash: Option<Splash>,
+    before: Before,
+    /// Once somebody has typed a password on the login screen
+    handover: Option<Handover>,
     fail_until: Option<Instant>,
     /// What the fingerprint reader says
     reader: String,
@@ -241,7 +264,11 @@ impl Core {
             locked_at: None,
             said_shown: false,
             stages,
-            splash: (mode == Mode::Greeter).then(Splash::find).flatten(),
+            before: match mode {
+                Mode::Greeter => Before::find(),
+                Mode::Lock | Mode::Splash => Before::Other,
+            },
+            handover: None,
             fail_until: None,
             reader: String::new(),
             next_clock: None,
@@ -358,10 +385,28 @@ impl Core {
         }
     }
 
+    /// For the last picture of the login screen, which stays there until the session draws.
+    pub fn forget_for_last(&mut self) {
+        self.secret.clear();
+        self.state.field.typed = 0;
+        self.state.field.strokes = 0;
+        self.state.field.shown = None;
+    }
+
+    /// Keeps that picture on the screen. If it isn't there, the one before it may show how much was typed, and then the
+    /// console comes as if there was no service.
+    pub fn hand_over(&mut self, last_is_shown: bool) {
+        match self.handover.take() {
+            Some(handover) if last_is_shown => handover.keep(),
+            Some(_) => tracing::warn!("the console shows: the last picture isn't on all displays"),
+            None => {}
+        }
+    }
+
     /// It is on the screen completely.
     pub fn say_shown(&mut self) {
         self.said_shown = true;
-        if let Some(splash) = &self.splash {
+        if let Before::Splash(splash) = &self.before {
             splash.end();
         }
         (self.progress)(Progress::Shown);
@@ -630,7 +675,8 @@ impl Core {
         let animation = match self.mode {
             Mode::Lock if self.fade == Fade::None => return 1.0,
             // The same picture is there already, or was until a moment ago on the lock screen
-            Mode::Greeter if self.splash.is_some() || self.people.from.is_some() => return 1.0,
+            Mode::Greeter if self.people.from.is_some() => return 1.0,
+            Mode::Greeter if !matches!(self.before, Before::Other) => return 1.0,
             Mode::Lock => self.config.animation.fade_in,
             Mode::Greeter | Mode::Splash => self.config.animation.greeter_fade_in,
         };
@@ -1045,6 +1091,8 @@ impl Core {
         let answered = match &self.auth {
             Auth::Pam(pam) => pam.answer(&self.secret),
             Auth::Greetd(greetd) => {
+                // Ready by the time that the password is checked
+                self.handover = self.handover.take().or_else(Handover::prepare);
                 let secret = self.secret.take();
                 if self.people.asked {
                     greetd.answer(secret);
@@ -1105,7 +1153,7 @@ impl Core {
             Event::Success if self.is_lock() => self.unlock(),
             Event::Success => {
                 self.remember();
-                self.exit = Some(Exit::Done);
+                self.exit = Some(Exit::Session);
             }
             Event::Switched => {
                 self.remember();

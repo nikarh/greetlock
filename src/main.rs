@@ -4,6 +4,7 @@
 
 mod auth;
 mod greetd_config;
+mod handover;
 mod keymap;
 mod login1;
 use greetlock_os::mailbox;
@@ -102,6 +103,7 @@ fn run() -> Result<(), Error> {
         })?
         .unwrap_or_else(|| config::PATH.into());
     let foreground = arguments.contains("--foreground");
+    let end = arguments.contains("--end");
     let command = arguments.subcommand()?;
     let rest = arguments.finish();
     let mut rest = rest.iter().map(PathBuf::from);
@@ -142,6 +144,9 @@ fn run() -> Result<(), Error> {
             greetd_config::started(&config);
             Ok(())
         }
+        // For greetlock-handover@.service
+        Some("keep-picture") if end => Ok(handover::end()?),
+        Some("keep-picture") => Ok(handover::serve()?),
         Some(other) => Err(Error::Arguments(format!("there is no command {other:?}"))),
     }
 }
