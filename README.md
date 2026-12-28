@@ -84,7 +84,8 @@ command = "greetlock greeter"
 user = "greeter"
 ```
 
-It draws straight on the displays, in the resolution that they have already, and gets them from logind. The keyboard has
+It draws straight on the displays, in the mode of `video=` on the kernel's command line or else the one that they
+have already, and gets them from logind. The keyboard has
 the layout of `[splash]` in the config, or else of `XKB_DEFAULT_LAYOUT`, or else of the console.
 
 Without more, the text console is on the screen from there until the desktop's compositor starts. With

@@ -160,6 +160,10 @@ The login screen has the same background from the same config and draws in the s
 splash is the first one of the login screen without its widgets. The display is set up once, by the first picture of the
 splash, and never again until somebody logs in.
 
+A compositor behind the splash may set another refresh rate than the display's preferred one, and the display is black
+while it changes. To have the splash draw in that mode from the start, name it on the kernel's command line, such as
+`video=DP-1:2560x1440@165`. That mode comes before any other, as with Plymouth.
+
 A login screen inside a compositor doesn't have that: compositors start with a black picture. `handover = false` under
 `[splash]` ends the splash before greetd starts, for a login screen that needs the card for itself.
 
