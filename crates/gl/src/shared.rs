@@ -320,7 +320,7 @@ impl Gl {
 mod tests {
     use super::*;
     use glow::HasContext;
-    use greetlock_bench::{Copies, Locks, Output, Stub};
+    use greetlock_bench::{Copies, Flips, Locks, Output, Stub};
 
     const SIZE: (u32, u32) = (640, 480);
 
@@ -357,7 +357,8 @@ mod tests {
             millimeters: (100, 100),
             scale: 1.0,
         };
-        let (_stub, connection) = Stub::start(&[output], "", Locks::Never, Copies::Good);
+        let (_stub, connection) =
+            Stub::start(&[output], "", Locks::Never, Copies::Good, Flips::Good);
         let Ok(mut gl) = Gl::new(&connection) else {
             return;
         };
