@@ -34,6 +34,7 @@ SECONDS = {
     "the_bar_knows_the_last_boot": 42,
     "only_pictures_are_copied_and_only_for_root": 4,
     "somebody_else_has_the_address": 4,
+    "a_shader_has_a_still_picture": 17,
     "a_crowd_does_not_hold_up_the_login_screen": 4,
     "the_log_is_only_the_systems": 4,
     "a_shown_passphrase_is_forgotten": 9,
@@ -337,6 +338,42 @@ def nothing_flickers_until_the_login_screen(vm, film):
     kernel = vm.root("dmesg")
     assert kernel.count("enabling [CRTC") == 1, "the screen was set up again"
     assert "disabling [CRTC" not in kernel, "the screen was turned off"
+
+
+@test()
+def a_shader_has_a_still_picture(vm, film):
+    """Drawn when the image is built, for the splash and for the login screen, which both draw without a GPU."""
+    vm.write("/etc/greetlock/config.toml", config("aurora"))
+    encrypt(vm, [PASSWORD])
+    build_image(vm)
+    stills = "/var/lib/greetlock-splash/stills"
+    assert vm.root(f"stat -c %a:%U {stills} {stills}/*.png").split() == ["755:root", "644:root"]
+    first = vm.root(f"stat -c %i:%Y {stills}/*.png")
+    # It stays if nothing can draw, and what crashes there doesn't take the image with it
+    vm.root("mv /dev/dri /dev/dri-away; greetlock splash-image /root/image; mv /dev/dri-away /dev/dri")
+    assert vm.root(f"stat -c %i:%Y {stills}/*.png") == first, "it was drawn again"
+    assert vm.root(f"cmp {stills}/*.png /root/image{stills}/*.png && echo same") == "same"
+
+    def places(screen):
+        return [screen.at(x / 100, y / 100) for x in (3, 20, 97) for y in range(20, 85, 3)]
+
+    def is_aurora(screen):
+        """The lights are at the top on the right, where the colors of the theme are violet. The hills are darker."""
+        light, hill = screen.at(0.98, 0.45), screen.at(0.75, 0.77)
+        return light[1] > 1.3 * light[0] and light[1] > 2 * hill[1]
+
+    film.restart()
+    film.question(lambda s: is_aurora(s) and s.at(0.45, 0.89) != s.at(0.40, 0.89))
+    vm.png(vm.dir / "aurora-splash.png")
+    film.during(1)
+    vm.type(PASSWORD)
+    vm.press("ret")
+    handed_over(vm)
+    film.during(2)
+    vm.png(vm.dir / "aurora-login.png")
+    pictures = film.after(is_aurora)
+    seen = {tuple(places(screen)) for screen in pictures}
+    assert len(pictures) > 1 and len(seen) == 1, f"{len(seen)} backgrounds in {len(pictures)} pictures"
 
 
 @test()

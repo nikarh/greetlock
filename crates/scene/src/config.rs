@@ -8,6 +8,7 @@ use std::marker::PhantomData;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
+use crate::manifest::STILLS;
 use greetlock_render::Shader;
 use serde::de::{self, IntoDeserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -594,6 +595,40 @@ impl Background {
         let name = self.shader.as_deref()?;
         let known = SHADERS.iter().any(|(known, _)| *known == name);
         (!known).then_some(name)
+    }
+
+    /// Where the still picture of the shader is kept, if the config names none. Another shader has another file, also under
+    /// the same name.
+    #[must_use]
+    pub fn still(&self) -> Option<PathBuf> {
+        if self.path.is_some() {
+            return None;
+        }
+        // FNV-1a, which stays the same with every version of Rust
+        let hash = self
+            .shader()?
+            .source
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+            });
+        Some(Path::new(STILLS).join(format!("{hash:016x}.png")))
+    }
+
+    /// How many pixels of a display are drawn.
+    #[must_use]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )] // Displays have some thousand
+    pub fn part_of(&self, (width, height): (u32, u32)) -> (u32, u32) {
+        let part = |x: u32| {
+            (x as f32 * self.resolution.clamp(0.05, 1.0))
+                .round()
+                .max(1.0) as u32
+        };
+        (part(width), part(height))
     }
 
     /// Something to show where there is no GPU for the shader. Otherwise that is what is behind it.

@@ -383,6 +383,8 @@ def stills(vm):
     time.sleep(1)
     vm.png(out / "aurora.png")
     vm.write("/etc/greetlock/config.toml", config("aurora"))
+    # As a machine with the boot splash has it
+    vm.root("greetlock splash-image /root/image")
     start(vm)
     time.sleep(4)
     vm.png(out / "login.png")

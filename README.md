@@ -255,9 +255,9 @@ click on the picture shows everybody side by side, with a mark on who is logged 
 screen, scroll with the wheel, the keys or the arrows at the ends. The login screen starts with them, and has buttons to
 suspend, restart and turn off.
 
-- `aurora`, the default: an aurora over a lake, which moves while the machine is plugged in. Without a GPU, as on the
-  boot splash and on a login screen without a compositor, there is a still picture in the same colors. `"default"` is another
-  name for it.
+- `aurora`, the default: an aurora over a lake, which moves while the machine is plugged in. The boot splash
+  and a login screen without a compositor show a [still picture](#backgrounds-that-move) of it. `"default"` is another name
+  for it.
 - `dusk`: the colors of an evening sky.
 
 | `aurora` | `dusk`, with more users than fit |
@@ -290,9 +290,11 @@ the other inputs don't exist. Shaders there have licenses of their own.
 
 - On the battery it slowly comes to rest and stays as it is, and gets going again from there once the machine is plugged
   in. A display that is off costs nothing either.
-- It needs the GPU. The boot splash and the login screen without a compositor draw without one. There, and if the shader
-  doesn't work, `path` or `color` and `glow` of the same background are shown, or else what is behind it: the
-  background of the theme.
+- It needs the GPU. The boot splash and the login screen without a compositor draw without one, and show the shader's first
+  picture. greetlock draws that one while the initramfs with the boot splash is built, with the GPU or else with Mesa's
+  software renderer, and keeps it in `/var/lib/greetlock-splash/stills`. A `path` of the same background is shown instead.
+- Without that picture (no boot splash is installed, or the shader doesn't work) there are the background's `color` and
+  `glow`, or else what is behind it: the background of the theme.
 - A shader that is too much for the GPU also makes typing slow. Try a new one with `fps` and `resolution` in mind, and
   only take files that you trust: the file, and the folder it is in, should belong to root.
 

@@ -11,6 +11,7 @@ mod next_terminal;
 use greetlock_os::mailbox;
 mod splash;
 mod splash_image;
+mod stills;
 mod supervisor;
 mod ttc;
 mod ui;
@@ -60,6 +61,8 @@ enum Error {
     GreetdConfig(#[from] greetd_config::Error),
     #[error(transparent)]
     SplashImage(#[from] splash_image::Error),
+    #[error(transparent)]
+    Drawing(#[from] greetlock_render::Error),
     #[error("{0}")]
     Io(#[from] std::io::Error),
 }
@@ -106,18 +109,21 @@ fn run() -> Result<(), Error> {
         .unwrap_or_else(|| config::PATH.into());
     let foreground = arguments.contains("--foreground");
     let end = arguments.contains("--end");
+    let cached = arguments.contains("--no-drawing");
     let command = arguments.subcommand()?;
     let rest = arguments.finish();
     let mut rest = rest.iter().map(PathBuf::from);
     let first = rest.next();
     let second = rest.next();
+    let third = rest.next();
     let command = command.as_deref();
     let takes = match command {
         Some("check" | "splash-image" | "greetd-started" | "greetd-ended") => 1,
         Some("greetd-config") => 2,
+        Some("still") => 3,
         _ => 0,
     };
-    let given = [&first, &second].into_iter().flatten().count() + rest.count();
+    let given = [&first, &second, &third].into_iter().flatten().count() + rest.count();
     if given > takes {
         return Err(Error::Arguments("too many arguments".into()));
     }
@@ -128,9 +134,19 @@ fn run() -> Result<(), Error> {
         Some("greeter") => greeter(&file),
         Some("check") => check(&first.unwrap_or(file)),
         Some("splash-image") => match first {
-            Some(directory) => Ok(splash_image::write(&file, &directory)?),
+            Some(directory) => Ok(splash_image::write(&file, &directory, !cached)?),
             None => Err(Error::Arguments("the directory is missing".into())),
         },
+        // For splash-image, which runs this
+        Some("still") => {
+            let number = |text: Option<PathBuf>| text.and_then(|t| t.to_str()?.parse().ok());
+            match (first, number(second), number(third)) {
+                (Some(shader), Some(width), Some(height)) => {
+                    Ok(stills::draw(&shader.to_string_lossy(), (width, height))?)
+                }
+                _ => Err(Error::Arguments("a shader and a size are missing".into())),
+            }
+        }
         // For greetlock-greeter@.service
         Some("greetd-config") => match (first, second) {
             (Some(instance), Some(output)) => {

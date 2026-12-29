@@ -15,8 +15,8 @@ fade_out = { ms = 250 }
 greeter_fade_in = { ms = 600 }
 stages = { ms = 320, curve = [0.3, 0.7, 0.2, 1.0] }
 
-# The aurora. It stands still on the battery. The color and the glow are for where there is no GPU: the boot splash,
-# and the login screen without a compositor
+# The aurora. It stands still on the battery. The color and the glow are for where nothing draws it, and
+# there is no still picture of it either
 
 [[background]]
 shader = "aurora"

@@ -262,6 +262,7 @@ const FUNCTIONS: &[&str] = &[
     "GetStringi",
     "GetUniformLocation",
     "LinkProgram",
+    "ReadPixels",
     "Scissor",
     "ShaderSource",
     "TexImage2D",
@@ -292,7 +293,7 @@ unsafe fn load(egl: &Egl) -> glow::Context {
     let find = |name: &str| {
         let wanted = name
             .strip_prefix("gl")
-            .is_some_and(|n| FUNCTIONS.contains(&n) || cfg!(test) && n == "ReadPixels");
+            .is_some_and(|n| FUNCTIONS.contains(&n));
         wanted.then(|| egl.get_proc_address(name)).flatten()
     };
     // SAFETY: the functions are those of the current context, for the thread that it is current on.
@@ -458,6 +459,65 @@ impl Gl {
             }
         }
         Ok(())
+    }
+
+    /// The first picture of a background, in memory.
+    pub fn still(&mut self, shader: &Rc<Shader>, size: (u32, u32)) -> Result<Pixels, Error> {
+        let most = self.max_texture;
+        if size.0.max(size.1) > most {
+            return Err(Error(format!("the GPU draws no more than {most} pixels")));
+        }
+        self.display.current(None)?;
+        let line = size.0 as usize * 4;
+        let mut data = vec![0; line * size.1 as usize];
+        if self.shader(shader).is_none() {
+            return Err(Error("the shader doesn't work".into()));
+        }
+        // SAFETY: the context is current, and there is room for all pixels.
+        unsafe {
+            let texture = self.new_texture(size, None)?;
+            let framebuffer = self
+                .gl
+                .create_framebuffer()
+                .map_err(|e| fail("framebuffer", e))?;
+            self.gl
+                .bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+            self.gl.framebuffer_texture_2d(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(texture),
+                0,
+            );
+            self.viewport(size);
+            // In full, so it draws on what is bound
+            self.draw_shader(size, shader, 0.0, 1.0)?;
+            self.gl.read_pixels(
+                0,
+                0,
+                size.0.cast_signed(),
+                size.1.cast_signed(),
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut data)),
+            );
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            self.gl.delete_framebuffer(framebuffer);
+            self.gl.delete_texture(texture);
+        }
+        // OpenGL starts at the bottom
+        let mut turned = Vec::with_capacity(data.len());
+        for row in data.chunks_exact(line).rev() {
+            turned.extend_from_slice(row);
+        }
+        for pixel in turned.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        Ok(Pixels {
+            width: size.0,
+            height: size.1,
+            data: turned,
+        })
     }
 
     /// Lets the GPU start with what was drawn, which `present` does too.

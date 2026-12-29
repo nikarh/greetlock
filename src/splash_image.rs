@@ -15,6 +15,7 @@ use greetlock_scene::config::{self, Config, Mode, Only, SCREENSHOT};
 use greetlock_scene::manifest::{self, Font, Manifest};
 
 use crate::keymap::{self, variable};
+use crate::stills;
 use crate::ttc;
 
 #[derive(Debug, thiserror::Error)]
@@ -140,17 +141,26 @@ fn read_picture(path: &str) -> io::Result<Vec<u8>> {
     Ok(content)
 }
 
-pub fn write(config_file: &Path, directory: &Path) -> Result<(), Error> {
+/// `draws`: also the still pictures that are missing, which can take a while.
+pub fn write(config_file: &Path, directory: &Path, draws: bool) -> Result<(), Error> {
     if directory.canonicalize().is_ok_and(|d| d == Path::new("/")) {
         return Err(Error::ThisSystem);
     }
     let image = Image(directory);
     // Without one it has the look it comes with, as everywhere
-    let config = if config_file.exists() {
+    let mut config = if config_file.exists() {
         Config::load(config_file)?
     } else {
         Config::built_in()
     };
+    let mut displays = Vec::new();
+    if let Ok(devices) = Devices::new() {
+        displays = greetlock_display::plugged(&devices, &config.general.scale);
+    }
+    if draws {
+        stills::make(&config, &displays);
+    }
+    stills::show(&mut config);
     // Parsed here, so that the splash needs no parser
     let file = |name: &str| format!("{}/{name}", manifest::DIRECTORY);
     image.write(&file("config"), &config.compile()?)?;
@@ -162,13 +172,10 @@ pub fn write(config_file: &Path, directory: &Path) -> Result<(), Error> {
         }
     }
 
-    let mut manifest = Manifest {
+    let manifest = Manifest {
         font: image.fonts(&config)?,
-        ..Manifest::default()
+        display: displays,
     };
-    if let Ok(devices) = Devices::new() {
-        manifest.display = greetlock_display::plugged(&devices, &config.general.scale);
-    }
     image.write(&file("manifest"), &manifest.compile()?)?;
 
     let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
