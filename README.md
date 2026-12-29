@@ -299,6 +299,8 @@ void mainImage(out vec4 color, in vec2 pixel) {
 One from there works if it is a single "Image" without channels (textures, sound, other passes). `iMouse` is always 0, and
 the other inputs don't exist. Shaders there have licenses of their own.
 
+- With `overlay = true` and a high `z` a shader is on top of the texts, and the alpha of its color says how much it hides.
+  `"crt"` is one for that: the lines and dark edges of an old screen, as in the theme `terminal`.
 - On the battery it slowly comes to rest and stays as it is, and gets going again from there once the machine is plugged
   in. A display that is off costs nothing either.
 - It needs the GPU. The boot splash and the login screen without a compositor draw without one, and show the shader's first
@@ -553,7 +555,7 @@ All but the background have `at = { anchor = "bottom", x = 0, y = "12%" }`: the 
 `previous-session`, `suspend`, `reboot`, `power-off`.
 
 - **background**: `color`, also a gradient, `glow = [{ x, y, size, color }]`, lights on it with places and sizes in percent, `path` (PNG, JPEG or WebP, or `"screenshot"` for the desktop), `blur = { passes, size, noise,
-  contrast, brightness, vibrancy, vibrancy_darkness }`. `shader`, `animate`, `fps`, `resolution` and `scene` are for one that
+  contrast, brightness, vibrancy, vibrancy_darkness }`. `shader`, `animate`, `fps`, `resolution`, `scene` and `overlay` are for one that
   [moves](#backgrounds-that-move).
 - **shape**: `width`, `height`, `color`, `radius` (or `"round"`), `border`, `border_color`, `shadow = { size, color, x, y }`, `blur`
   as of the background, for what is behind a color that lets it through. Without a GPU there is only the color.
@@ -564,7 +566,7 @@ All but the background have `at = { anchor = "bottom", x = 0, y = "12%" }`: the 
   in), `font`, `font_size`, `weight`, `color`, `shadow`.
 - **button**: `icon` (`power-off`, `reboot`, `suspend`, `submit`, `caps-lock`, `check`, `previous`, `next`, `lock`, `keyboard`) in a circle, `size`, `icon_color`,
   `color`, `hover_color`.
-- **label**: `text`, or `command = ["program", "argument"]` every `interval` seconds while somebody can see it (0: once), `font`, `size`, `weight`, `color`, `blocks` (digits, `:`, `.` and `-` out of the cells of a terminal, five lines high),
+- **label**: `text`, or `command = ["program", "argument"]` every `interval` seconds while somebody can see it (0: once), `font`, `size`, `weight`, `color`,
   `align`, `shadow`.
 - **bar**: `width`, `height`, `radius`, `color`, `done_color`. How far the boot or an update is, only on the splash.
 - **input**: `width`, `height`, `radius`, `border`, `color`, `border_color`, `check_color`, `fail_color`, `caps_color`,

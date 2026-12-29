@@ -38,9 +38,10 @@ const THEMES: [(&str, &str); 11] = [
 ];
 const AURORA: &str = include_str!("../../../dist/themes/aurora.toml");
 
-const SHADERS: [(&str, &str); 10] = [
+const SHADERS: [(&str, &str); 11] = [
     ("arcade", include_str!("../../../dist/shaders/arcade.frag")),
     ("aurora", include_str!("../../../dist/shaders/aurora.frag")),
+    ("crt", include_str!("../../../dist/shaders/crt.frag")),
     ("dunes", include_str!("../../../dist/shaders/dunes.frag")),
     ("glow", include_str!("../../../dist/shaders/glow.frag")),
     ("ink", include_str!("../../../dist/shaders/ink.frag")),
@@ -621,6 +622,8 @@ pub struct Background {
     pub resolution: f32,
     /// Instead of the one in `[general]`
     pub scene: Option<Scene>,
+    /// The shader is on top of what is behind it, and says with the alpha of its color how much of that it hides
+    pub overlay: bool,
     pub z: i32,
 }
 
@@ -649,6 +652,7 @@ impl Background {
         Some(Shader {
             name: name.clone(),
             source: source.ok()?,
+            overlay: self.overlay,
         })
     }
 
@@ -719,6 +723,7 @@ impl Default for Background {
             fps: 30.0,
             resolution: 1.0,
             scene: None,
+            overlay: false,
             z: -100,
         }
     }
@@ -1031,8 +1036,6 @@ pub struct Label {
     pub interval: u64,
     pub font: Option<String>,
     pub size: f32,
-    /// Digits out of blocks, five lines of this size high
-    pub blocks: bool,
     pub weight: u16,
     pub color: Color,
     pub align: Align,
@@ -1053,7 +1056,6 @@ impl Default for Label {
             interval: 0,
             font: None,
             size: 20.0,
-            blocks: false,
             weight: 400,
             color: Color::new(255, 255, 255, 255),
             align: Align::Center,
@@ -1397,7 +1399,7 @@ mod tests {
             }
             for background in &config.background {
                 assert!(
-                    background.has_still(),
+                    background.has_still() || background.overlay,
                     "nothing to show in {name} without a GPU"
                 );
                 assert_eq!(background.shader_file(), None, "a shader of {name}");

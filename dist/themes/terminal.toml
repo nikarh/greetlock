@@ -1,5 +1,5 @@
-# The theme "terminal" of greetlock: a phosphor screen. Everything is text of one size, in
-# the lines and columns of a terminal: a line is 25 high, and a character 12 wide.
+# The theme "terminal" of greetlock: a phosphor screen. All text but the clock has one
+# size, in the lines and columns of a terminal: a line is 25 high, and a character 12 wide.
 # To change more of it than a few things, copy it to /etc/greetlock/theme.toml and name that in
 # /etc/greetlock/config.toml: theme = "/etc/greetlock/theme.toml"
 #
@@ -25,6 +25,14 @@ glow = [
   { x = 30, y = 40, size = 60, color = "#0c3a2266" },
 ]
 
+# The glass in front of all of it: lines, and darker towards the edges
+
+[[background]]
+shader = "crt"
+overlay = true
+animate = "never"
+z = 1000
+
 [[label]]
 at = { anchor = "top-left", x = "6%", y = "9%" }
 text = "greetlock (tty1)"
@@ -33,22 +41,22 @@ weight = 500
 color = "#3fae72"
 
 [[label]]
-at = { anchor = "top-left", x = "6%", y = "9% + 50" }
+at = { anchor = "top-left", x = "6%", y = "9% + 44" }
 text = "{time:%H:%M}"
-size = 20
-weight = 500
+size = 128
+weight = 700
 color = "#8dffb8"
-blocks = true
+shadow = { size = 22, color = "#2bff8855" }
 
 [[label]]
-at = { anchor = "top-left", x = "6%", y = "9% + 200" }
+at = { anchor = "top-left", x = "6%", y = "9% + 214" }
 text = "{time:%A, %-d %B %Y}"
 size = 20
 weight = 500
 color = "#5fd991"
 
 [[label]]
-at = { anchor = "top-left", x = "6%", y = "9% + 250" }
+at = { anchor = "bottom-left", x = "6%", y = "9% + 25" }
 mode = ["lock", "greeter"]
 text = "login: {user}"
 size = 20
@@ -57,7 +65,7 @@ color = "#8dffb8"
 on_click = "next-user"
 
 [[label]]
-at = { anchor = "top-left", x = "6%", y = "9% + 275" }
+at = { anchor = "bottom-left", x = "6%", y = "9%" }
 when = "asking"
 text = "password:"
 size = 20
@@ -66,8 +74,8 @@ color = "#8dffb8"
 
 # Its text begins 7 after its edge
 [[input]]
-at = { anchor = "top-left", x = "6% + 113", y = "9% + 275" }
-width = "88% - 113"
+at = { anchor = "bottom-left", x = "6% + 113", y = "9%" }
+width = "60% - 113"
 height = 25
 radius = 0
 border = 0
@@ -89,7 +97,7 @@ fail_text = "_"
 switch_text = "Switch to {name}"
 
 [[label]]
-at = { anchor = "top-left", x = "6%", y = "9% + 300" }
+at = { anchor = "bottom-left", x = "6%", y = "9% - 25" }
 text = "{error|info|fingerprint}"
 size = 20
 weight = 500
@@ -107,7 +115,7 @@ color = "#3fae72"
 # The login screen
 
 [[label]]
-at = { anchor = "top-right", x = "6%", y = "9% + 25" }
+at = { anchor = "top-right", x = "6%", y = "9% + 50" }
 mode = "greeter"
 text = "{back}"
 size = 20
@@ -115,7 +123,7 @@ weight = 500
 color = "#3fae72"
 
 [[label]]
-at = { anchor = "bottom-left", x = "6%", y = "9% + 25" }
+at = { anchor = "top-right", x = "6%", y = "9% + 25" }
 mode = "greeter"
 text = "session: {session}"
 size = 20
@@ -124,7 +132,7 @@ color = "#5fd991"
 on_click = "next-session"
 
 [[label]]
-at = { anchor = "bottom-left", x = "6%", y = "9%" }
+at = { anchor = "bottom-right", x = "6% + 264", y = "9%" }
 mode = "greeter"
 text = "[power off]"
 size = 20
@@ -133,7 +141,7 @@ color = "#8dffb8"
 on_click = "power-off"
 
 [[label]]
-at = { anchor = "bottom-left", x = "6% + 156", y = "9%" }
+at = { anchor = "bottom-right", x = "6% + 132", y = "9%" }
 mode = "greeter"
 text = "[restart]"
 size = 20
@@ -142,7 +150,7 @@ color = "#8dffb8"
 on_click = "reboot"
 
 [[label]]
-at = { anchor = "bottom-left", x = "6% + 288", y = "9%" }
+at = { anchor = "bottom-right", x = "6%", y = "9%" }
 mode = "greeter"
 text = "[suspend]"
 size = 20
@@ -153,7 +161,7 @@ on_click = "suspend"
 # The boot: how far it is, in the place of the field while no password is asked for
 
 [[bar]]
-at = { anchor = "top-left", x = "6%", y = "9% + 275" }
+at = { anchor = "bottom-left", x = "6%", y = "9%" }
 width = 420
 height = 25
 radius = 0
@@ -161,7 +169,7 @@ color = "#8dffb822"
 done_color = "#8dffb8"
 
 [[label]]
-at = { anchor = "top-left", x = "6%", y = "9% + 325" }
+at = { anchor = "bottom-left", x = "6%", y = "9% - 25" }
 mode = "splash"
 text = "{step}"
 size = 20
@@ -169,7 +177,7 @@ weight = 500
 color = "#5fd991"
 
 [[label]]
-at = { anchor = "top-left", x = "6%", y = "9% + 350" }
+at = { anchor = "bottom-left", x = "6%", y = "9% + 25" }
 mode = "splash"
 text = "{left}"
 size = 20
@@ -177,7 +185,7 @@ weight = 500
 color = "#5fd991"
 
 [[label]]
-at = { anchor = "top-left", x = "6%", y = "9% + 400" }
+at = { anchor = "top-left", x = "6%", y = "9% + 264" }
 mode = "splash"
 text = "{failures}"
 size = 20

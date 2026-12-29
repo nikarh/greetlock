@@ -8,7 +8,6 @@
     clippy::cast_sign_loss
 )]
 
-mod blocks;
 mod field;
 mod motion;
 mod people;
@@ -543,7 +542,7 @@ impl Backdrop {
                 return;
             }
         }
-        if widget.has_still() {
+        if widget.has_still() && !widget.overlay {
             background(widget, &self.colors, frame);
         }
         if !frame.tools.shaders {
@@ -798,13 +797,6 @@ fn label(label: &Label, index: usize, cached: &mut Cached, frame: &mut Frame) ->
         return None;
     }
     let scale = frame.size.scale;
-    if label.blocks {
-        let text = text.trim();
-        let (width, height) = blocks::size(text, label.size * scale);
-        let rect = place(label.at, width, height, frame.size);
-        blocks::draw(text, label.size * scale, label.color, rect, frame.ops);
-        return label.on_click.map(|action| Click(rect, action));
-    }
     let style = Style {
         family: label.font.as_ref().unwrap_or(&frame.config.general.font),
         weight: label.weight,

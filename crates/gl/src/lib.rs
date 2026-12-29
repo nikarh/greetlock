@@ -496,6 +496,8 @@ impl Gl {
                 0,
             );
             self.viewport(size);
+            self.gl.clear_color(0.0, 0.0, 0.0, 0.0);
+            self.gl.clear(glow::COLOR_BUFFER_BIT);
             // In full, so it draws on what is bound
             self.draw_shader(size, shader, 0.0, 1.0, 1.0)?;
             self.gl.read_pixels(
@@ -516,8 +518,10 @@ impl Gl {
         for row in data.chunks_exact(line).rev() {
             turned.extend_from_slice(row);
         }
-        for pixel in turned.as_chunks_mut::<4>().0 {
-            pixel[3] = 255;
+        if !shader.overlay {
+            for pixel in turned.as_chunks_mut::<4>().0 {
+                pixel[3] = 255;
+            }
         }
         Ok(Pixels {
             width: size.0,
@@ -792,16 +796,19 @@ impl Gl {
         Ok(())
     }
 
-    /// Whether it is one that works.
+    /// Whether it is one that works and hides what is behind it.
     fn is_shader(&mut self, op: &Op) -> bool {
-        matches!(op, Op::Shader { shader, .. } if self.shader(shader).is_some())
+        matches!(op, Op::Shader { shader, .. } if !shader.overlay && self.shader(shader).is_some())
     }
 
     /// Made once. The context has to be current.
     fn shader(&mut self, shader: &Rc<Shader>) -> Option<Rc<Program>> {
         let known = |(s, _): &(Rc<Shader>, _)| Rc::ptr_eq(s, shader) || s == shader;
         let index = self.shaders.iter().position(known).unwrap_or_else(|| {
-            let source = format!("{BACKGROUND_START}{}{BACKGROUND_END}", shader.source);
+            let source = {
+                let (own, overlay) = (&shader.source, shader.overlay);
+                format!("{BACKGROUND_START}{own}\n#define OVERLAY {overlay}\n{BACKGROUND_END}")
+            };
             let started = std::time::Instant::now();
             // SAFETY: the context is current.
             let program = unsafe {
@@ -855,6 +862,8 @@ impl Gl {
                     0,
                 );
                 self.viewport(small);
+                // Nothing of the picture before
+                gl.disable(glow::BLEND);
                 Some(framebuffer)
             } else {
                 None
@@ -872,6 +881,7 @@ impl Gl {
             if let (Some(framebuffer), Some(canvas)) = (framebuffer, canvas) {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, None);
                 gl.delete_framebuffer(framebuffer);
+                gl.enable(glow::BLEND);
                 self.viewport(size);
                 self.draw_image(size, canvas, whole(size), 0.0, 1.0);
             }

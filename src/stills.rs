@@ -198,7 +198,7 @@ fn draw_for_all(
         let (width, height) = background.part_of(screen);
         let file = format!("{shader}-{width}x{height}.png");
         let path = Path::new(STILLS).join(&file);
-        draw_and_keep(name, (width, height), &path)?;
+        draw_and_keep(name, background.overlay, (width, height), &path)?;
         let pixels = Pixels::open(&path, usize::MAX).map_err(io::Error::other)?;
         Ok::<_, io::Error>(Drawn { file, pixels })
     };
@@ -207,14 +207,20 @@ fn draw_for_all(
         own.push((*screen, draw(*screen)?));
     }
     // Which may be the one of a display
-    let large = if own.len() > 1 {
+    // Nor is there one for an overlay: the colors that are compared say nothing about what it hides
+    let large = if own.len() > 1 && !background.overlay {
         draw(around(screens))
             .inspect_err(|e| tracing::info!("no large picture of {name}: {e}"))
             .ok()
     } else {
         None
     };
-    let entries = share(&own, large.as_ref());
+    let entries = if background.overlay {
+        let whole = |(screen, drawn): (Screen, Drawn)| (screen, drawn.file, Side::Middle, 0.0);
+        own.into_iter().map(whole).collect()
+    } else {
+        share(&own, large.as_ref())
+    };
     Ok(entries
         .into_iter()
         .map(|(screen, file, side, differs)| {
@@ -370,12 +376,12 @@ fn size_of(file: &Path) -> Option<Screen> {
     Some((number(width)?, number(height)?))
 }
 
-fn draw_and_keep(shader: &str, size: Screen, file: &Path) -> io::Result<()> {
+fn draw_and_keep(shader: &str, overlay: bool, size: Screen, file: &Path) -> io::Result<()> {
     let new: PathBuf = file.with_extension("new");
-    let mut result = draw_elsewhere(shader, size, &new, false);
+    let mut result = draw_elsewhere(shader, overlay, size, &new, false);
     if let Err(error) = &result {
         tracing::info!("{shader} is drawn without the GPU: {error}");
-        result = draw_elsewhere(shader, size, &new, true);
+        result = draw_elsewhere(shader, overlay, size, &new, true);
     }
     let done = result.and_then(|()| {
         std::fs::set_permissions(&new, Permissions::from_mode(0o644))?;
@@ -388,10 +394,21 @@ fn draw_and_keep(shader: &str, size: Screen, file: &Path) -> io::Result<()> {
 }
 
 /// In a process of its own: a driver that crashes or hangs must not take the initramfs with it.
-fn draw_elsewhere(shader: &str, size: Screen, to: &Path, software: bool) -> io::Result<()> {
+fn draw_elsewhere(
+    shader: &str,
+    overlay: bool,
+    size: Screen,
+    to: &Path,
+    software: bool,
+) -> io::Result<()> {
     let mut command = Command::new(std::env::current_exe()?);
     command
-        .args(["still", shader, &size.0.to_string(), &size.1.to_string()])
+        .args([
+            if overlay { "still-overlay" } else { "still" },
+            shader,
+            &size.0.to_string(),
+            &size.1.to_string(),
+        ])
         .stdin(Stdio::null())
         .stdout(File::create(to)?)
         // Nobody needs what the driver compiles for one picture
@@ -431,9 +448,10 @@ fn draw_elsewhere(shader: &str, size: Screen, to: &Path, software: bool) -> io::
 }
 
 /// The first picture of a shader, as a PNG file on the standard output. This is the process of its own.
-pub fn draw(shader: &str, size: Screen) -> Result<(), Error> {
+pub fn draw(shader: &str, overlay: bool, size: Screen) -> Result<(), Error> {
     let background = Background {
         shader: Some(shader.into()),
+        overlay,
         ..Background::default()
     };
     let shader = background.shader();

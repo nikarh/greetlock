@@ -451,6 +451,8 @@ pub struct Shader {
     /// For errors
     pub name: String,
     pub source: String,
+    /// It has an alpha, so what is behind it can be seen
+    pub overlay: bool,
 }
 
 /// A background of colors that run into each other, with lights on them.

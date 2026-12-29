@@ -2731,6 +2731,25 @@ def a_background_can_be_as_large_as_the_rest(d):
     d.unlock()
 
 
+VEIL = """void mainImage(out vec4 color, in vec2 pixel) {
+    color = vec4(1.0, 0.0, 0.0, 0.5);
+}
+"""
+
+
+@test("shader", prepare=shader('shader = "/etc/greetlock/test.frag"\noverlay = true\nz = 1000\nresolution = 0.5', source=VEIL))
+def a_shader_can_be_in_front(d):
+    d.lock()
+    time.sleep(1)
+    screen = d.vm.screen()
+    red, _, blue = screen.at(0.05, 0.5)
+    expect(125 < red < 180 and blue > 20, f"{red}, {blue} isn't half of each")
+    # The clock is behind it as well
+    brightest = max(min(screen.at(x / 200, y / 200)) for x in range(80, 121) for y in range(20, 60))
+    expect(90 < brightest < 150, f"{brightest}: the clock isn't there, or not behind it")
+    d.unlock()
+
+
 HALVES = """void mainImage(out vec4 color, in vec2 pixel) {
     color = pixel.x < 0.5 * iResolution.x ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 0.0, 1.0, 1.0);
 }

@@ -121,7 +121,7 @@ fn run() -> Result<(), Error> {
     let takes = match command {
         Some("check" | "splash-image" | "greetd-started" | "greetd-ended") => 1,
         Some("greetd-config") => 2,
-        Some("still") => 3,
+        Some("still" | "still-overlay") => 3,
         _ => 0,
     };
     let given = [&first, &second, &third].into_iter().flatten().count() + rest.count();
@@ -140,12 +140,15 @@ fn run() -> Result<(), Error> {
             None => Err(Error::Arguments("the directory is missing".into())),
         },
         // For splash-image, which runs this
-        Some("still") => {
+        Some(still @ ("still" | "still-overlay")) => {
+            let overlay = still == "still-overlay";
             let number = |text: Option<PathBuf>| text.and_then(|t| t.to_str()?.parse().ok());
             match (first, number(second), number(third)) {
-                (Some(shader), Some(width), Some(height)) => {
-                    Ok(stills::draw(&shader.to_string_lossy(), (width, height))?)
-                }
+                (Some(shader), Some(width), Some(height)) => Ok(stills::draw(
+                    &shader.to_string_lossy(),
+                    overlay,
+                    (width, height),
+                )?),
                 _ => Err(Error::Arguments("a shader and a size are missing".into())),
             }
         }

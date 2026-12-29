@@ -26,8 +26,5 @@ void mainImage(out vec4 color, in vec2 pixel) {
     vec3 c = vec3(0.012, 0.040, 0.026) + vec3(0.10, 0.62, 0.32) * lit * 0.75;
     c += vec3(0.5, 0.9, 0.65) * lit * step(behind, 1.0) * 0.5;
     c += vec3(0.0, 0.05, 0.025) * smoothstep(0.9, 0.0, distance(at, vec2(0.3, 0.6)));
-    c *= 0.86 + 0.14 * sin(pixel.y * 6.2831853 / 3.0);
-    vec2 v = at * (1.0 - at);
-    c *= clamp(pow(v.x * v.y * 18.0, 0.22), 0.0, 1.0);
     color = vec4(c, 1.0);
 }
