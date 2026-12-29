@@ -20,7 +20,7 @@ A lock screen and a login screen for Wayland, and a boot splash in front of them
 <sub>The default theme, `aurora`. All pictures here are recorded in virtual machines, by [e2e/demo](e2e/demo), from what
 is in this repository.</sub>
 
-It is young: there is no release yet, and it was mostly run in the virtual machines of its tests. Keep a way in that
+It is young, and it was mostly run in the virtual machines of its tests. Keep a way in that
 doesn't need it, such as another virtual terminal or SSH, while you try it.
 
 ## Lock
@@ -46,10 +46,11 @@ On Hyprland set `misc:allow_session_lock_restore = true`. Without it a lock scre
 
 ## Install
 
-**Arch Linux**: `greetlock-git` from [my package repository](https://github.com/nikarh/arch-repo#using-the-repository),
-built every night from `main`.
+**Arch Linux**: `greetlock` from [my package repository](https://github.com/nikarh/arch-repo#using-the-repository), or
+`greetlock-git`, built every night from `main`. The boot splash is `greetlock-splash` or `greetlock-splash-git`.
 
-**Anything else**: `cargo build --release`, which needs Rust 1.101, glibc 2.36 and the development files of fontconfig,
+**Anything else**: an archive from the [releases](https://github.com/nikarh/greetlock/releases), for x86_64 and aarch64 with
+glibc 2.39 or newer. Or `cargo build --release`, which needs Rust 1.101, glibc 2.36 and the development files of fontconfig,
 libdbus, libinput, PAM, udev, Wayland and libxkbcommon. The binary goes to `/usr/bin`, and these come from `dist/`:
 
 | File | Goes to | For |
