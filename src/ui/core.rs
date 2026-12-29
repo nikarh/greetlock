@@ -811,7 +811,10 @@ impl Core {
                 // The time until now was still without it, or on it
                 self.move_backgrounds(Instant::now());
                 self.state.motion.on_battery = on_battery;
-                self.displays.on_battery = Some(on_battery);
+                let first = self.displays.on_battery.replace(on_battery).is_none();
+                if first && self.is_lock() {
+                    self.state.motion.set_off();
+                }
                 self.redraw();
             }
             Message::Away(away) => self.turn(away),
@@ -826,12 +829,16 @@ impl Core {
         }
     }
 
-    /// They start with the first picture, however long this waited in standby.
+    /// They start with the first picture, however long this waited in standby. Those of the login screen get going slowly,
+    /// as the boot splash before it had a still picture of them.
     pub fn start_backgrounds(&mut self) {
         self.moved = None;
         let on_battery = self.state.motion.on_battery;
         self.state.motion = Motion::default();
         self.state.motion.on_battery = on_battery;
+        if self.is_lock() {
+            self.state.motion.set_off();
+        }
     }
 
     /// For backgrounds that only move without the battery. The kernel says when that changes, also in standby.

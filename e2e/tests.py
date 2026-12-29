@@ -2792,6 +2792,35 @@ def the_login_screen_keeps_its_shaders(d):
         d.vm.wait_for("find /var/cache/greetlock -type f | grep -q .", 5)
 
 
+# The clock of the backgrounds again, on the right half, in front and never at rest
+BESIDE = CLOCK.replace("0.3);", "pixel.x > 0.5 * iResolution.x ? 1.0 : 0.0);")
+
+
+@test("shader", prepare=shader('shader = "/etc/greetlock/test.frag"'))
+def a_background_sets_off_at_once(d):
+    d.vm.write("/etc/greetlock/beside.frag", BESIDE)
+    d.config += '\n[[background]]\nshader = "/etc/greetlock/beside.frag"\noverlay = true\nanimate = "always"\nz = 1000\n'
+    d.vm.write("/etc/greetlock/config.toml", d.config)
+
+    def together(how):
+        d.lock()
+        time.sleep(2)
+        screen = d.vm.screen()
+        moved, passed = screen.at(0.05, 0.5)[0], screen.at(0.95, 0.5)[0]
+        print(f"{how}: {moved / 10} s of {passed / 10} s")
+        expect(passed > 10, "nothing moves")
+        expect(passed - moved <= 2, f"{how} it lost {(passed - moved) / 10} s")
+        d.unlock()
+
+    # Which has to ask first whether the machine is plugged in
+    together("on its own")
+    d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
+    d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
+    time.sleep(1.5)
+    together("from standby")
+    d.vm.root("pkill -x greetlock")
+
+
 @test("shader", prepare=shader('shader = "/etc/greetlock/test.frag"'))
 def standby_knows_the_battery(d):
     d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")

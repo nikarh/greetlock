@@ -87,6 +87,13 @@ impl Motion {
         }
     }
 
+    /// At full speed at once, where nothing at rest was seen before.
+    pub fn set_off(&mut self) {
+        if !self.on_battery {
+            self.speed = EASE;
+        }
+    }
+
     /// Where a background is, and whether it goes on.
     fn of(&self, animate: Animate) -> (Duration, bool) {
         match animate {
@@ -1246,6 +1253,23 @@ mod tests {
         );
         screen.state.motion.advance(EASE + Duration::from_secs(1));
         assert!((seconds(&screen.draw(0)) - rest - ease / 2.0 - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn sets_off_at_once() {
+        let passed = Duration::from_millis(100);
+        let mut motion = Motion::default();
+        motion.set_off();
+        motion.advance(passed);
+        assert_eq!(motion.on_ac, passed);
+
+        let mut motion = Motion {
+            on_battery: true,
+            ..Motion::default()
+        };
+        motion.set_off();
+        motion.advance(passed);
+        assert_eq!(motion.on_ac, Duration::ZERO);
     }
 
     #[test]
