@@ -1066,6 +1066,7 @@ impl Default for Label {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Input {
@@ -1096,6 +1097,8 @@ pub struct Input {
     pub switch_text: String,
     /// Written for each typed character instead of a dot, such as `*`
     pub dot: Option<char>,
+    /// A block after what was typed, which blinks as in a terminal
+    pub cursor: bool,
     /// The diameter of a dot, in parts of the height
     pub dot_size: f32,
     /// The space between dots, in parts of a dot
@@ -1140,6 +1143,7 @@ impl Default for Input {
             fail_text: "{error}".into(),
             switch_text: "Enter to switch to {name}".into(),
             dot: None,
+            cursor: false,
             dot_size: 0.22,
             dot_spacing: 0.35,
             hide_length: false,

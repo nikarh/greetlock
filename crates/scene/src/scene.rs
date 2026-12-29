@@ -188,6 +188,8 @@ pub struct Scene {
     animating: bool,
     /// Until the background wants to be drawn again
     pace: Option<Duration>,
+    /// When the cursor in the field comes or goes
+    blink: Option<Instant>,
     /// How many operations the last frame took
     ops: usize,
     /// For the text of one widget after the other
@@ -313,6 +315,7 @@ impl Scene {
             pointer: None,
             animating: false,
             pace: None,
+            blink: None,
             ops: 0,
             text: String::new(),
         }
@@ -328,6 +331,12 @@ impl Scene {
     #[must_use]
     pub fn pace(&self) -> Option<Duration> {
         self.pace
+    }
+
+    /// When the cursor in the field comes or goes next, if there is one.
+    #[must_use]
+    pub fn next_blink(&self) -> Option<Instant> {
+        self.blink
     }
 
     /// What a click there does.
@@ -377,7 +386,7 @@ impl Scene {
         ops.push(Op::fill(size.rect(), Color::new(0, 0, 0, 255)));
         self.clicks.clear();
         self.animating = false;
-        self.pace = None;
+        (self.pace, self.blink) = (None, None);
         let mut frame = Frame {
             config: &self.config,
             state,
@@ -402,6 +411,9 @@ impl Scene {
             self.animating |= widget.draw(&mut self.clicks, &mut frame);
             if let Kind::Background(backdrop) = &widget.kind {
                 self.pace = [self.pace, backdrop.pace].into_iter().flatten().min();
+            }
+            if let Kind::Input(view) = &widget.kind {
+                self.blink = [self.blink, view.blink].into_iter().flatten().min();
             }
             if !wanted {
                 self.clicks.truncate(clicks);
@@ -944,6 +956,33 @@ mod tests {
         assert_eq!(count("output = \"\""), 0);
         assert_eq!(count("mode = \"lock\""), 1);
         assert_eq!(count("mode = \"greeter\""), 0);
+    }
+
+    #[test]
+    fn the_cursor_blinks_after_what_was_typed() {
+        let config = "[animation]\ndots = { ms = 0 }\n[[input]]\nplaceholder = \"\"\nalign = \"left\"\ncursor = true";
+        let mut stage = Screen::new(config);
+        let first = boxes(&stage.draw(0));
+        assert_eq!(first.len(), 2, "the field and the cursor");
+        let next = stage.scene.next_blink().unwrap();
+        assert!(!stage.scene.is_animating(), "it has its own pace");
+        let wait = u64::try_from((next - stage.now).as_millis()).unwrap();
+        assert_eq!(boxes(&stage.draw(wait)).len(), 1, "gone");
+        // A key brings it back, further on
+        stage.state.field.typed = 1;
+        let typed = boxes(&stage.draw(10));
+        assert_eq!(typed.len(), 3);
+        assert!(typed[2].x > first[1].x);
+        assert_eq!(boxes(&stage.draw(wait - 10)).len(), 3, "still there");
+        assert_eq!(boxes(&stage.draw(10)).len(), 2);
+
+        stage.state.motion.on_battery = true;
+        assert!(stage.scene.next_blink().is_some());
+        assert_eq!(boxes(&stage.draw(60_000)).len(), 3, "it stays there");
+        assert_eq!(stage.scene.next_blink(), None);
+        stage.state.field.typed = 2;
+        stage.draw(0);
+        assert!(stage.scene.next_blink().is_some());
     }
 
     #[test]

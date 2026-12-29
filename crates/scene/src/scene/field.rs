@@ -1,6 +1,6 @@
 //! The field for the password.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use greetlock_render::text::Style;
 use greetlock_render::{Op, Rect};
@@ -9,6 +9,11 @@ use super::motion::{Tween, ease, progress};
 use super::{Cached, Click, Field, Frame, State, Status, icon_op, place, shadow_op, text_op};
 use crate::config::{Action, Align, Animation, Color, Gradient, Icon, Input};
 use crate::template;
+
+/// How long the cursor is there, and then not.
+const BLINK: Duration = Duration::from_millis(530);
+/// It stays there on the battery after that many of both without a key.
+const BLINKS: u32 = 10;
 
 /// The first picture is of how things are, not of the way there: a display can appear when half of a password is typed.
 #[derive(Default)]
@@ -23,6 +28,12 @@ pub struct InputView {
     shaken: Option<Instant>,
     /// Since when it is checked
     checking: Option<Instant>,
+    /// What had been typed when the cursor began to blink, and when that was
+    typed: Option<((usize, usize), Instant)>,
+    /// When the cursor comes or goes next
+    pub blink: Option<Instant>,
+    /// As wide and high as the cursor
+    cell: Cached,
 }
 
 /// Where things go in the field.
@@ -89,6 +100,7 @@ impl InputView {
     pub fn forget(&mut self) {
         (self.dots, self.border) = (None, None);
         (self.failures, self.shaken, self.checking) = (None, None, None);
+        (self.typed, self.blink) = (None, None);
     }
 
     pub fn forget_text(&mut self) {
@@ -144,10 +156,10 @@ impl InputView {
         let typed = typed as f32;
         let dots = self.dots.get_or_insert_with(|| Tween::new(typed));
         let (dots, typing) = dots.to(typed, animations.dots, now);
-        match input.dot {
+        let mut end = match input.dot {
             Some(sign) => self.draw_signs(input, &inside, sign, dots, frame),
             None => draw_dots(input, &inside, dots, frame.ops),
-        }
+        };
 
         let quiet = input.hide_length && field.typed > 0 && field.status != Status::Checking;
         let template = if quiet {
@@ -164,7 +176,12 @@ impl InputView {
         };
         let empty = shown.unwrap_or(frame.text).trim().is_empty();
         if opacity > 0.0 && !empty {
-            self.draw_text(input, &inside, shown, opacity, frame);
+            let after = self.draw_text(input, &inside, shown, opacity, frame);
+            end = end.or(Some(after));
+        }
+        if input.cursor {
+            let end = end.unwrap_or_else(|| inside.start(input, 0.0));
+            self.draw_cursor(input, &inside, end, frame);
         }
         let turning = self.draw_end(input, &inside, dots, clicks, frame);
         coloring || typing || shaking || turning
@@ -250,7 +267,7 @@ impl InputView {
         false
     }
 
-    /// What was typed, or else the text in the frame.
+    /// What was typed, or else the text in the frame. Returns where it ends.
     fn draw_text(
         &mut self,
         input: &Input,
@@ -258,7 +275,7 @@ impl InputView {
         shown: Option<&str>,
         opacity: f32,
         frame: &mut Frame,
-    ) {
+    ) -> f32 {
         let (scale, room) = (frame.size.scale, inside.room.width);
         let font = input.font.as_ref().unwrap_or(&frame.config.general.font);
         let (text, fonts) = (shown.unwrap_or(frame.text), &mut *frame.tools.fonts);
@@ -291,11 +308,56 @@ impl InputView {
         let rect = Rect::new(x, y, drawn.width, drawn.height).round();
         let clip = (drawn.width > room).then_some(Rect { x, ..inside.room });
         frame.ops.push(text_op(drawn, rect, opacity, clip));
+        rect.x + rect.width
+    }
+
+    /// Whether the cursor is there now. A key makes it stay for a moment.
+    fn blinks(&mut self, frame: &Frame) -> bool {
+        let (now, field) = (frame.tools.now, &frame.state.field);
+        let typed = (field.strokes, field.typed);
+        let since = match self.typed {
+            Some((before, since)) if before == typed => since,
+            _ => now,
+        };
+        self.typed = Some((typed, since));
+        let passed = now.saturating_duration_since(since);
+        self.blink = None;
+        if frame.state.motion.on_battery && passed >= BLINK * BLINKS * 2 {
+            return true;
+        }
+        let times = u32::try_from(passed.as_millis() / BLINK.as_millis()).unwrap_or(0);
+        self.blink = Some(since + BLINK * (times + 1));
+        times.is_multiple_of(2)
+    }
+
+    /// As large as a character of a terminal, after what is there.
+    fn draw_cursor(&mut self, input: &Input, places: &Inside, end: f32, frame: &mut Frame) {
+        if !self.blinks(frame) {
+            return;
+        }
+        let scale = frame.size.scale;
+        let style = Style {
+            family: input.font.as_ref().unwrap_or(&frame.config.general.font),
+            weight: input.weight,
+            size: input.font_size * scale,
+            color: input.text_color,
+            align: Align::Left,
+            shadow: None,
+        };
+        let fonts = &mut *frame.tools.fonts;
+        let cell = self
+            .cell
+            .get("0", scale, f32::MAX, || fonts.draw("0", &style));
+        let last = places.room.x + places.room.width - cell.width;
+        let y = places.all.y + (places.all.height - cell.height) / 2.0;
+        let rect = Rect::new(end.min(last), y, cell.width, cell.height).round();
+        frame.ops.push(Op::fill(rect, input.text_color));
     }
 }
 
 impl InputView {
     /// As a terminal does it: the same character for each that was typed, as wide as the font has it.
+    /// Returns where they end, if there are any.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn draw_signs(
         &mut self,
@@ -304,14 +366,14 @@ impl InputView {
         sign: char,
         dots: f32,
         frame: &mut Frame,
-    ) {
+    ) -> Option<f32> {
         let (scale, room) = (frame.size.scale, places.room.width);
         let size = input.font_size * scale;
         // More than there is room for in any font that can be read
         let most = (room / (size * 0.2).max(1.0)).ceil();
         let count = dots.ceil().clamp(0.0, most) as usize;
         if count == 0 {
-            return;
+            return None;
         }
         let style = Style {
             family: input.font.as_ref().unwrap_or(&frame.config.general.font),
@@ -338,6 +400,7 @@ impl InputView {
         let y = places.all.y + (places.all.height - drawn.height) / 2.0;
         let rect = Rect::new(x, y, drawn.width, drawn.height).round();
         frame.ops.push(text_op(drawn, rect, 1.0, None));
+        Some(rect.x + rect.width)
     }
 }
 
@@ -400,13 +463,13 @@ fn border_color(input: &Input, field: &Field) -> Gradient {
     }
 }
 
-/// `dots` has a fraction while one appears or disappears.
+/// `dots` has a fraction while one appears or disappears. Returns where they end, if there are any.
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )]
-fn draw_dots(input: &Input, places: &Inside, dots: f32, ops: &mut Vec<Op>) {
+fn draw_dots(input: &Input, places: &Inside, dots: f32, ops: &mut Vec<Op>) -> Option<f32> {
     let (inside, room) = (places.all, places.room.width);
     let diameter = (inside.height * input.dot_size).round().max(1.0);
     let step = (diameter * (1.0 + input.dot_spacing)).max(1.0);
@@ -414,7 +477,7 @@ fn draw_dots(input: &Input, places: &Inside, dots: f32, ops: &mut Vec<Op>) {
     let most = ((room + step - diameter) / step).floor().max(1.0);
     let dots = dots.min(most);
     if dots <= 0.0 {
-        return;
+        return None;
     }
     let width = dots * step - (step - diameter);
     let left = places.start(input, width);
@@ -432,4 +495,5 @@ fn draw_dots(input: &Input, places: &Inside, dots: f32, ops: &mut Vec<Op>) {
             border_color: Gradient::solid(color),
         });
     }
+    Some(left + dots * step)
 }

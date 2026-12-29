@@ -87,13 +87,14 @@ text_color = "#8dffb8"
 font_size = 20
 weight = 500
 dot = "*"
+cursor = true
 align = "left"
 submit = false
 caps_icon = true
 shake = 12
-placeholder = "_"
+placeholder = ""
 prompt_text = "{prompt}"
-fail_text = "_"
+fail_text = ""
 switch_text = "Switch to {name}"
 
 [[label]]

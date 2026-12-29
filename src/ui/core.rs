@@ -855,6 +855,14 @@ impl Core {
         self.watch_power();
     }
 
+    /// For a cursor that doesn't go on blinking on the battery.
+    pub fn watch_power_for_cursor(&mut self) {
+        let mut fields = self.config.input.iter();
+        if fields.any(|field| field.cursor && field.mode.includes(&self.mode)) {
+            self.watch_power();
+        }
+    }
+
     fn watch_power(&mut self) {
         if self.power.is_some() {
             return;

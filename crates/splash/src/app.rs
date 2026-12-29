@@ -470,7 +470,12 @@ impl App {
                     (at + self.gpu.every(&screen.name.name)).saturating_duration_since(now)
                 })
             });
-            [clock, frame].into_iter().flatten().min()
+            // The log has none
+            let blink = screen.content.scene.next_blink();
+            let blink = blink
+                .filter(|_| self.log.is_none() && !screen.stale)
+                .map(|at| at.saturating_duration_since(now));
+            [clock, frame, blink].into_iter().flatten().min()
         });
         screens.chain(failure).chain(prompt).chain(news).min()
     }
@@ -501,6 +506,12 @@ impl App {
             }
         }
         self.state.time = time;
+        if self.log.is_none() {
+            for screen in self.cards.screens() {
+                let blinks = screen.content.scene.next_blink();
+                screen.stale |= blinks.is_some_and(|at| now >= at);
+            }
+        }
         self.show_news(now);
         if self.failed_until.is_some_and(|until| until <= now) {
             self.forget_failure();

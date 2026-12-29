@@ -2792,6 +2792,45 @@ def the_login_screen_keeps_its_shaders(d):
         d.vm.wait_for("find /var/cache/greetlock -type f | grep -q .", 5)
 
 
+CURSOR = """[general]
+font = "monospace"
+[[background]]
+color = "#000000"
+[[input]]
+at = { anchor = "left", x = 100 }
+color = "#000000"
+border = 0
+radius = 0
+font_size = 60
+height = 80
+width = 900
+text_color = "#ff0000"
+dot = "*"
+placeholder = ""
+fail_text = ""
+align = "left"
+cursor = true
+"""
+
+
+@test("shader", prepare=lambda d: d.start())
+def the_cursor_blinks(d):
+    with_config(d, CURSOR)
+    d.lock()
+
+    def seen(seconds):
+        """How many of the pictures show something in the field, which is only the cursor."""
+        end, pictures = time.monotonic() + seconds, []
+        while time.monotonic() < end:
+            pictures.append(d.vm.screen().count((255, 0, 0), 60) > 100)
+        print(f"{sum(pictures)} of {len(pictures)}")
+        return pictures
+
+    pictures = seen(4)
+    expect(any(pictures) and not all(pictures), "it doesn't blink")
+    d.unlock()
+
+
 # The clock of the backgrounds again, on the right half, in front and never at rest
 BESIDE = CLOCK.replace("0.3);", "pixel.x > 0.5 * iResolution.x ? 1.0 : 0.0);")
 
