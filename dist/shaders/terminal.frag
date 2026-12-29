@@ -13,8 +13,9 @@ float sign_at(vec2 cell, vec2 inside) {
 }
 void mainImage(out vec4 color, in vec2 pixel) {
     vec2 at = pixel / iResolution.xy;
-    float unit = iResolution.y / 44.0;
-    vec2 p = vec2(pixel.x / (unit * 0.62), (iResolution.y - pixel.y) / unit);
+    // A line of the theme's text, on a display with 27 inches
+    float unit = iResolution.y / 67.2;
+    vec2 p = vec2(pixel.x / (unit * 0.48), (iResolution.y - pixel.y) / unit);
     vec2 cell = floor(p);
     float speed = 2.0 + 5.0 * hash(vec2(cell.x, 3.0));
     float head = mod(iTime * speed + 90.0 * hash(vec2(cell.x, 9.0)), 74.0);

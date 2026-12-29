@@ -1031,6 +1031,8 @@ pub struct Label {
     pub interval: u64,
     pub font: Option<String>,
     pub size: f32,
+    /// Digits out of blocks, five lines of this size high
+    pub blocks: bool,
     pub weight: u16,
     pub color: Color,
     pub align: Align,
@@ -1051,6 +1053,7 @@ impl Default for Label {
             interval: 0,
             font: None,
             size: 20.0,
+            blocks: false,
             weight: 400,
             color: Color::new(255, 255, 255, 255),
             align: Align::Center,

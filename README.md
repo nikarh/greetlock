@@ -307,6 +307,9 @@ the other inputs don't exist. Shaders there have licenses of their own.
   keeps it in `/var/lib/greetlock-splash/stills`. A `path` of the same background is shown instead.
 - Without that picture (no boot splash is installed, or the shader doesn't work) there are the background's `color` and
   `glow`, or else what is behind it: the background of the theme.
+- `fps` is a limit for each display by itself, and none draws more often than it shows pictures. With `fps = 144` a display
+  with 90 Hz draws 90 times a second, and one with 60 Hz next to it 60 times. Movement is smoothest with the display's own
+  rate or more. Below that, take a whole part of it, such as 45 or 30 for 90 Hz.
 - A shader that is too much for the GPU also makes typing slow. Try a new one with `fps` and `resolution` in mind, and
   only take files that you trust: the file, and the folder it is in, should belong to root.
 
@@ -561,7 +564,7 @@ All but the background have `at = { anchor = "bottom", x = 0, y = "12%" }`: the 
   in), `font`, `font_size`, `weight`, `color`, `shadow`.
 - **button**: `icon` (`power-off`, `reboot`, `suspend`, `submit`, `caps-lock`, `check`, `previous`, `next`, `lock`, `keyboard`) in a circle, `size`, `icon_color`,
   `color`, `hover_color`.
-- **label**: `text`, or `command = ["program", "argument"]` every `interval` seconds while somebody can see it (0: once), `font`, `size`, `weight`, `color`,
+- **label**: `text`, or `command = ["program", "argument"]` every `interval` seconds while somebody can see it (0: once), `font`, `size`, `weight`, `color`, `blocks` (digits, `:`, `.` and `-` out of the cells of a terminal, five lines high),
   `align`, `shadow`.
 - **bar**: `width`, `height`, `radius`, `color`, `done_color`. How far the boot or an update is, only on the splash.
 - **input**: `width`, `height`, `radius`, `border`, `color`, `border_color`, `check_color`, `fail_color`, `caps_color`,
