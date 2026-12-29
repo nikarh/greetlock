@@ -21,7 +21,7 @@ pub struct InputView {
     dots: Option<Tween<f32>>,
     border: Option<Tween<Gradient>>,
     text: Cached,
-    /// The typed characters, if they are written
+    /// What is written for each typed character
     signs: Cached,
     /// How many failures there were, and since when it shakes about the last one
     failures: Option<usize>,
@@ -358,7 +358,11 @@ impl InputView {
 impl InputView {
     /// As a terminal does it: the same character for each that was typed, as wide as the font has it.
     /// Returns where they end, if there are any.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
     fn draw_signs(
         &mut self,
         input: &Input,
@@ -369,12 +373,6 @@ impl InputView {
     ) -> Option<f32> {
         let (scale, room) = (frame.size.scale, places.room.width);
         let size = input.font_size * scale;
-        // More than there is room for in any font that can be read
-        let most = (room / (size * 0.2).max(1.0)).ceil();
-        let count = dots.ceil().clamp(0.0, most) as usize;
-        if count == 0 {
-            return None;
-        }
         let style = Style {
             family: input.font.as_ref().unwrap_or(&frame.config.general.font),
             weight: input.weight,
@@ -384,23 +382,25 @@ impl InputView {
             shadow: None,
         };
         let fonts = &mut *frame.tools.fonts;
-        let text: String = std::iter::repeat_n(sign, count).collect();
-        let drawn = self.signs.get(&text, scale, room, || {
-            let all = fonts.draw(&text, &style);
-            if all.width <= room {
-                return all;
-            }
-            // The longest passwords stop growing at the edge
-            #[allow(clippy::cast_precision_loss)]
-            let fit = (count as f32 * room / all.width).floor().max(1.0) as usize;
-            let fit: String = text.chars().take(fit).collect();
-            fonts.draw(&fit, &style)
-        });
-        let x = places.start(input, drawn.width);
-        let y = places.all.y + (places.all.height - drawn.height) / 2.0;
-        let rect = Rect::new(x, y, drawn.width, drawn.height).round();
-        frame.ops.push(text_op(drawn, rect, 1.0, None));
-        Some(rect.x + rect.width)
+        // One by one: fonts for code have shapes of their own for several in a row, such as ***
+        let one = self
+            .signs
+            .get(sign.encode_utf8(&mut [0; 4]), scale, room, || {
+                fonts.draw(sign.encode_utf8(&mut [0; 4]), &style)
+            });
+        // The longest passwords stop growing at the edge
+        let most = (room / one.width.max(1.0)).floor().max(1.0);
+        let count = dots.ceil().min(most);
+        if count <= 0.0 {
+            return None;
+        }
+        let x = places.start(input, count * one.width);
+        let y = places.all.y + (places.all.height - one.height) / 2.0;
+        for i in 0..count as usize {
+            let rect = Rect::new(x + i as f32 * one.width, y, one.width, one.height).round();
+            frame.ops.push(text_op(one, rect, 1.0, None));
+        }
+        Some(x + count * one.width)
     }
 }
 

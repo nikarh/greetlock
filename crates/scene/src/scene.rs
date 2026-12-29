@@ -1011,6 +1011,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::float_cmp)]
     fn characters_instead_of_dots_stay_inside() {
         let mut stage = Screen::new("[[input]]\nplaceholder = \"\"\ndot = \"*\"");
         let mut signs = |typed| {
@@ -1026,11 +1027,19 @@ mod tests {
             (field, images.collect::<Vec<_>>())
         };
         assert_eq!(signs(0).1, []);
-        let (two, five) = (signs(2).1[0], signs(5).1[0]);
-        assert!(five.width > two.width);
+        let (_, three) = signs(3);
+        assert_eq!(three.len(), 3);
+        // Whatever the font would make of three in a row
+        assert!(
+            three
+                .iter()
+                .all(|r| r.y == three[0].y && r.width == three[0].width)
+        );
+        assert!(three.windows(2).all(|r| r[0].x < r[1].x));
         let (field, all) = signs(400);
-        assert!(all[0].width > five.width);
-        assert!(all[0].x > field.x && all[0].x + all[0].width < field.x + field.width);
+        assert!(all.len() > 3 && all.len() < 400);
+        let last = all.last().unwrap();
+        assert!(all[0].x > field.x && last.x + last.width < field.x + field.width);
     }
 
     #[test]
