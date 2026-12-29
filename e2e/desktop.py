@@ -15,7 +15,7 @@ ROOT = HERE.parent
 MAGENTA = (255, 0, 255)
 # The desktop of each user
 COLORS = {"alice": MAGENTA, "bob": (0, 255, 255), "carol": (255, 255, 0)}
-# From dist/themes/default.toml: the border of the field after a wrong password
+# From plain.toml: the border of the field after a wrong password
 FAILED = (0xFF, 0x55, 0x55)
 BACKGROUND = (0x1E, 0x1F, 0x29)
 
@@ -24,13 +24,13 @@ SCALE = '\n[general.scale]\n"Virtual-1" = 1.0\n"Virtual-2" = 1.0\n'
 
 
 def config(theme=None):
-    """The one that greetlock comes with. Without a theme the default one is written out in it, so that tests can change
-    what it says."""
+    """The one that greetlock comes with. Without a theme plain.toml is written out in it, so that tests can change what it
+    says."""
     text = (ROOT / "dist/config.toml").read_text()
     if theme:
-        text = text.replace('theme = "default"', f'theme = "{theme}"')
+        text = text.replace('theme = "aurora"', f'theme = "{theme}"')
     else:
-        text = text.replace('theme = "default"\n', "") + (ROOT / "dist/themes/default.toml").read_text()
+        text = text.replace('theme = "aurora"\n', "") + (HERE / "plain.toml").read_text()
     return text + SCALE
 
 

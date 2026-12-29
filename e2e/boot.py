@@ -111,7 +111,7 @@ DONE, CLOCK = (0xBD, 0x93, 0xF9), (0xF8, 0xF8, 0xF2)
 
 
 def is_splash(screen):
-    """The background of the default theme."""
+    """The background of plain.toml."""
     return (screen.width, screen.height) == (1280, 800) and screen.at(0.02, 0.5) == BACKGROUND
 
 
