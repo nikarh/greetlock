@@ -19,7 +19,7 @@ import time
 import traceback
 from pathlib import Path
 
-from desktop import config
+from desktop import SCALE, config
 from vm import STATE, VM, Failed, Once, arrived, field, jobs, log, millimeters, share
 
 ROOT = Path(__file__).parent.parent
@@ -745,7 +745,7 @@ def nothing_changes_its_size_with_the_driver(vm, film):
     """The firmware's picture says nothing about the size of the display, but the image knows it. The field of 500 is 10 cm
     wide from the first picture to the login screen."""
     vm.root("sed -i 's/gfxpayload=keep/gfxpayload=1280x800x32/' /boot/grub/grub.cfg")
-    vm.put(ROOT / "dist/config.toml", "/etc/greetlock/config.toml", "644")
+    vm.write("/etc/greetlock/config.toml", config().removesuffix(SCALE))
     expected = 100 / millimeters(vm) * 1280
     late_driver(vm)
     film.restart()
