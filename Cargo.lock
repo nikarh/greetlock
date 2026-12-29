@@ -309,7 +309,7 @@ dependencies = [
 
 [[package]]
 name = "greetlock"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "greetlock-bench",
  "greetlock-bus",
@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "greetlock-bench"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "png",
  "rustix",
@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "greetlock-bus"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dbus",
  "greetlock-os",
@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "greetlock-display"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "drm",
  "greetlock-os",
@@ -373,11 +373,11 @@ dependencies = [
 
 [[package]]
 name = "greetlock-fontconfig"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "greetlock-gl"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "glow",
  "greetlock-bench",
@@ -393,7 +393,7 @@ dependencies = [
 
 [[package]]
 name = "greetlock-keys"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "xkbcommon",
  "zeroize",
@@ -401,7 +401,7 @@ dependencies = [
 
 [[package]]
 name = "greetlock-os"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "rustix",
@@ -410,7 +410,7 @@ dependencies = [
 
 [[package]]
 name = "greetlock-pam"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "greetlock-secret",
  "libc",
@@ -418,7 +418,7 @@ dependencies = [
 
 [[package]]
 name = "greetlock-render"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cosmic-text",
  "greetlock-fontconfig",
@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "greetlock-scene"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "greetlock-fontconfig",
  "greetlock-os",
@@ -453,7 +453,7 @@ dependencies = [
 
 [[package]]
 name = "greetlock-secret"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "greetlock-keys",
  "greetlock-os",
@@ -466,7 +466,7 @@ dependencies = [
 
 [[package]]
 name = "greetlock-splash"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "greetlock-bench",
  "greetlock-bus",
