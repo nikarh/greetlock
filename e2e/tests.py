@@ -2832,12 +2832,12 @@ def the_cursor_blinks(d):
 
 
 # The clock of the backgrounds again, on the right half, in front and never at rest
-BESIDE = CLOCK.replace("0.3);", "pixel.x > 0.5 * iResolution.x ? 1.0 : 0.0);")
+CLOCK_IN_FRONT = CLOCK.replace("0.3);", "pixel.x > 0.5 * iResolution.x ? 1.0 : 0.0);")
 
 
 @test("shader", prepare=shader('shader = "/etc/greetlock/test.frag"'))
 def a_background_sets_off_at_once(d):
-    d.vm.write("/etc/greetlock/beside.frag", BESIDE)
+    d.vm.write("/etc/greetlock/beside.frag", CLOCK_IN_FRONT)
     d.config += '\n[[background]]\nshader = "/etc/greetlock/beside.frag"\noverlay = true\nanimate = "always"\nz = 1000\n'
     d.vm.write("/etc/greetlock/config.toml", d.config)
 
