@@ -8,7 +8,9 @@ import time
 import zlib
 
 import boot
-from desktop import BACKGROUND, COLORS, COMPOSITORS, FAILED, GREETERS, SCALE, Failed, Reader, config, install_module
+from desktop import (
+    BACKGROUND, COLORS, COMPOSITORS, FAILED, GREETERS, ROOT, SCALE, Failed, Reader, config, install_module,
+)
 from vm import READ_MEMORY, field, millimeters
 
 ALL = []
@@ -2674,6 +2676,31 @@ def a_background_can_always_move(d):
     before = red(d)
     time.sleep(1)
     expect(red(d) != before, "it doesn't move any more")
+    d.unlock()
+
+
+# As if the screen had been locked a day ago
+A_DAY_LATER = (ROOT / "dist/shaders/terminal.frag").read_text().replace("iTime", "(iTime + 86400.0)")
+
+
+@test("shader", prepare=shader('shader = "/etc/greetlock/test.frag"', source=A_DAY_LATER))
+def the_terminal_goes_on_for_days(d):
+    # Below the clock and away from the texts, where the signs run
+    places = [(0.80 + x / 1000, 0.70 + y / 100) for x in range(0, 190, 2) for y in range(25)]
+
+    def signs():
+        screen = d.vm.screen()
+        return [screen.at(*place)[1] > 60 for place in places]
+
+    d.lock()
+    time.sleep(2)
+    before = signs()
+    time.sleep(3)
+    after = signs()
+    changed = sum(a != b for a, b in zip(before, after))
+    print(f"{sum(before)} and {sum(after)} of {len(places)} places are lit, {changed} changed")
+    expect(sum(before) > 20 and sum(after) > 20, "there are no signs any more")
+    expect(changed > 20, "the signs don't move any more")
     d.unlock()
 
 
