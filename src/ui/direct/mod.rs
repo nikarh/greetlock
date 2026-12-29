@@ -176,6 +176,7 @@ impl Direct {
         direct.core.select_user(direct.core.people.selected);
         direct.core.look_for_sessions();
         direct.core.use_stills();
+        direct.core.watch_power_for_cursor();
         direct.core.warm_up_images();
         Ok(direct)
     }
@@ -262,6 +263,10 @@ impl Direct {
         let ready = screens.filter(|screen| self.is_seen() && screen.is_ready());
         let frames = ready.map(|screen| screen.content.drawn.map_or(now, |drawn| drawn + FRAME));
         let shown = (!self.core.said_shown).then(|| now + SHOWN_TIMEOUT);
+        let screens = self.cards.cards.iter().flat_map(|card| &card.screens);
+        let blinks = screens
+            .filter(|screen| self.is_seen() && !screen.stale)
+            .filter_map(|screen| screen.content.scene.next_blink());
         [
             self.core.deadline(self.is_seen()),
             self.input.deadline(),
@@ -270,6 +275,7 @@ impl Direct {
         .into_iter()
         .flatten()
         .chain(frames)
+        .chain(blinks)
         .min()
     }
 
@@ -475,6 +481,10 @@ impl Direct {
     fn draw(&mut self, now: Instant) {
         if std::mem::take(&mut self.core.stale) {
             self.redraw_screens();
+        }
+        for screen in self.cards.screens() {
+            let blinks = screen.content.scene.next_blink();
+            screen.stale |= blinks.is_some_and(|at| now >= at);
         }
         let (opacity, fading) = (self.core.opacity(now), self.core.is_fading(now));
         let mut number = 0;

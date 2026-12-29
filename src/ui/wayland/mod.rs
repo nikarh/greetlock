@@ -339,6 +339,7 @@ impl Ui {
         if matches!(self.app.painter, Painter::Gl(_)) {
             self.app.core.watch_power_for_backgrounds();
         }
+        self.app.core.watch_power_for_cursor();
         if self.app.core.phase == Phase::Standby {
             self.stand_by()?;
         } else {

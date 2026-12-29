@@ -31,7 +31,7 @@ void mainImage(out vec4 color, in vec2 pixel) {
     float a = exp(-net(p + t * 0.10, t) * 8.0), b = exp(-net(p * 1.55 - t * 0.08 + 5.0, t * 1.2) * 7.0);
     float light = a * 0.55 + b * 0.30 + a * b * 0.9;
     float deep = smoothstep(0.0, 1.0, at.y * 0.75 + 0.35 * noise(at * 1.4 + t * 0.05));
-    vec3 c = mix(vec3(0.10, 0.66, 0.68), vec3(0.015, 0.30, 0.46), deep);
-    c += vec3(0.75, 1.0, 0.88) * light * mix(0.42, 0.20, deep);
+    vec3 c = mix(vec3(0.02, 0.36, 0.45), vec3(0.006, 0.17, 0.32), deep);
+    c += vec3(0.45, 1.0, 0.92) * light * mix(0.27, 0.15, deep);
     color = vec4(c + (hash(pixel) - 0.5) / 255.0, 1.0);
 }

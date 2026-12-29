@@ -19,26 +19,26 @@ stages = { ms = 320, curve = [0.3, 0.7, 0.2, 1.0] }
 [[background]]
 shader = "lagoon"
 resolution = 0.5
-color = { colors = ["#0a5f80", "#1aa0a8"], angle = 90 }
+color = { colors = ["#04405f", "#0a6c7c"], angle = 90 }
 glow = [
-  { x = 30, y = 80, size = 50, color = "#5ff0e040" },
+  { x = 30, y = 80, size = 50, color = "#3fd0c830" },
 ]
 
 [[label]]
 at = { anchor = "center", x = 0, y = -60 }
 text = "{time:%H:%M}"
 size = 250
-weight = 200
+weight = 300
 color = "#ffffff"
-shadow = { size = 30, color = "#003a5055" }
+shadow = { size = 30, color = "#00202fa0" }
 
 [[label]]
 at = { anchor = "center", x = 0, y = 92 }
 text = "{time:%A, %-d %B}"
 size = 26
-weight = 500
+weight = 600
 color = "#ffffff"
-shadow = { size = 12, color = "#003a5088" }
+shadow = { size = 12, color = "#00202fd0" }
 
 [[input]]
 at = { anchor = "bottom", x = 0, y = "9%" }
@@ -69,6 +69,7 @@ text = "{error|info|fingerprint}"
 size = 15
 weight = 600
 color = "#fff3c9"
+shadow = { size = 10, color = "#00202fd0" }
 
 # The login screen
 
@@ -106,6 +107,7 @@ text = "{session}"
 size = 15
 weight = 500
 color = "#e2fbff"
+shadow = { size = 10, color = "#00202fd0" }
 on_click = "next-session"
 
 [[label]]
@@ -115,6 +117,7 @@ text = "{back}"
 size = 15
 weight = 500
 color = "#e2fbff"
+shadow = { size = 10, color = "#00202fd0" }
 
 # The keyboard layout, when it isn't the first one
 
@@ -124,6 +127,7 @@ text = "{other_layout}"
 size = 15
 weight = 500
 color = "#e2fbff"
+shadow = { size = 10, color = "#00202fd0" }
 
 # The boot: how far it is, in the place of the field while no password is asked for
 
@@ -141,6 +145,7 @@ text = "{step}"
 size = 14
 weight = 500
 color = "#ffffff"
+shadow = { size = 10, color = "#00202fd0" }
 
 [[label]]
 at = { anchor = "bottom", x = 0, y = "9% + 34" }
@@ -149,6 +154,7 @@ text = "{left}"
 size = 14
 weight = 500
 color = "#ffffff"
+shadow = { size = 10, color = "#00202fd0" }
 
 [[label]]
 at = { anchor = "top", x = 0, y = 20 }
@@ -157,3 +163,4 @@ text = "{failures}"
 size = 15
 weight = 500
 color = "#ffffff"
+shadow = { size = 10, color = "#00202fd0" }

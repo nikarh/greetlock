@@ -114,9 +114,14 @@ impl View {
         matches!(self.complete, Complete::Shown | Complete::Discarded)
     }
 
+    /// When a background moves on, or the cursor comes or goes.
+    ///
     /// Not while the compositor has to do something first: show the last frame, or say how large the next one is.
     pub fn next_background(&self) -> Option<Instant> {
-        self.background
+        [self.background, self.scene.next_blink()]
+            .into_iter()
+            .flatten()
+            .min()
             .filter(|_| !self.waiting && self.drawn.is_none())
     }
 }

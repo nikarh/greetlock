@@ -2731,6 +2731,25 @@ def a_background_can_be_as_large_as_the_rest(d):
     d.unlock()
 
 
+VEIL = """void mainImage(out vec4 color, in vec2 pixel) {
+    color = vec4(1.0, 0.0, 0.0, 0.5);
+}
+"""
+
+
+@test("shader", prepare=shader('shader = "/etc/greetlock/test.frag"\noverlay = true\nz = 1000\nresolution = 0.5', source=VEIL))
+def a_shader_can_be_in_front(d):
+    d.lock()
+    time.sleep(1)
+    screen = d.vm.screen()
+    red, _, blue = screen.at(0.05, 0.5)
+    expect(125 < red < 180 and blue > 20, f"{red}, {blue} isn't half of each")
+    # The clock is behind it as well
+    brightest = max(min(screen.at(x / 200, y / 200)) for x in range(80, 121) for y in range(20, 60))
+    expect(90 < brightest < 150, f"{brightest}: the clock isn't there, or not behind it")
+    d.unlock()
+
+
 HALVES = """void mainImage(out vec4 color, in vec2 pixel) {
     color = pixel.x < 0.5 * iResolution.x ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 0.0, 1.0, 1.0);
 }
@@ -2771,6 +2790,74 @@ def the_login_screen_keeps_its_shaders(d):
     with greeter_of(d):
         d.wait(lists, 20, "the login screen doesn't show who there is")
         d.vm.wait_for("find /var/cache/greetlock -type f | grep -q .", 5)
+
+
+CURSOR = """[general]
+font = "monospace"
+[[background]]
+color = "#000000"
+[[input]]
+at = { anchor = "left", x = 100 }
+color = "#000000"
+border = 0
+radius = 0
+font_size = 60
+height = 80
+width = 900
+text_color = "#ff0000"
+dot = "*"
+placeholder = ""
+fail_text = ""
+align = "left"
+cursor = true
+"""
+
+
+@test("shader", prepare=lambda d: d.start())
+def the_cursor_blinks(d):
+    with_config(d, CURSOR)
+    d.lock()
+
+    def seen(seconds):
+        """How many of the pictures show something in the field, which is only the cursor."""
+        end, pictures = time.monotonic() + seconds, []
+        while time.monotonic() < end:
+            pictures.append(d.vm.screen().count((255, 0, 0), 60) > 100)
+        print(f"{sum(pictures)} of {len(pictures)}")
+        return pictures
+
+    pictures = seen(4)
+    expect(any(pictures) and not all(pictures), "it doesn't blink")
+    d.unlock()
+
+
+# The clock of the backgrounds again, on the right half, in front and never at rest
+CLOCK_IN_FRONT = CLOCK.replace("0.3);", "pixel.x > 0.5 * iResolution.x ? 1.0 : 0.0);")
+
+
+@test("shader", prepare=shader('shader = "/etc/greetlock/test.frag"'))
+def a_background_sets_off_at_once(d):
+    d.vm.write("/etc/greetlock/beside.frag", CLOCK_IN_FRONT)
+    d.config += '\n[[background]]\nshader = "/etc/greetlock/beside.frag"\noverlay = true\nanimate = "always"\nz = 1000\n'
+    d.vm.write("/etc/greetlock/config.toml", d.config)
+
+    def together(how):
+        d.lock()
+        time.sleep(2)
+        screen = d.vm.screen()
+        moved, passed = screen.at(0.05, 0.5)[0], screen.at(0.95, 0.5)[0]
+        print(f"{how}: {moved / 10} s of {passed / 10} s")
+        expect(passed > 10, "nothing moves")
+        expect(passed - moved <= 2, f"{how} it lost {(passed - moved) / 10} s")
+        d.unlock()
+
+    # Which has to ask first whether the machine is plugged in
+    together("on its own")
+    d.run("setsid greetlock standby > /tmp/lock.log 2>&1 &")
+    d.vm.wait_for("ls /run/user/1001/greetlock-*.sock")
+    time.sleep(1.5)
+    together("from standby")
+    d.vm.root("pkill -x greetlock")
 
 
 @test("shader", prepare=shader('shader = "/etc/greetlock/test.frag"'))

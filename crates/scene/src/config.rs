@@ -38,9 +38,10 @@ const THEMES: [(&str, &str); 11] = [
 ];
 const AURORA: &str = include_str!("../../../dist/themes/aurora.toml");
 
-const SHADERS: [(&str, &str); 10] = [
+const SHADERS: [(&str, &str); 11] = [
     ("arcade", include_str!("../../../dist/shaders/arcade.frag")),
     ("aurora", include_str!("../../../dist/shaders/aurora.frag")),
+    ("crt", include_str!("../../../dist/shaders/crt.frag")),
     ("dunes", include_str!("../../../dist/shaders/dunes.frag")),
     ("glow", include_str!("../../../dist/shaders/glow.frag")),
     ("ink", include_str!("../../../dist/shaders/ink.frag")),
@@ -621,6 +622,8 @@ pub struct Background {
     pub resolution: f32,
     /// Instead of the one in `[general]`
     pub scene: Option<Scene>,
+    /// The shader is on top of what is behind it, and says with the alpha of its color how much of that it hides
+    pub overlay: bool,
     pub z: i32,
 }
 
@@ -649,6 +652,7 @@ impl Background {
         Some(Shader {
             name: name.clone(),
             source: source.ok()?,
+            overlay: self.overlay,
         })
     }
 
@@ -719,6 +723,7 @@ impl Default for Background {
             fps: 30.0,
             resolution: 1.0,
             scene: None,
+            overlay: false,
             z: -100,
         }
     }
@@ -1061,6 +1066,7 @@ impl Default for Label {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Input {
@@ -1089,6 +1095,10 @@ pub struct Input {
     pub fail_text: String,
     /// Shown for a user who gets switched to instead of asked for a password here
     pub switch_text: String,
+    /// Written for each typed character instead of a dot, such as `*`
+    pub dot: Option<char>,
+    /// A block after what was typed, which blinks as in a terminal
+    pub cursor: bool,
     /// The diameter of a dot, in parts of the height
     pub dot_size: f32,
     /// The space between dots, in parts of a dot
@@ -1132,6 +1142,8 @@ impl Default for Input {
             check_text: String::new(),
             fail_text: "{error}".into(),
             switch_text: "Enter to switch to {name}".into(),
+            dot: None,
+            cursor: false,
             dot_size: 0.22,
             dot_spacing: 0.35,
             hide_length: false,
@@ -1391,7 +1403,7 @@ mod tests {
             }
             for background in &config.background {
                 assert!(
-                    background.has_still(),
+                    background.has_still() || background.overlay,
                     "nothing to show in {name} without a GPU"
                 );
                 assert_eq!(background.shader_file(), None, "a shader of {name}");

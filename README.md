@@ -20,7 +20,7 @@ A lock screen and a login screen for Wayland, and a boot splash in front of them
 <sub>The default theme, `aurora`. All pictures here are recorded in virtual machines, by [e2e/demo](e2e/demo), from what
 is in this repository.</sub>
 
-It is young: there is no release yet, and it was mostly run in the virtual machines of its tests. Keep a way in that
+It is young, and it was mostly run in the virtual machines of its tests. Keep a way in that
 doesn't need it, such as another virtual terminal or SSH, while you try it.
 
 ## Lock
@@ -46,10 +46,11 @@ On Hyprland set `misc:allow_session_lock_restore = true`. Without it a lock scre
 
 ## Install
 
-**Arch Linux**: `greetlock-git` from [my package repository](https://github.com/nikarh/arch-repo#using-the-repository),
-built every night from `main`.
+**Arch Linux**: `greetlock` from [my package repository](https://github.com/nikarh/arch-repo#using-the-repository), or
+`greetlock-git`, built every night from `main`. The boot splash is `greetlock-splash` or `greetlock-splash-git`.
 
-**Anything else**: `cargo build --release`, which needs Rust 1.101, glibc 2.36 and the development files of fontconfig,
+**Anything else**: an archive from the [releases](https://github.com/nikarh/greetlock/releases), for x86_64 and aarch64 with
+glibc 2.39 or newer. Or `cargo build --release`, which needs Rust 1.101, glibc 2.36 and the development files of fontconfig,
 libdbus, libinput, PAM, udev, Wayland and libxkbcommon. The binary goes to `/usr/bin`, and these come from `dist/`:
 
 | File | Goes to | For |
@@ -299,6 +300,8 @@ void mainImage(out vec4 color, in vec2 pixel) {
 One from there works if it is a single "Image" without channels (textures, sound, other passes). `iMouse` is always 0, and
 the other inputs don't exist. Shaders there have licenses of their own.
 
+- With `overlay = true` and a high `z` a shader is on top of the texts, and the alpha of its color says how much it hides.
+  `"crt"` is one for that: the lines and dark edges of an old screen, as in the theme `terminal`.
 - On the battery it slowly comes to rest and stays as it is, and gets going again from there once the machine is plugged
   in. A display that is off costs nothing either.
 - It needs the GPU. The boot splash and the login screen without a compositor draw without one, and show the shader's first
@@ -307,6 +310,9 @@ the other inputs don't exist. Shaders there have licenses of their own.
   keeps it in `/var/lib/greetlock-splash/stills`. A `path` of the same background is shown instead.
 - Without that picture (no boot splash is installed, or the shader doesn't work) there are the background's `color` and
   `glow`, or else what is behind it: the background of the theme.
+- `fps` is a limit for each display by itself, and none draws more often than it shows pictures. With `fps = 144` a display
+  with 90 Hz draws 90 times a second, and one with 60 Hz next to it 60 times. Movement is smoothest with the display's own
+  rate or more. Below that, take a whole part of it, such as 45 or 30 for 90 Hz.
 - A shader that is too much for the GPU also makes typing slow. Try a new one with `fps` and `resolution` in mind, and
   only take files that you trust: the file, and the folder it is in, should belong to root.
 
@@ -550,7 +556,7 @@ All but the background have `at = { anchor = "bottom", x = 0, y = "12%" }`: the 
 `previous-session`, `suspend`, `reboot`, `power-off`.
 
 - **background**: `color`, also a gradient, `glow = [{ x, y, size, color }]`, lights on it with places and sizes in percent, `path` (PNG, JPEG or WebP, or `"screenshot"` for the desktop), `blur = { passes, size, noise,
-  contrast, brightness, vibrancy, vibrancy_darkness }`. `shader`, `animate`, `fps`, `resolution` and `scene` are for one that
+  contrast, brightness, vibrancy, vibrancy_darkness }`. `shader`, `animate`, `fps`, `resolution`, `scene` and `overlay` are for one that
   [moves](#backgrounds-that-move).
 - **shape**: `width`, `height`, `color`, `radius` (or `"round"`), `border`, `border_color`, `shadow = { size, color, x, y }`, `blur`
   as of the background, for what is behind a color that lets it through. Without a GPU there is only the color.
@@ -565,7 +571,7 @@ All but the background have `at = { anchor = "bottom", x = 0, y = "12%" }`: the 
   `align`, `shadow`.
 - **bar**: `width`, `height`, `radius`, `color`, `done_color`. How far the boot or an update is, only on the splash.
 - **input**: `width`, `height`, `radius`, `border`, `color`, `border_color`, `check_color`, `fail_color`, `caps_color`,
-  `text_color`, `font`, `font_size`, `weight`, `placeholder`, `prompt_text` (while there is a question, such as for a one-time code: `"{prompt}"`), `check_text`, `fail_text`, `switch_text`, `dot_size`,
+  `text_color`, `font`, `font_size`, `weight`, `placeholder`, `prompt_text` (while there is a question, such as for a one-time code: `"{prompt}"`), `check_text`, `fail_text`, `switch_text`, `dot` (a character for each typed one, such as `"*"`, instead of a dot), `cursor` (a block after it that blinks, on the battery only for 10 seconds after a key), `dot_size`,
   `dot_spacing`, `hide_length`, `align`, `submit` (a button once something was typed), `caps_icon`, `shake` (how far it
   moves after a wrong password), `shadow`.
 
