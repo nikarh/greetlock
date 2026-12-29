@@ -568,7 +568,7 @@ All but the background have `at = { anchor = "bottom", x = 0, y = "12%" }`: the 
   `align`, `shadow`.
 - **bar**: `width`, `height`, `radius`, `color`, `done_color`. How far the boot or an update is, only on the splash.
 - **input**: `width`, `height`, `radius`, `border`, `color`, `border_color`, `check_color`, `fail_color`, `caps_color`,
-  `text_color`, `font`, `font_size`, `weight`, `placeholder`, `prompt_text` (while there is a question, such as for a one-time code: `"{prompt}"`), `check_text`, `fail_text`, `switch_text`, `dot_size`,
+  `text_color`, `font`, `font_size`, `weight`, `placeholder`, `prompt_text` (while there is a question, such as for a one-time code: `"{prompt}"`), `check_text`, `fail_text`, `switch_text`, `dot` (a character for each typed one, such as `"*"`, instead of a dot), `dot_size`,
   `dot_spacing`, `hide_length`, `align`, `submit` (a button once something was typed), `caps_icon`, `shake` (how far it
   moves after a wrong password), `shadow`.
 

@@ -1092,6 +1092,8 @@ pub struct Input {
     pub fail_text: String,
     /// Shown for a user who gets switched to instead of asked for a password here
     pub switch_text: String,
+    /// Written for each typed character instead of a dot, such as `*`
+    pub dot: Option<char>,
     /// The diameter of a dot, in parts of the height
     pub dot_size: f32,
     /// The space between dots, in parts of a dot
@@ -1135,6 +1137,7 @@ impl Default for Input {
             check_text: String::new(),
             fail_text: "{error}".into(),
             switch_text: "Enter to switch to {name}".into(),
+            dot: None,
             dot_size: 0.22,
             dot_spacing: 0.35,
             hide_length: false,

@@ -973,6 +973,29 @@ mod tests {
     }
 
     #[test]
+    fn characters_instead_of_dots_stay_inside() {
+        let mut stage = Screen::new("[[input]]\nplaceholder = \"\"\ndot = \"*\"");
+        let mut signs = |typed| {
+            stage.state.field.typed = typed;
+            stage.draw(0);
+            let ops = stage.draw(1000);
+            let field = boxes(&ops)[0];
+            assert_eq!(boxes(&ops).len(), 1, "no dots");
+            let images = ops.iter().filter_map(|op| match op {
+                Op::Image { rect, .. } => Some(*rect),
+                _ => None,
+            });
+            (field, images.collect::<Vec<_>>())
+        };
+        assert_eq!(signs(0).1, []);
+        let (two, five) = (signs(2).1[0], signs(5).1[0]);
+        assert!(five.width > two.width);
+        let (field, all) = signs(400);
+        assert!(all[0].width > five.width);
+        assert!(all[0].x > field.x && all[0].x + all[0].width < field.x + field.width);
+    }
+
+    #[test]
     fn hidden_length_shows_no_dots() {
         let mut stage = Screen::new("[[input]]\nhide_length = true\nplaceholder = \"\"");
         stage.state.field.typed = 3;

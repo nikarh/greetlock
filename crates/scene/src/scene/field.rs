@@ -16,6 +16,8 @@ pub struct InputView {
     dots: Option<Tween<f32>>,
     border: Option<Tween<Gradient>>,
     text: Cached,
+    /// The typed characters, if they are written
+    signs: Cached,
     /// How many failures there were, and since when it shakes about the last one
     failures: Option<usize>,
     shaken: Option<Instant>,
@@ -91,6 +93,7 @@ impl InputView {
 
     pub fn forget_text(&mut self) {
         self.text = Cached::default();
+        self.signs = Cached::default();
     }
 
     /// Returns whether it is still moving.
@@ -141,7 +144,10 @@ impl InputView {
         let typed = typed as f32;
         let dots = self.dots.get_or_insert_with(|| Tween::new(typed));
         let (dots, typing) = dots.to(typed, animations.dots, now);
-        draw_dots(input, &inside, dots, frame.ops);
+        match input.dot {
+            Some(sign) => self.draw_signs(input, &inside, sign, dots, frame),
+            None => draw_dots(input, &inside, dots, frame.ops),
+        }
 
         let quiet = input.hide_length && field.typed > 0 && field.status != Status::Checking;
         let template = if quiet {
@@ -285,6 +291,53 @@ impl InputView {
         let rect = Rect::new(x, y, drawn.width, drawn.height).round();
         let clip = (drawn.width > room).then_some(Rect { x, ..inside.room });
         frame.ops.push(text_op(drawn, rect, opacity, clip));
+    }
+}
+
+impl InputView {
+    /// As a terminal does it: the same character for each that was typed, as wide as the font has it.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn draw_signs(
+        &mut self,
+        input: &Input,
+        places: &Inside,
+        sign: char,
+        dots: f32,
+        frame: &mut Frame,
+    ) {
+        let (scale, room) = (frame.size.scale, places.room.width);
+        let size = input.font_size * scale;
+        // More than there is room for in any font that can be read
+        let most = (room / (size * 0.2).max(1.0)).ceil();
+        let count = dots.ceil().clamp(0.0, most) as usize;
+        if count == 0 {
+            return;
+        }
+        let style = Style {
+            family: input.font.as_ref().unwrap_or(&frame.config.general.font),
+            weight: input.weight,
+            size,
+            color: input.text_color,
+            align: Align::Left,
+            shadow: None,
+        };
+        let fonts = &mut *frame.tools.fonts;
+        let text: String = std::iter::repeat_n(sign, count).collect();
+        let drawn = self.signs.get(&text, scale, room, || {
+            let all = fonts.draw(&text, &style);
+            if all.width <= room {
+                return all;
+            }
+            // The longest passwords stop growing at the edge
+            #[allow(clippy::cast_precision_loss)]
+            let fit = (count as f32 * room / all.width).floor().max(1.0) as usize;
+            let fit: String = text.chars().take(fit).collect();
+            fonts.draw(&fit, &style)
+        });
+        let x = places.start(input, drawn.width);
+        let y = places.all.y + (places.all.height - drawn.height) / 2.0;
+        let rect = Rect::new(x, y, drawn.width, drawn.height).round();
+        frame.ops.push(text_op(drawn, rect, 1.0, None));
     }
 }
 
