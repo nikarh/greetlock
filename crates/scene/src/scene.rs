@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use greetlock_os::LocalTime;
 use greetlock_render::text::{self, Fonts, Style, Text};
-use greetlock_render::{Bitmap, Colors, Op, Rect, Shader};
+use greetlock_render::{Bitmap, Colors, Op, Rect, Shader, ZOOMED_AROUND};
 use zeroize::Zeroizing;
 
 use self::field::InputView;
@@ -30,6 +30,7 @@ use crate::config::{
 };
 use crate::images::Images;
 use crate::template::{self, Variables};
+use crate::{config, physical};
 
 pub use self::motion::{ease, progress};
 
@@ -227,12 +228,30 @@ impl Frame<'_, '_> {
 #[derive(Debug, Clone, Default)]
 pub struct OutputName {
     pub name: String,
+    /// The compositor's
     pub description: String,
+    /// Maker, model and serial number, as the display says them. Empty if it doesn't
+    pub monitor: String,
 }
 
 impl OutputName {
+    /// Whether this is a part of what the display says it is. The name of the output is only for one that says nothing,
+    /// as any display can be plugged in there.
+    #[must_use]
+    pub fn is_monitor(&self, wanted: &str) -> bool {
+        !wanted.is_empty()
+            && if self.monitor.is_empty() {
+                self.name == wanted
+            } else {
+                self.monitor.contains(wanted)
+            }
+    }
+
     fn is(&self, wanted: Option<&str>) -> bool {
-        wanted.is_none_or(|w| !w.is_empty() && (self.name == w || self.description.starts_with(w)))
+        wanted.is_none_or(|w| {
+            !w.is_empty()
+                && (self.name == w || self.description.starts_with(w) || self.monitor.contains(w))
+        })
     }
 }
 
@@ -254,7 +273,13 @@ impl Scene {
                 }
             };
         }
-        add!(background, Kind::Background(Backdrop::default()));
+        add!(
+            background,
+            Kind::Background(Backdrop {
+                scene: config.general.scene,
+                ..Backdrop::default()
+            })
+        );
         add!(shape, Kind::Shape);
         add!(image, Kind::Image);
         add!(avatar, Kind::Avatar(Letters::default()));
@@ -485,16 +510,41 @@ struct Backdrop {
     colors: OnceCell<Rc<Colors>>,
     /// None if it could not be read
     shader: OnceCell<Option<Rc<Shader>>>,
+    /// The one in `[general]`
+    scene: config::Scene,
     /// As in `Scene`
     pace: Option<Duration>,
 }
 
 impl Backdrop {
     fn draw(&mut self, widget: &Background, frame: &mut Frame) {
+        self.pace = None;
+        let all = frame.size.rect();
+        let zoom = match widget.scene.unwrap_or(self.scene) {
+            config::Scene::Whole => 1.0,
+            config::Scene::Zoom => physical::zoomed((all.width, all.height), frame.size.scale),
+        };
+        let of = widget.shader.as_deref().filter(|_| widget.path.is_none());
+        if let Some(shader) = of.filter(|_| !frame.tools.shaders) {
+            let Size { width, height, .. } = frame.size;
+            let around = (all.width * ZOOMED_AROUND.0, all.height * ZOOMED_AROUND.1);
+            if let Some((bitmap, side)) = frame.tools.images.still(shader, (width, height)) {
+                let (across, down) = bitmap.size();
+                frame.ops.push(Op::Image {
+                    bitmap,
+                    rect: all
+                        .cover_from(across, down, side.left())
+                        .zoomed(zoom, around),
+                    radius: 0.0,
+                    opacity: 1.0,
+                    clip: None,
+                });
+                return;
+            }
+        }
         if widget.has_still() {
             background(widget, &self.colors, frame);
         }
-        self.pace = None;
         if !frame.tools.shaders {
             return;
         }
@@ -508,6 +558,7 @@ impl Backdrop {
             shader: shader.clone(),
             seconds: at.as_secs_f32(),
             resolution: widget.resolution.clamp(0.05, 1.0),
+            zoom,
         });
     }
 }
@@ -807,6 +858,7 @@ mod tests {
             let output = OutputName {
                 name: "DP-1".into(),
                 description: "Dell U2720Q".into(),
+                monitor: String::new(),
             };
             Self {
                 scene: Scene::new(&config, Mode::Lock, &output),

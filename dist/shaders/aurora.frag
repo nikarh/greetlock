@@ -68,7 +68,8 @@ float stars(vec2 at, float t) {
 
 void mainImage(out vec4 color, in vec2 pixel) {
     float t = iTime + 40.0;
-    vec2 at = pixel / iResolution.y;
+    // The same in the middle of a display of any shape
+    vec2 at = (pixel - vec2(0.5 * iResolution.x, 0.0)) / iResolution.y + vec2(0.8889, 0.0);
     const float shore = 0.20;
 
     // The lake is the sky upside down, moved by small waves

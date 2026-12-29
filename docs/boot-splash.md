@@ -230,9 +230,27 @@ resolves to, the compiled keymap, the record and the time zone.
 
 A background with a shader gets a still picture, as the splash draws without the GPU. `splash-image` has it drawn by a
 process of its own, for 20 seconds at most: a driver that crashes or hangs costs only the picture. If the GPU can't, Mesa
-draws it with the processor. It is as large as the shader is drawn on the largest display, and kept in
-`/var/lib/greetlock-splash/stills` until the shader or that size changes, for a time when neither works: an update may just
-have replaced the driver. The splash at shutdown only takes what is there (`--no-drawing`), as it has no time.
+draws it with the processor. The pictures are kept in `/var/lib/greetlock-splash/stills` until the shader or the displays
+change, for a time when neither works: an update may just have replaced the driver. The splash at shutdown only takes what
+is there (`--no-drawing`), as it has no time.
+
+There is a picture for each display that was plugged in when an image was built or the machine was shut down, the last
+eight of them. One that is new gets the picture of the closest shape, cut to fit, until the image is built again.
+
+Many shaders only show more on a wider display, so one large picture is enough for several: its middle, or what is at its
+left or right edge. Nobody has to say which shaders those are. Each display's own picture is drawn too and compared with
+that part of the large one, in squares of a 90th of the height, and it is only left out if they are the same.
+`index.toml` beside the pictures says for each display which file it uses, and by how much the two differ in the square
+where they differ most, of 255. Up to 20 is the same picture, as edges come out a bit different in another size, if all
+squares together differ by no more than 1 on average:
+
+```toml
+[[still]]
+screen = [2560, 1440]
+file = "…"
+side = "left"
+differs = 4.2
+```
 
 The hook for mkinitcpio and the module for dracut only
 add the program and its units to that. After a change of the config the image has to be built again.

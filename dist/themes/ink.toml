@@ -18,6 +18,8 @@ stages = { ms = 320, curve = [0.3, 0.7, 0.2, 1.0] }
 
 [[background]]
 shader = "ink"
+# All of it on every display: the picture lives from where things are in it
+scene = "whole"
 resolution = 0.5
 color = { colors = ["#f0ebe0", "#e2dfd6", "#8b9296", "#2b333a"], angle = 90 }
 

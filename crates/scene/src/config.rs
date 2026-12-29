@@ -8,7 +8,6 @@ use std::marker::PhantomData;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
-use crate::manifest::STILLS;
 use greetlock_render::Shader;
 use serde::de::{self, IntoDeserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -108,8 +107,36 @@ pub struct General {
     pub fail_timeout: u64,
     pub display_off: DisplayOff,
     pub renderer: Renderer,
-    /// Pixels for each unit of a size, instead of what fits the display, by the name of its output
+    /// What the config's sizes are measured by
+    pub sizes: Sizes,
+    /// What `zoom` and `scale` do to backgrounds with a shader that don't say it themselves
+    pub scene: Scene,
+    /// How much larger everything is than its size says, on every display
+    pub zoom: f32,
+    /// Pixels for each unit of a size, instead of what fits the display, by the name of the display or a part of it
     pub scale: BTreeMap<String, f32>,
+}
+
+/// What is the same on every display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sizes {
+    /// How many millimeters a thing has
+    #[default]
+    Physical,
+    /// How much of the display it takes
+    Screen,
+}
+
+/// How much of what a shader draws is on the display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scene {
+    #[default]
+    Whole,
+    /// It is as large in comparison with everything else as on a display on which one unit is one, so a part of it can be
+    /// outside
+    Zoom,
 }
 
 impl General {
@@ -117,6 +144,15 @@ impl General {
     #[must_use]
     pub fn picture_limit(&self) -> usize {
         self.picture_memory.get() as usize * (1 << 20)
+    }
+
+    #[must_use]
+    pub fn zoom(&self) -> f32 {
+        if self.zoom.is_finite() {
+            self.zoom.clamp(0.25, 4.0)
+        } else {
+            1.0
+        }
     }
 
     #[must_use]
@@ -147,6 +183,9 @@ impl Default for General {
             fail_timeout: 3000,
             display_off: DisplayOff::default(),
             renderer: Renderer::Auto,
+            sizes: Sizes::default(),
+            scene: Scene::default(),
+            zoom: 1.0,
             scale: BTreeMap::new(),
         }
     }
@@ -580,6 +619,8 @@ pub struct Background {
     pub fps: f32,
     /// Of the display, from 0 to 1. Less is less work
     pub resolution: f32,
+    /// Instead of the one in `[general]`
+    pub scene: Option<Scene>,
     pub z: i32,
 }
 
@@ -619,10 +660,10 @@ impl Background {
         (!known).then_some(name)
     }
 
-    /// Where the still picture of the shader is kept, if the config names none. Another shader has another file, also under
-    /// the same name.
+    /// For the still pictures of the shader: something else for another shader, also under the same name. `None` if the config
+    /// names a picture.
     #[must_use]
-    pub fn still(&self) -> Option<PathBuf> {
+    pub fn still(&self) -> Option<String> {
         if self.path.is_some() {
             return None;
         }
@@ -634,7 +675,7 @@ impl Background {
             .fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| {
                 (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
             });
-        Some(Path::new(STILLS).join(format!("{hash:016x}.png")))
+        Some(format!("{hash:016x}"))
     }
 
     /// How many pixels of a display are drawn.
@@ -677,6 +718,7 @@ impl Default for Background {
             animate: Animate::default(),
             fps: 30.0,
             resolution: 1.0,
+            scene: None,
             z: -100,
         }
     }
@@ -1270,6 +1312,7 @@ mod tests {
         let every = r##"
             [general]
             theme = "dusk"
+            zoom = 1.2
             scale = { "eDP-1" = 2.0 }
             [[background]]
             mode = "splash"

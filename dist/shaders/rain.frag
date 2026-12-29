@@ -63,7 +63,8 @@ vec3 still(vec2 at) {
     return vec3(d * drop * 2.0, drop);
 }
 void mainImage(out vec4 color, in vec2 pixel) {
-    vec2 at = pixel / iResolution.y;
+    // The same in the middle of a display of any shape
+    vec2 at = (pixel - vec2(0.5 * iResolution.x, 0.0)) / iResolution.y + vec2(0.8889, 0.0);
     vec3 a = drops(at, 9.0, 0.07), b = drops(at + 3.3, 17.0, 0.05), s = still(at);
     vec2 bend = a.xy + b.xy * 0.7 + s.xy * 0.6;
     float wet = max(max(a.z, b.z), s.z);

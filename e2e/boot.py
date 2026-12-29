@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 import traceback
 from pathlib import Path
 
@@ -353,6 +354,8 @@ def a_shader_has_a_still_picture(vm, film):
     vm.root("mv /dev/dri /dev/dri-away; greetlock splash-image /root/image; mv /dev/dri-away /dev/dri")
     assert vm.root(f"stat -c %i:%Y {stills}/*.png") == first, "it was drawn again"
     assert vm.root(f"cmp {stills}/*.png /root/image{stills}/*.png && echo same") == "same"
+    # Not by the output, where any display can be plugged in
+    assert vm.root("greetlock displays").startswith("RHT QEMU Monitor"), vm.root("greetlock displays")
 
     def places(screen):
         return [screen.at(x / 100, y / 100) for x in (3, 20, 97) for y in range(20, 85, 3)]
@@ -374,6 +377,61 @@ def a_shader_has_a_still_picture(vm, film):
     pictures = film.after(is_aurora)
     seen = {tuple(places(screen)) for screen in pictures}
     assert len(pictures) > 1 and len(seen) == 1, f"{len(seen)} backgrounds in {len(pictures)} pictures"
+
+
+@test(cards=("virtio-gpu-pci", "virtio-gpu-pci,xres=1720,yres=720"))
+def displays_of_other_shapes(vm, film):
+    """Each shows what the shader draws for it. One picture is enough where the wider display only shows more."""
+    def files(config_text):
+        vm.write("/etc/greetlock/config.toml", config_text)
+        vm.root("greetlock splash-image /root/image")
+        index = tomllib.loads(vm.root("cat /var/lib/greetlock-splash/stills/index.toml"))
+        assert sorted(index["seen"]) == [[1280, 800], [1720, 720]], index
+        there = vm.root("ls /var/lib/greetlock-splash/stills/*.png").split()
+        used = {still["file"] for still in index["still"]}
+        assert {Path(path).name for path in there} == used, (there, index)
+        return used
+
+    # Its lights are at a part of the width
+    assert len(files('[[background]]\nshader = "glow"\n')) == 2
+    assert len(files(config("aurora"))) == 1
+    encrypt(vm, [PASSWORD])
+    build_image(vm)
+    film.restart()
+    film.question(lambda s: s.at(0.45, 0.89) != s.at(0.40, 0.89))
+    film.during(1)
+    first, second = film.still(), vm.screen("second", card=1)
+    film.pictures.append((99, second))
+    vm.png(vm.dir / "shapes-first.png")
+    assert (second.width, second.height) == (1720, 720)
+    assert_same(first, second, [(x, y) for x in range(40, 480, 20) for y in range(200, 500, 20)])
+
+
+def assert_same(first, second, places):
+    """Around the middle of 1720x720 is what 1280x800 shows, at the same part of the height."""
+    def far(aside):
+        both = [(first.at(x, y), second.at(860 + (x - 640) * 9 // 10 + aside, y * 9 // 10)) for x, y in places]
+        return sum(max(abs(a - b) for a, b in zip(*pair)) for pair in both) / len(both)
+
+    assert far(0) < 12 and far(0) < 0.6 * min(far(60), far(-60)), [far(aside) for aside in (-60, 0, 60)]
+
+
+@test(cards=("virtio-gpu-pci", "virtio-gpu-pci,xres=1720,yres=720"))
+def one_picture_for_all_displays(vm, film):
+    """With sizes that are parts of the display everything is at the same place in the picture, also in a larger one."""
+    text = config("aurora").removesuffix(SCALE)
+    whole = "[general]\nsizes = \"screen\"\nzoom = 1.5"
+    vm.write("/etc/greetlock/config.toml", text.replace("[general]", whole + '\nscene = "zoom"', 1))
+    encrypt(vm, [PASSWORD])
+    build_image(vm)
+    film.restart()
+    film.question(lambda s: s.at(0.45, 0.89) != s.at(0.40, 0.89))
+    film.during(1)
+    first, second = film.still(), vm.screen("second", card=1)
+    film.pictures.append((99, second))
+    # The background, and the row with the field
+    assert_same(first, second, [(x, y) for x in range(40, 480, 20) for y in range(200, 500, 20)])
+    assert_same(first, second, [(x, y) for x in range(300, 980, 10) for y in range(640, 760, 8)])
 
 
 @test()
@@ -782,8 +840,9 @@ def nothing_changes_its_size_with_the_driver(vm, film):
     """The firmware's picture says nothing about the size of the display, but the image knows it. The field of 500 is 10 cm
     wide from the first picture to the login screen."""
     vm.root("sed -i 's/gfxpayload=keep/gfxpayload=1280x800x32/' /boot/grub/grub.cfg")
-    vm.write("/etc/greetlock/config.toml", config().removesuffix(SCALE))
-    expected = 100 / millimeters(vm) * 1280
+    # And a zoom counts everywhere
+    vm.write("/etc/greetlock/config.toml", config().removesuffix(SCALE).replace("[general]", "[general]\nzoom = 1.2", 1))
+    expected = 1.2 * 100 / millimeters(vm) * 1280
     late_driver(vm)
     film.restart()
     film.question(lambda screen: is_splash(screen) and field(screen) > 300)
@@ -796,7 +855,8 @@ def nothing_changes_its_size_with_the_driver(vm, film):
     third = field(film.still())
     displays = vm.root("journalctl -b -o cat -u greetlock-splash | grep ' is '")
     assert displays.count("1280x800") == 2, displays
-    assert all(abs(width - expected) <= 2 for width in [first, second, third]), (first, second, third, expected, displays)
+    # Its round ends are a bit narrower where it is measured
+    assert first == second == third and abs(first - expected) <= 8, (first, second, third, expected, displays)
 
 
 @test(cards=("VGA",))

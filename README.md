@@ -303,7 +303,8 @@ the other inputs don't exist. Shaders there have licenses of their own.
   in. A display that is off costs nothing either.
 - It needs the GPU. The boot splash and the login screen without a compositor draw without one, and show the shader's first
   picture. greetlock draws that one while the initramfs with the boot splash is built, with the GPU or else with Mesa's
-  software renderer, and keeps it in `/var/lib/greetlock-splash/stills`. A `path` of the same background is shown instead.
+  software renderer, in the shape of [each display](docs/boot-splash.md#in-the-initramfs) that was plugged in so far, and
+  keeps it in `/var/lib/greetlock-splash/stills`. A `path` of the same background is shown instead.
 - Without that picture (no boot splash is installed, or the shader doesn't work) there are the background's `color` and
   `glow`, or else what is behind it: the background of the theme.
 - A shader that is too much for the GPU also makes typing slow. Try a new one with `fps` and `resolution` in mind, and
@@ -344,7 +345,45 @@ Colors are `"#rrggbb"` or `"#rrggbbaa"`. A border color can be a gradient: `{ co
 | `fail_timeout` | `3000` | how long an error shows, in milliseconds |
 | `display_off` | `{ ac = 600, battery = 60 }` | after how many seconds without anybody there the displays are turned off, plugged in and on the battery. `0`: never. [More below](#displays-that-turn-off) |
 | `renderer` | `"auto"` | `"gl"`, `"cpu"`, or the GPU if it works |
-| `scale` | by the size of the display | pixels for each fifth of a millimeter, for some outputs, such as `{ "HDMI-A-1" = 2.0 }`. For a television far away, or a display that says a wrong size |
+| `sizes` | `"physical"` | `"physical"`: as many millimeters on every display. `"screen"`: the same part of every display, so a small one looks like a large one from further away. The same on one with 27 inches |
+| `scene` | `"whole"` | of backgrounds with a shader: `"whole"` shows all of it on every display. With `"zoom"` it gets larger with `zoom` and `scale` like everything else, and [a part of it is outside](#the-same-picture-on-every-display) |
+| `zoom` | `1.0` | makes everything larger or smaller, on every display: `1.2` is a fifth larger. From `0.25` to `4` |
+| `scale` | by the size of the display | pixels for each fifth of a millimeter on some displays, such as `{ "GSM LG ULTRAWIDE" = 1.2 }`. For a television far away, or a display that says a wrong size. `zoom` doesn't change it. [Which name](#names-of-displays) |
+
+#### The same picture on every display
+
+By default the clock has as many millimeters on a laptop as on a large monitor, and the background is all there on both. So
+on the laptop the clock covers more of it. To have everything at the same place of the picture:
+
+```toml
+[general]
+sizes = "screen"
+zoom = 1.5          # if things are too small then
+```
+
+`scene = "zoom"` is about the background. All of it is on a display with 27 inches and without `zoom`. Where things are
+larger in comparison with the display, the background is too, and only the part around the lower middle is seen:
+
+| | `sizes = "physical"` | `sizes = "screen"` |
+|---|---|---|
+| `scene = "whole"` | sizes in millimeters, all of the background | the same picture everywhere, all of the background |
+| `scene = "zoom"` | sizes in millimeters, also in the background | the same picture everywhere, `zoom` cuts off its edges |
+
+A `[[background]]` can have a `scene` of its own, which counts more than the one in `[general]`. Those of `ink` and
+`poster` are always whole. Pictures and colors always fill the display.
+
+#### Names of displays
+
+`greetlock displays` lists what is plugged in, and the scale that each display has now:
+
+```
+GSM LG ULTRAWIDE
+  HDMI-A-1, 3440x1440, scale 0.86
+```
+
+The first line is what the display calls itself: maker, model and, if it has one, the serial number. A part of it is
+enough for `scale`, so the model alone is for every display of that model. The name stays the same whatever the display is
+plugged into, so the name of the output, `HDMI-A-1`, only counts for a display that says nothing about itself.
 
 #### Displays that turn off
 
@@ -498,7 +537,7 @@ as many as you like. All of them have:
 
 | Key | |
 |---|---|
-| `output` | only there: the name, or the start of the description |
+| `output` | only there: the name of the output, the start of the compositor's description, or a part of [the display's name](#names-of-displays) |
 | `mode` | only on the `"lock"`, `"greeter"` or `"splash"` screen, or on some of them: `["lock", "greeter"]` |
 | `z` | what is in front, higher is closer |
 | `when` | only while nobody does anything (`"idle"`), the password is asked for (`"asking"`) or everybody is shown (`"choosing"`), or some of them: `["idle", "asking"]`. The boot splash is `"asking"` while there is a question. Not for the background and the bar |
@@ -511,7 +550,7 @@ All but the background have `at = { anchor = "bottom", x = 0, y = "12%" }`: the 
 `previous-session`, `suspend`, `reboot`, `power-off`.
 
 - **background**: `color`, also a gradient, `glow = [{ x, y, size, color }]`, lights on it with places and sizes in percent, `path` (PNG, JPEG or WebP, or `"screenshot"` for the desktop), `blur = { passes, size, noise,
-  contrast, brightness, vibrancy, vibrancy_darkness }`. `shader`, `animate`, `fps` and `resolution` are for one that
+  contrast, brightness, vibrancy, vibrancy_darkness }`. `shader`, `animate`, `fps`, `resolution` and `scene` are for one that
   [moves](#backgrounds-that-move).
 - **shape**: `width`, `height`, `color`, `radius` (or `"round"`), `border`, `border_color`, `shadow = { size, color, x, y }`, `blur`
   as of the background, for what is behind a color that lets it through. Without a GPU there is only the color.

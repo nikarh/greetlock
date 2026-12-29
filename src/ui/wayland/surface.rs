@@ -758,6 +758,7 @@ impl App {
                     shader: Rc::new(shader),
                     seconds: 0.0,
                     resolution: 1.0,
+                    zoom: 1.0,
                 });
             }
         }

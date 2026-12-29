@@ -7,7 +7,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use greetlock_display::Devices;
+use greetlock_display::{Devices, Plugged};
 use greetlock_keys::Layout;
 use greetlock_os::files;
 use greetlock_render::decode::{HEAD, is_picture};
@@ -148,19 +148,21 @@ pub fn write(config_file: &Path, directory: &Path, draws: bool) -> Result<(), Er
     }
     let image = Image(directory);
     // Without one it has the look it comes with, as everywhere
-    let mut config = if config_file.exists() {
+    let config = if config_file.exists() {
         Config::load(config_file)?
     } else {
         Config::built_in()
     };
-    let mut displays = Vec::new();
-    if let Ok(devices) = Devices::new() {
-        displays = greetlock_display::plugged(&devices, &config.general.scale);
-    }
+    let displays = Devices::new().map_or_else(
+        |_| Vec::new(),
+        |devices| greetlock_display::plugged(&devices, &config.general),
+    );
+    let screens: Vec<_> = displays.iter().map(|display| display.screen).collect();
     if draws {
-        stills::make(&config, &displays);
+        stills::make(&config, &screens);
+    } else {
+        stills::see(&screens);
     }
-    stills::show(&mut config);
     // Parsed here, so that the splash needs no parser
     let file = |name: &str| format!("{}/{name}", manifest::DIRECTORY);
     image.write(&file("config"), &config.compile()?)?;
@@ -172,9 +174,30 @@ pub fn write(config_file: &Path, directory: &Path, draws: bool) -> Result<(), Er
         }
     }
 
+    let of_splash = Config {
+        background: config
+            .background
+            .iter()
+            .filter(|b| shown(&b.mode))
+            .cloned()
+            .collect(),
+        ..Config::default()
+    };
+    let mut still = stills::of(&of_splash);
+    let files: BTreeSet<_> = still.iter().map(|still| still.file.clone()).collect();
+    for file in files {
+        match read_picture(&file) {
+            Ok(content) => image.write(&file, &content)?,
+            Err(error) => {
+                tracing::warn!("the picture {file} is left out: {error}");
+                still.retain(|still| still.file != file);
+            }
+        }
+    }
     let manifest = Manifest {
         font: image.fonts(&config)?,
-        display: displays,
+        display: Plugged::known(&displays),
+        still,
     };
     image.write(&file("manifest"), &manifest.compile()?)?;
 

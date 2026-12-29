@@ -1,12 +1,12 @@
 //! The displays, straight on the kernel's drivers: a card has connectors, and what is plugged in there gets a picture of
 //! its own.
 
-use std::collections::BTreeMap;
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::rc::Rc;
 
+use crate::monitor;
 use drm::buffer::{Buffer as _, DrmFourcc, DrmModifier, PlanarBuffer};
 use drm::control::{
     Device as _, Event, FbCmd2Flags, Mode, ModeTypeFlags, PageFlipFlags, connector, crtc,
@@ -15,6 +15,7 @@ use drm::control::{
 use greetlock_os::mailbox::{Inbox, Mailbox};
 use greetlock_render::Op;
 use greetlock_render::cpu::{Painter, Target};
+use greetlock_scene::config::{General, Sizes};
 use greetlock_scene::manifest::Display;
 use greetlock_scene::physical;
 use greetlock_scene::scene::{OutputName, Size};
@@ -134,8 +135,7 @@ pub struct Cards<T> {
 /// How large things are on each display.
 #[derive(Debug, Default)]
 pub struct Scales {
-    /// By the name of the output
-    pub config: BTreeMap<String, f32>,
+    pub config: General,
     /// For the firmware's picture
     pub known: Vec<Display>,
 }
@@ -143,7 +143,7 @@ pub struct Scales {
 impl Scales {
     fn of(
         &self,
-        output: &str,
+        output: &OutputName,
         pixels: (u32, u32),
         size: Option<(u32, u32)>,
         firmware: bool,
@@ -154,19 +154,46 @@ impl Scales {
         } else {
             1.0
         };
-        if firmware {
+        if firmware && self.config.sizes == Sizes::Physical {
             let mut known = self.known.iter().filter(|display| display.pixels == pixels);
             let first = known.next().map(|display| display.scale);
             // It could be any of them
             let sure = first.filter(|scale| known.all(|other| (other.scale - scale).abs() < 0.01));
-            return physical::choose(&self.config, output, pixels, None, sure.unwrap_or(guess));
+            return physical::configured(&self.config, output)
+                .or(sure)
+                .unwrap_or(guess * self.config.zoom());
         }
         physical::choose(&self.config, output, pixels, size, guess)
     }
 }
 
-/// The displays that are plugged in and know their size, for `Scales` when there is only the firmware's picture.
-pub fn plugged(devices: &dyn Open, config: &BTreeMap<String, f32>) -> Vec<Display> {
+/// A display as its driver knows it.
+#[derive(Debug, Clone)]
+pub struct Plugged {
+    pub name: OutputName,
+    pub pixels: (u32, u32),
+    /// The same as it is looked at
+    pub screen: (u32, u32),
+    pub scale: f32,
+    /// It says how large it is, or the config says the scale. Otherwise that is a guess
+    pub sure: bool,
+}
+
+impl Plugged {
+    /// For `Scales` when there is only the firmware's picture.
+    #[must_use]
+    pub fn known(all: &[Self]) -> Vec<Display> {
+        let sure = all.iter().filter(|display| display.sure);
+        sure.map(|display| Display {
+            pixels: display.pixels,
+            scale: display.scale,
+        })
+        .collect()
+    }
+}
+
+/// The displays that are plugged in.
+pub fn plugged(devices: &dyn Open, config: &General) -> Vec<Plugged> {
     let mut found = Vec::new();
     for name in devices.list("dri") {
         if !name.starts_with("dri/card") {
@@ -193,13 +220,57 @@ pub fn plugged(devices: &dyn Open, config: &BTreeMap<String, f32>) -> Vec<Displa
                 continue;
             };
             let pixels = (mode.size().0.into(), mode.size().1.into());
-            let scale = physical::choose(config, &info.to_string(), pixels, info.size(), 0.0);
-            if info.state() == connector::State::Connected && scale > 0.0 {
-                found.push(Display { pixels, scale });
+            if info.state() != connector::State::Connected {
+                continue;
             }
+            let output = named(&info);
+            let turned = matches!(up(&device, *connector), Up::Left | Up::Right);
+            let scales = Scales {
+                config: config.clone(),
+                known: Vec::new(),
+            };
+            found.push(Plugged {
+                scale: scales.of(&output, pixels, info.size(), false),
+                sure: physical::is_known(config, &output, pixels, info.size()),
+                name: output,
+                pixels,
+                screen: if turned { (pixels.1, pixels.0) } else { pixels },
+            });
         }
     }
     found
+}
+
+fn up(device: &Device, connector: connector::Handle) -> Up {
+    let Ok(properties) = device.get_properties(connector) else {
+        return Up::Top;
+    };
+    for (handle, value) in properties {
+        let Ok(info) = device.get_property(handle) else {
+            continue;
+        };
+        if info.name().to_bytes() != b"panel orientation" {
+            continue;
+        }
+        if let property::Value::Enum(Some(value)) = info.value_type().convert_value(value) {
+            return match value.name().to_bytes() {
+                b"Upside Down" => Up::Bottom,
+                b"Left Side Up" => Up::Left,
+                b"Right Side Up" => Up::Right,
+                _ => Up::Top,
+            };
+        }
+    }
+    Up::Top
+}
+
+fn named(info: &connector::Info) -> OutputName {
+    let name = info.to_string();
+    OutputName {
+        monitor: monitor::name(&name, ""),
+        description: String::new(),
+        name,
+    }
 }
 
 /// The first mode of a display with this mark.
@@ -476,15 +547,12 @@ impl<T> Card<T> {
             .or_else(|| info.modes().first().copied())
             .ok_or_else(|| io::Error::other("it has no modes"))?;
 
-        let up = self.up(info.handle());
+        let up = up(&self.device, info.handle());
         let (width, height) = mode.size();
         let first = Buffer::new(&self.device, width.into(), height.into())?;
         let second = Buffer::new(&self.device, width.into(), height.into())
             .inspect_err(|_| first.free(&self.device))?;
-        let name = OutputName {
-            name: info.to_string(),
-            description: String::new(),
-        };
+        let name = named(info);
         let on_its_side = matches!(up, Up::Left | Up::Right);
         let (across, down) = if on_its_side {
             (height, width)
@@ -492,7 +560,7 @@ impl<T> Card<T> {
             (width, height)
         };
         let pixels = (width.into(), height.into());
-        let scale = scales.of(&name.name, pixels, info.size(), self.firmware);
+        let scale = scales.of(&name, pixels, info.size(), self.firmware);
         Ok(Screen {
             content: content(&name),
             name,
@@ -515,29 +583,6 @@ impl<T> Card<T> {
             flipping: false,
             foreign: Vec::new(),
         })
-    }
-
-    fn up(&self, connector: connector::Handle) -> Up {
-        let Ok(properties) = self.device.get_properties(connector) else {
-            return Up::Top;
-        };
-        for (handle, value) in properties {
-            let Ok(info) = self.device.get_property(handle) else {
-                continue;
-            };
-            if info.name().to_bytes() != b"panel orientation" {
-                continue;
-            }
-            if let property::Value::Enum(Some(value)) = info.value_type().convert_value(value) {
-                return match value.name().to_bytes() {
-                    b"Upside Down" => Up::Bottom,
-                    b"Left Side Up" => Up::Left,
-                    b"Right Side Up" => Up::Right,
-                    _ => Up::Top,
-                };
-            }
-        }
-        Up::Top
     }
 
     /// Puts a picture on a display.
@@ -801,7 +846,10 @@ mod tests {
     fn scales() {
         let display = |pixels, scale| Display { pixels, scale };
         let scales = Scales {
-            config: BTreeMap::from([("DP-1".to_owned(), 3.0)]),
+            config: General {
+                scale: [("DP-1".to_owned(), 3.0)].into(),
+                ..General::default()
+            },
             known: vec![
                 display((2560, 1600), 1.64),
                 display((1920, 1080), 0.7),
@@ -819,7 +867,11 @@ mod tests {
             ("Unknown-1", (3840, 2160), fake, true, 2.0),
             ("DP-2", (2560, 1440), None, false, 1.0),
         ] {
-            let found = scales.of(output, pixels, size, firmware);
+            let name = OutputName {
+                name: output.into(),
+                ..OutputName::default()
+            };
+            let found = scales.of(&name, pixels, size, firmware);
             assert!(
                 (found - expected).abs() < 0.01,
                 "{output} {pixels:?} {found}"

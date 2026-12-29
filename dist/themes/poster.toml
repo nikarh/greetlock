@@ -18,6 +18,8 @@ stages = { ms = 320, curve = [0.3, 0.7, 0.2, 1.0] }
 
 [[background]]
 shader = "poster"
+# All of it on every display: the picture lives from where things are in it
+scene = "whole"
 resolution = 1.0
 color = "#e53223"
 

@@ -17,6 +17,40 @@ pub struct Manifest {
     pub font: Vec<Font>,
     /// What was plugged in
     pub display: Vec<Display>,
+    pub still: Vec<Still>,
+}
+
+/// What a shader looks like on a display, for where nothing draws it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Still {
+    /// As the config names it
+    pub shader: String,
+    /// The pixels of the display
+    pub screen: (u32, u32),
+    pub file: String,
+    pub side: Side,
+}
+
+/// The part of a picture that a narrower display shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Left,
+    #[default]
+    Middle,
+    Right,
+}
+
+impl Side {
+    /// How much of what isn't shown is on the left.
+    #[must_use]
+    pub fn left(self) -> f32 {
+        match self {
+            Self::Left => 0.0,
+            Self::Middle => 0.5,
+            Self::Right => 1.0,
+        }
+    }
 }
 
 /// The firmware's picture says nothing about the display it is on. So that nothing on it changes its size once the driver
@@ -109,6 +143,7 @@ mod tests {
                 pixels: (2560, 1600),
                 scale: 1.64,
             }],
+            still: Vec::new(),
         };
         let bytes = manifest.compile().unwrap();
         assert_eq!(postcard::from_bytes::<Manifest>(&bytes).unwrap(), manifest);
