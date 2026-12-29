@@ -2858,6 +2858,30 @@ def the_cursor_blinks(d):
     d.unlock()
 
 
+@test("shader", prepare=lambda d: d.start())
+def a_held_key_goes_on_evenly(d):
+    # So slow that each key comes long before the one before it is there
+    slow = CURSOR.replace("font_size = 60", "font_size = 20").replace("cursor = true", "cursor = false")
+    with_config(d, slow + "\n[animation]\ndots = { ms = 1000 }\n")
+    d.lock()
+
+    def width():
+        """How far the characters go."""
+        screen = d.vm.screen()
+        reds = screen.pixels[::3]
+        return max((i % screen.width for i, red in enumerate(reds) if red > 100), default=0) - 100
+
+    d.vm.hold("x", 2)
+    on_the_way = width()
+    time.sleep(2)
+    there = width()
+    print(f"{on_the_way} of {there}")
+    expect(there > 100, "the key doesn't repeat")
+    expect(on_the_way > there * 0.5, "they wait until the key is released")
+    d.vm.press("ctrl", "u")
+    d.unlock()
+
+
 # The clock of the backgrounds again, on the right half, in front and never at rest
 CLOCK_IN_FRONT = CLOCK.replace("0.3);", "pixel.x > 0.5 * iResolution.x ? 1.0 : 0.0);")
 

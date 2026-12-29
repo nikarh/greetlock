@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use greetlock_render::text::Style;
 use greetlock_render::{Op, Rect};
 
-use super::motion::{Tween, ease, progress};
+use super::motion::{Steps, Tween, ease, progress};
 use super::{Cached, Click, Field, Frame, State, Status, icon_op, place, shadow_op, text_op};
 use crate::config::{Action, Align, Animation, Color, Gradient, Icon, Input};
 use crate::template;
@@ -18,7 +18,7 @@ const BLINKS: u32 = 10;
 /// The first picture is of how things are, not of the way there: a display can appear when half of a password is typed.
 #[derive(Default)]
 pub struct InputView {
-    dots: Option<Tween<f32>>,
+    dots: Option<Steps>,
     border: Option<Tween<Gradient>>,
     text: Cached,
     /// What is written for each typed character
@@ -154,7 +154,7 @@ impl InputView {
         };
         #[allow(clippy::cast_precision_loss)]
         let typed = typed as f32;
-        let dots = self.dots.get_or_insert_with(|| Tween::new(typed));
+        let dots = self.dots.get_or_insert_with(|| Steps::new(typed));
         let (dots, typing) = dots.to(typed, animations.dots, now);
         let mut end = match input.dot {
             Some(sign) => self.draw_signs(input, &inside, sign, dots, frame),
@@ -390,17 +390,20 @@ impl InputView {
             });
         // The longest passwords stop growing at the edge
         let most = (room / one.width.max(1.0)).floor().max(1.0);
-        let count = dots.ceil().min(most);
-        if count <= 0.0 {
+        let dots = dots.min(most);
+        if dots <= 0.0 {
             return None;
         }
-        let x = places.start(input, count * one.width);
+        // On whole pixels, so that they keep their distances while they move
+        let x = places.start(input, dots * one.width).round();
         let y = places.all.y + (places.all.height - one.height) / 2.0;
-        for i in 0..count as usize {
+        for i in 0..dots.ceil() as usize {
+            // The last one appears while the cursor makes room for it
+            let part = (dots - i as f32).min(1.0);
             let rect = Rect::new(x + i as f32 * one.width, y, one.width, one.height).round();
-            frame.ops.push(text_op(one, rect, 1.0, None));
+            frame.ops.push(text_op(one, rect, part, None));
         }
-        Some(x + count * one.width)
+        Some(x + dots * one.width)
     }
 }
 
