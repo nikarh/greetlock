@@ -17,9 +17,8 @@
 There is no static build: greetlock uses the system's Wayland, EGL, PAM, fontconfig, xkbcommon and libdbus (see
 [design.md](design.md#dependencies)).
 
-The **Latest** workflow is turned off until the first release: `gh workflow enable latest.yml` turns it on. From then on
-every push to `main` also updates the `latest` pre-release: the tag moves to the new
-commit, the notes list the unreleased changes, and Publish uploads the same files, signed the same way, with the
+With the **Latest** workflow every push to `main` also updates the `latest` pre-release: the tag moves to the new commit,
+the notes list the unreleased changes, and Publish uploads the same files, signed the same way, with the
 version marked as a build of main (`0.1.0-dev.205+abc1234`: the commits up to it, so it grows with every push, and
 the commit; from `GREETLOCK_VERSION_SUFFIX`). The pre-release is never marked as GitHub's latest release, so
 `releases/latest` keeps pointing at the newest `vX.Y.Z`.
