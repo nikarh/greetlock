@@ -22,6 +22,8 @@ void mainImage(out vec4 color, in vec2 pixel) {
     float behind = head - cell.y;
     float trail = behind < 0.0 ? 0.0 : exp(-behind * 0.13);
     float changes = floor(iTime * (0.4 + hash(cell)) + 10.0 * hash(cell + 4.0));
+    // The same signs again after a while: the hash of a number that only grows is 0 within an hour or two
+    changes = mod(changes, 32.0);
     float lit = sign_at(cell + changes * 13.0, fract(p)) * trail * smoothstep(0.42, 1.0, at.x);
     vec3 c = vec3(0.012, 0.040, 0.026) + vec3(0.10, 0.62, 0.32) * lit * 0.75;
     c += vec3(0.5, 0.9, 0.65) * lit * step(behind, 1.0) * 0.5;
