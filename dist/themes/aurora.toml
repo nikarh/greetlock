@@ -1,0 +1,229 @@
+# The theme "aurora" of greetlock, which it has without a config: "dusk" with an aurora in the background. The clock is
+# on top, and below it whoever logs in. A click on the picture shows everybody.
+# To change more of it than a few things, copy it to /etc/greetlock/theme.toml and name that in
+# /etc/greetlock/config.toml: theme = "/etc/greetlock/theme.toml"
+#
+# Sizes are fifths of a millimeter, the same on every display, or parts of the screen like "12%". Colors are "#rrggbb" or "#rrggbbaa".
+
+[general]
+font = "Inter"
+hide_cursor = false
+
+[animation]
+fade_in = { ms = 250, curve = [0.2, 0.8, 0.4, 1.0] }
+fade_out = { ms = 250 }
+greeter_fade_in = { ms = 600 }
+stages = { ms = 320, curve = [0.3, 0.7, 0.2, 1.0] }
+
+# The aurora. It stands still on the battery. The color and the glow are for where nothing draws it, and
+# there is no still picture of it either
+
+[[background]]
+shader = "aurora"
+resolution = 0.5
+color = { colors = ["#070d20", "#0a2233", "#04080f"], angle = 90 }
+glow = [
+  { x = 20, y = 36, size = 38, color = "#1fbf7a80" },
+  { x = 70, y = 30, size = 38, color = "#17a06b73" },
+  { x = 100, y = 0, size = 48, color = "#6a3fc573" },
+]
+
+[[label]]
+text = "{time:%a %b %-d}"
+at = { anchor = "top", y = "9%" }
+size = 21
+weight = 600
+color = "#ffffffd9"
+shadow = { size = 6, color = "#00000033" }
+
+[[label]]
+text = "{time:%-H:%M}"
+at = { anchor = "top", y = "9% + 24" }
+size = 96
+weight = 700
+color = "#ffffffe6"
+shadow = { size = 12, color = "#00000026" }
+
+# The keyboard layout. The icon is at the edge, so it stays where it is with a longer name
+
+[[button]]
+icon = "keyboard"
+at = { anchor = "top-right", x = 14, y = 3 }
+size = 40
+icon_color = "#ffffffd9"
+color = "#00000000"
+
+[[label]]
+text = "{layout}"
+at = { anchor = "top-right", x = 48, y = 14 }
+size = 15
+weight = 500
+color = "#ffffffd9"
+
+# Who logs in, and everybody after a click on them. The field and the texts below belong to this
+
+[[users]]
+at = { anchor = "bottom", y = "8% + 56" }
+size = 72
+step = 138
+font_size = 17
+weight = 600
+shadow = { size = 8, color = "#00000040" }
+
+[[label]]
+mode = "lock"
+when = "idle"
+text = "{fingerprint|\"Enter Password\"}"
+at = { anchor = "bottom", y = "8% + 16" }
+size = 15
+weight = 500
+color = "#ffffffb3"
+shadow = { size = 5, color = "#00000040" }
+on_click = "ask"
+
+[[input]]
+mode = ["lock", "greeter"]
+when = "asking"
+at = { anchor = "bottom", y = "8% + 6" }
+width = 220
+height = 36
+radius = "round"
+border = 1
+color = "#ffffff2e"
+border_color = "#ffffff40"
+check_color = "#ffffff40"
+fail_color = "#ffffff40"
+caps_color = "#ffffff40"
+text_color = "#ffffffe6"
+font_size = 15
+weight = 500
+dot_size = 0.24
+align = "left"
+submit = true
+caps_icon = true
+shake = 14
+placeholder = "Enter Password"
+fail_text = "Enter Password"
+switch_text = "Switch to {name}"
+
+# What went wrong, and what PAM says
+
+[[label]]
+text = "{error|info}"
+at = { anchor = "bottom", y = "8% - 24" }
+size = 15
+weight = 500
+shadow = { size = 5, color = "#00000059" }
+
+# The login screen
+
+[[button]]
+mode = "greeter"
+icon = "power-off"
+at = { anchor = "bottom-right", x = 28, y = 28 }
+size = 36
+on_click = "power-off"
+
+[[button]]
+mode = "greeter"
+icon = "reboot"
+at = { anchor = "bottom-right", x = 76, y = 28 }
+size = 36
+on_click = "reboot"
+
+[[button]]
+mode = "greeter"
+icon = "suspend"
+at = { anchor = "bottom-right", x = 124, y = 28 }
+size = 36
+on_click = "suspend"
+
+[[label]]
+mode = "greeter"
+text = "{session}"
+at = { anchor = "bottom-left", x = 32, y = 37 }
+size = 15
+weight = 500
+color = "#ffffffd9"
+shadow = { size = 5, color = "#00000040" }
+on_click = "next-session"
+
+[[label]]
+mode = "greeter"
+text = "{back}"
+at = { anchor = "top-left", x = 24, y = 14 }
+size = 15
+weight = 500
+color = "#ffffffd9"
+
+# The boot asks in the same place: a lock instead of a picture, and the question instead of a name
+
+[[button]]
+mode = "splash"
+when = "asking"
+icon = "lock"
+at = { anchor = "bottom", y = "8% + 88" }
+size = 72
+
+[[label]]
+mode = "splash"
+when = "asking"
+text = "{prompt}"
+at = { anchor = "bottom", y = "8% + 56" }
+size = 17
+weight = 600
+shadow = { size = 8, color = "#00000040" }
+
+[[input]]
+mode = "splash"
+at = { anchor = "bottom", y = "8% + 6" }
+width = 220
+height = 36
+radius = "round"
+border = 1
+color = "#ffffff2e"
+border_color = "#ffffff40"
+check_color = "#ffffff40"
+fail_color = "#ffffff40"
+caps_color = "#ffffff40"
+text_color = "#ffffffe6"
+font_size = 15
+weight = 500
+dot_size = 0.24
+align = "left"
+submit = true
+caps_icon = true
+shake = 14
+prompt_text = "Password or PIN"
+fail_text = "Password or PIN"
+
+[[bar]]
+at = { anchor = "bottom", y = "8% + 58" }
+width = 220
+height = 6
+color = "#ffffff40"
+done_color = "#ffffffe6"
+
+[[label]]
+mode = "splash"
+text = "{left}"
+at = { anchor = "bottom", y = "8% + 28" }
+size = 15
+weight = 500
+color = "#ffffffb3"
+
+[[label]]
+mode = "splash"
+text = "{step}"
+at = { anchor = "bottom", y = "8% + 4" }
+size = 15
+weight = 500
+color = "#ffffffb3"
+
+[[label]]
+mode = "splash"
+text = "{failures}"
+at = { anchor = "bottom", y = "8% + 180" }
+size = 15
+weight = 500
+color = "#ffffff"

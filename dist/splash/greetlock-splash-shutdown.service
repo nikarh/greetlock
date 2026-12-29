@@ -19,6 +19,6 @@ RuntimeDirectoryMode=0700
 # The GPU's drivers keep what they compile in files. One that is open for writing keeps its file system busy
 Environment=__GL_SHADER_DISK_CACHE=0 MESA_SHADER_CACHE_DISABLE=true
 ExecStartPre=/usr/bin/greetlock-splash --copy /run/greetlock-splash
-ExecStartPre=/usr/bin/greetlock splash-image /run/greetlock-splash
+ExecStartPre=/usr/bin/greetlock splash-image --no-drawing /run/greetlock-splash
 ExecStart=/run/greetlock-splash/ld.so --library-path /run/greetlock-splash/lib /run/greetlock-splash/greetlock-splash --shutdown /run/greetlock-splash
 TimeoutStartSec=5

@@ -54,6 +54,7 @@ use super::hint::Hint;
 use super::{Error, Exit, Options, Progress};
 use crate::auth::fingerprint;
 use crate::mailbox::{Inbox, Mailbox};
+use crate::stills;
 use greetlock_scene::config::{Action, Config, Fade, Mode, Renderer};
 use greetlock_scene::images::Decoded;
 use greetlock_scene::physical;
@@ -733,12 +734,14 @@ impl App {
     fn start_painter(&mut self, connection: &Connection) -> Result<(), Error> {
         let wanted = self.core.config.general.renderer;
         if wanted == Renderer::Cpu {
+            stills::show(Rc::make_mut(&mut self.core.config));
             return Ok(());
         }
         match Gl::new(connection) {
             Ok(gl) => self.painter = Painter::Gl(Box::new(gl)),
             Err(error) if wanted == Renderer::Auto => {
                 tracing::warn!("drawing without the GPU: {error}");
+                stills::show(Rc::make_mut(&mut self.core.config));
             }
             Err(error) => return Err(error.into()),
         }

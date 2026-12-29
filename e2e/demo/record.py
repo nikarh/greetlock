@@ -31,7 +31,7 @@ FILMING = Path("/dev/shm") / f"greetlock-demo-{os.getpid()}"
 HILLS = {"alice": (0x1B, 0x18, 0x2F), "bob": (0x12, 0x28, 0x2A), "carol": (0x2F, 0x18, 0x22)}
 # With a virtio-gpu, or several threads, the software renderer of Mesa crashes as the fork draws the inherited picture
 CARDS = ("bochs-display",)
-# Where things are in the theme dusk, in parts of the screen
+# Where things are in both themes, in parts of the screen
 PICTURE = (0.5, 0.75)
 FACES = [(0.392, 0.75), (0.5, 0.75), (0.608, 0.75)]
 
@@ -265,7 +265,7 @@ def machine(name):
     return VM(f"demo-{name}", cpus=4, cards=CARDS)
 
 
-def desktop_of_alice(vm, theme="dusk"):
+def desktop_of_alice(vm, theme="aurora"):
     desktop.install(vm, boot.TARGET / "greetlock")
     dress(vm)
     vm.write("/etc/greetlock/config.toml", config(theme))
@@ -335,7 +335,7 @@ def film_boot():
         # The splash is there already
         desktop.install(vm, boot.TARGET / "greetlock")
         dress(vm)
-        vm.write("/etc/greetlock/config.toml", config("dusk"))
+        vm.write("/etc/greetlock/config.toml", config("aurora"))
         start(vm)
         boot.encrypt(vm, [boot.PASSWORD])
         boot.build_image(vm)
@@ -376,18 +376,21 @@ def film_boot():
 def stills(vm):
     out = WORK / "stills"
     out.mkdir(parents=True, exist_ok=True)
-    desktop_of_alice(vm, "default")
+    desktop_of_alice(vm)
     vm.press("meta_l", "l")
     time.sleep(1.5)
     vm.type("alice")
     time.sleep(1)
-    vm.png(out / "default.png")
-    vm.write("/etc/greetlock/config.toml", config("dusk"))
+    vm.png(out / "aurora.png")
+    vm.write("/etc/greetlock/config.toml", config("aurora"))
+    # As a machine with the boot splash has it
+    vm.root("greetlock splash-image /root/image")
     start(vm)
     time.sleep(4)
     vm.png(out / "login.png")
     names = {"dan": "Dan", "erin": "Erin", "frank": "Frank", "grace": "Grace", "heidi": "Heidi", "ivan": "Ivan",
              "judy": "Judy", "mallory": "Mallory", "niaj": "Niaj", "olivia": "Olivia", "peggy": "Peggy"}
+    vm.write("/etc/greetlock/config.toml", config("dusk"))
     vm.root("; ".join(f"useradd -m -c {full} {name}" for name, full in names.items()))
     start(vm)
     time.sleep(4)

@@ -8,6 +8,7 @@ use std::marker::PhantomData;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
+use crate::manifest::STILLS;
 use greetlock_render::Shader;
 use serde::de::{self, IntoDeserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -19,12 +20,18 @@ pub const PATH: &str = "/etc/greetlock/config.toml";
 /// Also what is used when the file is missing or broken: a lock screen has to lock.
 const BUILT_IN: &str = include_str!("../../../dist/config.toml");
 /// By the name that `theme` has for them. Others are files.
-const THEMES: [(&str, &str); 2] = [
-    ("default", include_str!("../../../dist/themes/default.toml")),
+const THEMES: [(&str, &str); 3] = [
+    ("aurora", AURORA),
+    // The one it comes with, in configs from before that had a name
+    ("default", AURORA),
     ("dusk", include_str!("../../../dist/themes/dusk.toml")),
 ];
+const AURORA: &str = include_str!("../../../dist/themes/aurora.toml");
 
-const SHADERS: [(&str, &str); 1] = [("glow", include_str!("../../../dist/shaders/glow.frag"))];
+const SHADERS: [(&str, &str); 2] = [
+    ("aurora", include_str!("../../../dist/shaders/aurora.frag")),
+    ("glow", include_str!("../../../dist/shaders/glow.frag")),
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -35,7 +42,7 @@ pub enum Error {
     },
     #[error("{}: {message}", path.display())]
     Parse { path: PathBuf, message: String },
-    #[error("{}: there is no theme {name:?}, only \"default\", \"dusk\" and files like \"/etc/greetlock/theme.toml\"", path.display())]
+    #[error("{}: there is no theme {name:?}, only \"aurora\", \"dusk\" and files like \"/etc/greetlock/theme.toml\"", path.display())]
     Theme { path: PathBuf, name: String },
 }
 
@@ -588,6 +595,40 @@ impl Background {
         let name = self.shader.as_deref()?;
         let known = SHADERS.iter().any(|(known, _)| *known == name);
         (!known).then_some(name)
+    }
+
+    /// Where the still picture of the shader is kept, if the config names none. Another shader has another file, also under
+    /// the same name.
+    #[must_use]
+    pub fn still(&self) -> Option<PathBuf> {
+        if self.path.is_some() {
+            return None;
+        }
+        // FNV-1a, which stays the same with every version of Rust
+        let hash = self
+            .shader()?
+            .source
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+            });
+        Some(Path::new(STILLS).join(format!("{hash:016x}.png")))
+    }
+
+    /// How many pixels of a display are drawn.
+    #[must_use]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )] // Displays have some thousand
+    pub fn part_of(&self, (width, height): (u32, u32)) -> (u32, u32) {
+        let part = |x: u32| {
+            (x as f32 * self.resolution.clamp(0.05, 1.0))
+                .round()
+                .max(1.0) as u32
+        };
+        (part(width), part(height))
     }
 
     /// Something to show where there is no GPU for the shader. Otherwise that is what is behind it.
@@ -1275,6 +1316,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn aurora_is_dusk_with_another_background() {
+        let [mut aurora, mut dusk] =
+            ["aurora", "dusk"].map(|name| parse(&format!("[general]\ntheme = {name:?}")).unwrap());
+        // Something else to show without a GPU
+        assert!(aurora.background.iter().all(Background::has_still));
+        for config in [&mut aurora, &mut dusk] {
+            config.background.clear();
+            config.general.theme = None;
+        }
+        assert_eq!(format!("{aurora:?}"), format!("{dusk:?}"));
     }
 
     #[test]

@@ -8,17 +8,17 @@ A lock screen and a login screen for Wayland, and a boot splash in front of them
 - **Login screen** for [greetd](https://sr.ht/~kennylevinsen/greetd/). It draws by itself and needs no compositor.
 - **Boot splash** instead of Plymouth: asks for the disk's password or TPM2 PIN, and says what the boot is doing, what
   failed and how long it still takes.
-- **One picture** from the splash to the login screen, and from the desktop to the shutdown: nothing turns black or
-  flickers in between.
+- **One picture** from the splash to the login screen, and from the desktop to the shutdown. Between the login screen and
+  the desktop there can still be [a black frame](#black-frames): that depends on the compositor.
 - **Several users**: switch to another one right from the lock screen. Your session stays locked.
-- **Themes**: `default`, `dusk` with everybody's pictures and all of it with the mouse, or your own.
+- **Themes**: `aurora`, which moves, `dusk`, or your own. Everybody's pictures, and all of it with the mouse.
 - Password, fingerprint (fprintd), and whatever else PAM asks for, such as one-time codes.
 - Drawn with OpenGL ES, or without a GPU when that doesn't work.
 
 <p align="center"><img src="docs/media/lock.webp" width="800" alt="Super+L locks a sway desktop: it fades into the lock screen with the clock, and the picture and name of Alice. A wrong password is refused, the right one brings the desktop back."></p>
 
-<sub>The theme `dusk`. All pictures here are recorded in virtual machines, by [e2e/demo](e2e/demo), from what is in this
-repository.</sub>
+<sub>The default theme, `aurora`. All pictures here are recorded in virtual machines, by [e2e/demo](e2e/demo), from what
+is in this repository.</sub>
 
 It is young: there is no release yet, and it was mostly run in the virtual machines of its tests. Keep a way in that
 doesn't need it, such as another virtual terminal or SSH, while you try it.
@@ -109,14 +109,30 @@ machine can use the key bindings of that compositor before they log in. labwc ev
 
 The sessions are the ones in `/usr/share/wayland-sessions`.
 
-<p align="center"><img src="docs/media/login.webp" width="800" alt="The login screen in the theme dusk: the clock on top, below it Alice, Bob and Carol side by side with their pictures, the session in the corner on the left, and buttons to suspend, restart and turn off on the right."></p>
+<p align="center"><img src="docs/media/login.webp" width="800" alt="The login screen in the theme aurora: the clock on top, below it Alice, Bob and Carol side by side with their pictures, the session in the corner on the left, and buttons to suspend, restart and turn off on the right."></p>
+
+### Black frames
+
+greetlock keeps its last picture on the screen until the compositor draws, but what the compositor draws first is not up
+to it, and most start with a black picture. So there can be a short black flash between the login screen and the
+desktop, and also when you switch to another user's session. In virtual machines it took:
+
+| Compositor | Black before the desktop |
+|---|---|
+| [my fork of sway](https://github.com/nikarh/sway) | none: it takes over the last picture and fades from it to the desktop |
+| sway 1.12, labwc | 0.05 to 0.15 s |
+| Hyprland | 0.6 s |
+
+The fork is the only one I know of without it at the moment. A login screen inside a compositor has the same flash once more, when
+that compositor starts. What else can turn black, before the splash and after a logout, is in
+[docs/boot-splash.md](docs/boot-splash.md#what-still-turns-black).
 
 ## Boot splash
 
 <p align="center"><img src="docs/media/boot.webp" width="800" alt="A boot: the splash asks for the passphrase of a disk, a bar shows how long it still takes and what is starting, and then the pictures of the users appear on the same background. A click on Alice and her password lead to her desktop, which fades in."></p>
 
-<sub>Recorded with [a fork of sway](https://github.com/nikarh/sway) that fades from the last picture to the desktop. sway as
-it is shows a black picture for about 0.1 s before the desktop.</sub>
+<sub>Recorded with [a fork of sway](https://github.com/nikarh/sway), the only compositor I know of without a
+[black frame](#black-frames) before the desktop.</sub>
 
 `greetlock-splash` takes the place of Plymouth, which has to be uninstalled. It needs an initramfs with systemd. Put both
 programs into `/usr/bin`, run `dist/splash/install.sh`, and then:
@@ -163,14 +179,14 @@ systemd's own prompt is there, on the text console. How it works is in [docs/boo
 ## Switch the user
 
 Up and Down on the lock screen select somebody else, Enter goes there: to their locked session, or to a login screen if
-they have none. Escape on that one goes back. With the theme `dusk` a click on the picture shows everybody, and
+they have none. Escape on that one goes back. With both themes a click on the picture shows everybody, and
 a click on somebody goes there. Passwords are only ever typed into a program of the user they belong to,
 or into the login screen: your lock screen never sees the ones of others.
 
-<p align="center"><img src="docs/media/switch.webp" width="800" alt="On the lock screen of Alice a click on her picture shows everybody side by side. A click on Bob leads to a login screen on the same background that asks for his password, and that fades to his own desktop."></p>
+<p align="center"><img src="docs/media/switch.webp" width="800" alt="On the lock screen of Alice a click on her picture shows everybody side by side. A click on Bob leads to a login screen in the same colors that asks for his password, and that fades to his own desktop."></p>
 
-<sub>Recorded with [a fork of sway](https://github.com/nikarh/sway) that fades from the last picture to the desktop. sway as
-it is shows a black picture for about 0.1 s before the desktop.</sub>
+<sub>Recorded with [a fork of sway](https://github.com/nikarh/sway), the only compositor I know of without a
+[black frame](#black-frames) before the desktop.</sub>
 
 It works by starting a second greetd on another virtual terminal, with the config of the first one. The picture of your lock
 screen stays until the login screen is there. If none comes, you are back on your lock screen. Set
@@ -200,7 +216,7 @@ the compositor, or draw something that looks like a lock screen. See [docs/desig
 ## Config
 
 `/etc/greetlock/config.toml`, for the lock screen, the login screen and the boot splash. [dist/config.toml](dist/config.toml)
-is the default. With a broken file greetlock logs the error and uses the default.
+is the default, with the theme `aurora`. With a broken file greetlock logs the error and uses the default.
 
 ### Themes
 
@@ -226,38 +242,41 @@ Without `theme` there is only what the config itself has.
 
 | What is drawn | Font it asks for | Arch package |
 |---|---|---|
-| Theme `default` | `sans-serif`: whatever your fontconfig has for it | any TTF font, which `greetlock-git` requires |
-| Theme `dusk` | [Inter](https://rsms.me/inter/) | `inter-font`, an optional dependency: install it for this theme |
-| The boot splash's log, on Esc, with either theme | `monospace`: whatever your fontconfig has for it | any TTF font |
+| Themes `aurora` and `dusk` | [Inter](https://rsms.me/inter/) | `inter-font` |
+| Everything else without a `font` | `sans-serif`: whatever your fontconfig has for it | any TTF font |
+| The boot splash's log, on Esc | `monospace`: whatever your fontconfig has for it | any TTF font |
 
-Without Inter, `dusk` is drawn with the font that fontconfig gives instead. `font` under `[general]`, or `font` of a
+Without Inter, they are drawn with the font that fontconfig gives instead. `font` under `[general]`, or `font` of a
 widget, names another one. The initramfs gets only the faces that are drawn with, so after a change of fonts build it
 again.
 
-- `default`: a clock and a field in the middle, for the keyboard.
-- `dusk`: the colors of an evening sky, with the picture and the name of who locked the screen. The field appears with
-  the first key or a click, and a click on the picture shows everybody side by side, with a mark on who is logged in.
-  More than seven, or than fit on the screen, scroll with the wheel, the keys or the arrows at the ends. The login
-  screen starts with them, and has buttons to suspend, restart and turn off. It looks best with the font Inter
-  (`inter-font` on Arch); without it the default font takes its place.
+Both themes have the picture and the name of who locked the screen. The field appears with the first key or a click, and a
+click on the picture shows everybody side by side, with a mark on who is logged in. More than seven, or than fit on the
+screen, scroll with the wheel, the keys or the arrows at the ends. The login screen starts with them, and has buttons to
+suspend, restart and turn off.
 
-| `default` | `dusk`, with more users than fit |
+- `aurora`, the default: an aurora over a lake, which moves while the machine is plugged in. The boot splash
+  and a login screen without a compositor show a [still picture](#backgrounds-that-move) of it. `"default"` is another name
+  for it.
+- `dusk`: the colors of an evening sky.
+
+| `aurora` | `dusk`, with more users than fit |
 |---|---|
-| <img src="docs/media/default.webp" width="400" alt="The lock screen in the theme default: a dark background, a large clock on top, the name of the user below and a field with five dots for what was typed."> | <img src="docs/media/users.webp" width="400" alt="The login screen in the theme dusk with fourteen users: seven side by side, those without a picture with the first letter of their name, and an arrow at both ends."> |
+| <img src="docs/media/aurora.webp" width="400" alt="The lock screen in the theme aurora: a green and violet aurora over dark mountains and a lake, the clock on top, the picture and name of Alice below, and a field with five dots for what was typed."> | <img src="docs/media/users.webp" width="400" alt="The login screen in the theme dusk with fourteen users: seven side by side, those without a picture with the first letter of their name, and an arrow at both ends."> |
 
 ### Backgrounds that move
 
 ```toml
 [[background]]
-shader = "glow"      # or the path of a file
+shader = "glow"      # or "aurora", or the path of a file
 animate = "ac"       # not on the battery. Or "always", "never"
 fps = 30
 resolution = 1.0     # of the display. 0.5 is a quarter of the pixels, and enough for soft pictures
 ```
 
-A shader is a program that says for each pixel which color it has at a time. `glow` comes with greetlock and is the
-background of the theme `dusk`, with its lights drifting around. A file is GLSL (OpenGL ES 3.0) with a `mainImage`, as on
-[Shadertoy](https://www.shadertoy.com), and has `iTime` and `iResolution`:
+A shader is a program that says for each pixel which color it has at a time. Two come with
+greetlock: `aurora` of the theme with that name, and `glow`, the background of `dusk` with its lights drifting around.
+A file is GLSL (OpenGL ES 3.0) with a `mainImage`, as on [Shadertoy](https://www.shadertoy.com), and has `iTime` and `iResolution`:
 
 ```glsl
 void mainImage(out vec4 color, in vec2 pixel) {
@@ -271,9 +290,11 @@ the other inputs don't exist. Shaders there have licenses of their own.
 
 - On the battery it slowly comes to rest and stays as it is, and gets going again from there once the machine is plugged
   in. A display that is off costs nothing either.
-- It needs the GPU. The boot splash and the login screen without a compositor draw without one. There, and if the shader
-  doesn't work, `path` or `color` and `glow` of the same background are shown, or else what is behind it: the
-  background of the theme.
+- It needs the GPU. The boot splash and the login screen without a compositor draw without one, and show the shader's first
+  picture. greetlock draws that one while the initramfs with the boot splash is built, with the GPU or else with Mesa's
+  software renderer, and keeps it in `/var/lib/greetlock-splash/stills`. A `path` of the same background is shown instead.
+- Without that picture (no boot splash is installed, or the shader doesn't work) there are the background's `color` and
+  `glow`, or else what is behind it: the background of the theme.
 - A shader that is too much for the GPU also makes typing slow. Try a new one with `fps` and `resolution` in mind, and
   only take files that you trust: the file, and the folder it is in, should belong to root.
 

@@ -44,6 +44,13 @@ const DISPLAYS: [Output; 2] = [
     },
 ];
 
+/// A look with little in it.
+const PLAIN: &str = concat!(
+    "[general]\ntheme = \"",
+    env!("CARGO_MANIFEST_DIR"),
+    "/e2e/plain.toml\"\n"
+);
+
 /// For the GPU to go to sleep, or at least to slow down.
 fn pause() -> Duration {
     Duration::from_millis(if is_trial() { 1 } else { 200 })
@@ -557,7 +564,7 @@ fn read_fonts(texts: &[&str]) {
 #[ignore = "mise run bench"]
 fn bench_pictures_that_fail() {
     greetlock_bench::check_environment();
-    let config = "[general]\ntheme = \"default\"\n";
+    let config = PLAIN;
     for copies in [Copies::Good, Copies::FailOnGpu, Copies::Fail, Copies::Never] {
         let mut bench = Bench::new(config, Locks::AsAsked);
         let gpu = matches!(&bench.ui.app.painter, super::Painter::Gl(gl) if gl.can_share());
@@ -600,7 +607,7 @@ fn bench_no_picture_is_asked_for_in_vain() {
         bound.iter().filter(|n| n.contains("dmabuf")).count()
     };
     let locked = |lock: &str, copies: Copies| {
-        let config = format!("[general]\ntheme = \"default\"\n{lock}");
+        let config = format!("{PLAIN}{lock}");
         let mut bench = Bench::with(&config, Locks::AsAsked, copies, Flips::Good);
         bench.ui.begin().unwrap();
         bench.wait(PATIENCE, |app| app.core.phase == Phase::Locked);
@@ -630,7 +637,7 @@ fn bench_no_picture_is_asked_for_in_vain() {
 #[ignore = "mise run bench"]
 fn bench_the_last_frame_is_without_the_desktop() {
     greetlock_bench::check_environment();
-    let mut bench = Bench::locked("[general]\ntheme = \"default\"\n");
+    let mut bench = Bench::locked(PLAIN);
     let fade = Duration::from_millis(bench.ui.app.core.config.animation.fade_in.ms.into());
     let (qh, begins) = (
         bench.ui.queue.handle(),
@@ -658,7 +665,7 @@ fn bench_the_last_frame_is_without_the_desktop() {
 #[ignore = "mise run bench"]
 fn bench_it_is_there_once_the_displays_show_it() {
     greetlock_bench::check_environment();
-    let config = "[general]\ntheme = \"default\"\n";
+    let config = PLAIN;
     let faded_in = |flips: Flips| {
         let mut bench = Bench::with(config, Locks::AsAsked, Copies::Good, flips);
         bench.ui.begin().unwrap();
@@ -705,7 +712,7 @@ fn bench_it_is_there_once_the_displays_show_it() {
 #[ignore = "mise run bench"]
 fn bench_a_fade_is_over_before_it_is_locked() {
     greetlock_bench::check_environment();
-    let config = "[general]\ntheme = \"default\"\n[lock]\nfade = \"compositor\"\n";
+    let config = &format!("{PLAIN}[lock]\nfade = \"compositor\"\n");
     let mut bench = Bench::new(config, Locks::OnceCovered);
     bench.ui.begin().unwrap();
     let (start, mut pictures, mut still) = (Instant::now(), Vec::new(), 0);
@@ -748,22 +755,20 @@ fn bench() {
     let mut report =
         Report::new("The lock screen, both displays in one go: 2560x1600 and 2560x1440");
 
-    let default = "[general]\ntheme = \"default\"\n";
-    locking(&mut report, "default", default, LOCKING);
-    let fades = format!("{default}[lock]\nfade = \"compositor\"\n");
+    locking(&mut report, "plain", PLAIN, LOCKING);
+    let fades = format!("{PLAIN}[lock]\nfade = \"compositor\"\n");
     // Well below a frame, so nothing was waited for. Now and then the machine alone takes longer than that
     let at_once = Limit::Usually(Duration::from_millis(3));
     locking(&mut report, "the compositor fades", &fades, at_once);
-    all(&mut report, "default", default);
+    all(&mut report, "plain", PLAIN);
     {
         let config = format!(
-            "[general]\ntheme = \"default\"\n[[background]]\npath = {wallpaper:?}\nblur = {{ passes = 3, size = 8 }}\n"
+            "{PLAIN}[[background]]\npath = {wallpaper:?}\nblur = {{ passes = 3, size = 8 }}\n"
         );
         locking(&mut report, "blurred wallpaper", &config, LOCKING);
         all(&mut report, "blurred wallpaper", &config);
         late(&mut report, "blurred wallpaper", &config);
-        let config =
-            format!("[general]\ntheme = \"default\"\n[[background]]\npath = {wallpaper:?}\n");
+        let config = format!("{PLAIN}[[background]]\npath = {wallpaper:?}\n");
         late(&mut report, "wallpaper", &config);
     }
     let dusk = format!("[general]\ntheme = \"dusk\"\navatars = [{portrait:?}]\n");
@@ -794,7 +799,7 @@ fn bench() {
         });
         bench.is_still();
     }
-    let mut shaders = vec!["glow".to_owned()];
+    let mut shaders = vec!["aurora".to_owned(), "glow".to_owned()];
     // More of them, to look at before using them
     if let Some(folder) = std::env::var_os("GREETLOCK_BENCH_SHADERS") {
         let files = std::fs::read_dir(folder).unwrap().flatten();
@@ -809,9 +814,7 @@ fn bench() {
             shader(&mut report, &name, resolution);
         }
     }
-    let config = format!(
-        "[general]\ntheme = \"default\"\nrenderer = \"cpu\"\n[[background]]\npath = {wallpaper:?}\n"
-    );
+    let config = format!("{PLAIN}renderer = \"cpu\"\n[[background]]\npath = {wallpaper:?}\n");
     all(&mut report, "without a GPU", &config);
     late(&mut report, "without a GPU: the wallpaper", &config);
     let config = config + "blur = { passes = 3, size = 8 }\n";

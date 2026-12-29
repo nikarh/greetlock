@@ -1,5 +1,4 @@
-# The theme "default" of greetlock. To change more of it than a few things, copy it to /etc/greetlock/theme.toml and name
-# that in /etc/greetlock/config.toml: theme = "/etc/greetlock/theme.toml"
+# The look that most tests lock with: its colors are easy to tell apart, and the field is always there.
 #
 # Sizes are fifths of a millimeter, the same on every display, or parts of the screen like "12%". Colors are "#rrggbb" or "#rrggbbaa".
 

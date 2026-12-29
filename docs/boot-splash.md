@@ -226,7 +226,15 @@ For updates, PackageKit and others say how far they are through Plymouth's proto
 ## In the initramfs
 
 `greetlock splash-image DIRECTORY` puts what the image needs into it: the config, already parsed and with its theme in it, the pictures it names, the faces of the fonts it
-resolves to, the compiled keymap, the record and the time zone. The hook for mkinitcpio and the module for dracut only
+resolves to, the compiled keymap, the record and the time zone.
+
+A background with a shader gets a still picture, as the splash draws without the GPU. `splash-image` has it drawn by a
+process of its own, for 20 seconds at most: a driver that crashes or hangs costs only the picture. If the GPU can't, Mesa
+draws it with the processor. It is as large as the shader is drawn on the largest display, and kept in
+`/var/lib/greetlock-splash/stills` until the shader or that size changes, for a time when neither works: an update may just
+have replaced the driver. The splash at shutdown only takes what is there (`--no-drawing`), as it has no time.
+
+The hook for mkinitcpio and the module for dracut only
 add the program and its units to that. After a change of the config the image has to be built again.
 
 A console keymap that has no known counterpart in xkb is an error there, rather than a guess that shows when the password

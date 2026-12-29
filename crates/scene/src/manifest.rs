@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 /// Where the splash keeps how long the last boots took. The image has a copy, for as long as the disk is locked.
 pub const BOOTS: &str = "/var/lib/greetlock-splash/boots";
+/// One picture of each background with a shader. Only root writes there, everybody can read them.
+pub const STILLS: &str = "/var/lib/greetlock-splash/stills";
 pub const DIRECTORY: &str = "/usr/lib/greetlock-splash";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

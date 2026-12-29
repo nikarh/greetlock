@@ -25,6 +25,7 @@ use super::core::{Auth, Core, IMAGES_TIMEOUT, LAST_TIMEOUT, Message, People};
 use super::{Error, Exit, Options};
 use crate::login1::{self, Turn};
 use crate::mailbox::{Inbox, Mailbox};
+use crate::stills;
 
 /// Displays that don't say when they show a picture get no more than this.
 const FRAME: Duration = Duration::from_millis(8);
@@ -134,10 +135,11 @@ pub struct Direct {
 
 impl Direct {
     pub fn start(
-        options: Options,
+        mut options: Options,
         people: People,
         auth: impl FnOnce(Mailbox<Message>) -> Auth,
     ) -> Result<Self, Error> {
+        stills::show(&mut options.config);
         let seat = login1::Seat::take().map_err(|error| Error::Seat(error.to_string()))?;
         let seat = Rc::new(Seat {
             devices: Devices::new()?,

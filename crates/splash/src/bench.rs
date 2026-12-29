@@ -234,12 +234,20 @@ fn typing(report: &mut Report, name: &str, bench: &mut Bench) {
     });
 }
 
+/// "plain" has little in it, and is only there for the tests.
+fn file(theme: &str) -> &str {
+    match theme {
+        "plain" => concat!(env!("CARGO_MANIFEST_DIR"), "/../../e2e/plain.toml"),
+        name => name,
+    }
+}
+
 fn splash(report: &mut Report, theme: &str, more: &str) {
     let name = format!("splash {theme}");
     if !report.wants_any(&name) {
         return;
     }
-    let config = format!("[general]\ntheme = {theme:?}\n{more}");
+    let config = format!("[general]\ntheme = {:?}\n{more}", file(theme));
     report.frame(&format!("{name}: the first picture"), || {
         let mut bench = Bench::new(&config, Mode::Splash);
         bench.frame();
@@ -281,7 +289,7 @@ fn login(report: &mut Report, theme: &str, more: &str) {
     if !report.wants_any(&name) {
         return;
     }
-    let config = format!("[general]\ntheme = {theme:?}\n{more}");
+    let config = format!("[general]\ntheme = {:?}\n{more}", file(theme));
     let mut bench = Bench::new(&config, Mode::Greeter);
     bench.rest();
     report.frame(&format!("{name}: fade in"), || {
@@ -291,7 +299,7 @@ fn login(report: &mut Report, theme: &str, more: &str) {
         bench.opacity = 1.0;
         samples
     });
-    if theme == "dusk" {
+    if theme != "plain" {
         report.frame(&format!("{name}: everybody appears"), || {
             bench.paced(120, FRAME, |bench, round| {
                 bench.state.stage = match round / 30 % 2 {
@@ -319,7 +327,8 @@ fn bench() {
     }
     let picture = format!("[[background]]\npath = {wallpaper:?}\n");
     let avatars = format!("avatars = [{portrait:?}]\n");
-    splash(&mut report, "default", &picture);
+    splash(&mut report, "plain", &picture);
+    splash(&mut report, "aurora", "");
     splash(&mut report, "dusk", "");
     if report.wants_any("splash: the log") {
         let mut bench = Bench::new("", Mode::Splash);
@@ -351,7 +360,8 @@ fn bench() {
             })
         });
     }
-    login(&mut report, "default", &picture);
+    login(&mut report, "plain", &picture);
+    login(&mut report, "aurora", &avatars);
     login(&mut report, "dusk", &avatars);
     report.end();
 }

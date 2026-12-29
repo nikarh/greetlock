@@ -25,6 +25,7 @@ STRIP = 92  # and the one under that
 SIZE = (SCREEN[0] + 2 * MARGIN, MARGIN + SCREEN[1] + CAPTION + STRIP)
 RADIUS = 14
 BACKDROP, TEXT, MUTED, ACCENT = (16, 17, 23), (236, 238, 244), (104, 109, 128), (189, 147, 249)
+STILL = 4  # steps that a picture stays for until the eye rests on it. A background that moves can take 2 or 3 for the next one
 LAST = 1.8  # seconds for the last picture, before it starts over
 INTER = "/usr/share/fonts/inter/InterVariable.ttf"
 MONO = "/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf"
@@ -111,8 +112,8 @@ def changed(a, b):
 
 
 def encode(frames, out, folder):
-    """Frame by frame with cwebp. One that stays longer than one step is lossless, those of a movement, each gone after
-    40 ms, are lossy, which is a third of the size.
+    """Frame by frame with cwebp. One that stays is lossless, those of a movement, each soon gone, are lossy, which is a
+    third of the size.
 
     libwebp's own encoder of animations compares a frame with the one before as it was given, not as it was encoded: what
     a lossy frame got wrong would stay under the still ones after it. Here a still frame is compared with what is on the
@@ -132,7 +133,7 @@ def encode(frames, out, folder):
     parts = []  # [file, steps, x, y]
     for path, steps in shown:
         frame = Image.open(path).convert("RGB")
-        still = steps > 1 or screen is None
+        still = steps >= STILL or screen is None
         box = (0, 0, *SIZE) if screen is None else changed(screen if still else previous, frame)
         previous = frame
         if box is None:
@@ -141,7 +142,7 @@ def encode(frames, out, folder):
         box = (box[0] // 2 * 2, box[1] // 2 * 2, box[2], box[3])  # WebP places frames at even offsets
         part, webp = folder / "part.png", path.with_suffix(".webp")
         frame.crop(box).save(part, compress_level=1)
-        how = ["-lossless", "-z", "6"] if still else ["-q", "92", "-m", "6", "-sharp_yuv", "-af"]
+        how = ["-lossless", "-z", "6"] if still else ["-q", "88", "-m", "6", "-sharp_yuv", "-af"]
         subprocess.run(["cwebp", "-quiet", *how, part, "-o", webp], check=True)
         screen = frame.copy() if screen is None else screen
         with Image.open(webp) as encoded:
