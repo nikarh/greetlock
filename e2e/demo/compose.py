@@ -156,7 +156,7 @@ def encode(frames, out, folder):
 
 
 def compose(name):
-    if name == "stills":
+    if name in ("stills", "themes"):
         for png in sorted((WORK / name).glob("*.png")):
             out = OUT / f"{png.stem}.webp"
             subprocess.run(["cwebp", "-quiet", "-lossless", "-z", "9", png, "-o", out], check=True)

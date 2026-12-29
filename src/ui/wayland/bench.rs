@@ -774,6 +774,8 @@ fn bench() {
     let dusk = format!("[general]\ntheme = \"dusk\"\navatars = [{portrait:?}]\n");
     locking(&mut report, "dusk", &dusk, LOCKING);
     all(&mut report, "dusk", &dusk);
+    // Blurs what is behind a card, again for each frame
+    all(&mut report, "rain", "[general]\ntheme = \"rain\"\n");
     if report.wants("dusk: everybody appears") || report.wants("dusk: a message in another script")
     {
         let mut bench = Bench::locked(&dusk);
@@ -799,7 +801,11 @@ fn bench() {
         });
         bench.is_still();
     }
-    let mut shaders = vec!["aurora".to_owned(), "glow".to_owned()];
+    let mut shaders = [
+        "arcade", "aurora", "dunes", "glow", "ink", "lagoon", "orbit", "poster", "rain", "terminal",
+    ]
+    .map(str::to_owned)
+    .to_vec();
     // More of them, to look at before using them
     if let Some(folder) = std::env::var_os("GREETLOCK_BENCH_SHADERS") {
         let files = std::fs::read_dir(folder).unwrap().flatten();

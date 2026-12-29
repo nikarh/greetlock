@@ -1,0 +1,187 @@
+# The theme "rain" of greetlock: a rainy city behind the window, and a card in the middle.
+# To change more of it than a few things, copy it to /etc/greetlock/theme.toml and name that in
+# /etc/greetlock/config.toml: theme = "/etc/greetlock/theme.toml"
+#
+# Sizes are fifths of a millimeter, the same on every display, or parts of the screen like "12%". Colors are "#rrggbb" or "#rrggbbaa".
+
+[general]
+font = "Inter"
+hide_cursor = false
+
+[animation]
+fade_in = { ms = 250, curve = [0.2, 0.8, 0.4, 1.0] }
+fade_out = { ms = 250 }
+greeter_fade_in = { ms = 600 }
+stages = { ms = 320, curve = [0.3, 0.7, 0.2, 1.0] }
+
+# The colors are for where nothing draws it, and there is no still picture of it either
+
+[[background]]
+shader = "rain"
+resolution = 0.5
+color = { colors = ["#07080f", "#16121c", "#1c141a"], angle = 90 }
+glow = [
+  { x = 18, y = 70, size = 20, color = "#ff9a4238" },
+  { x = 80, y = 62, size = 22, color = "#ff404038" },
+  { x = 64, y = 92, size = 24, color = "#4a90ff40" },
+]
+
+[[shape]]
+at = { anchor = "center", x = 0, y = 0 }
+width = 400
+height = 470
+color = "#1c244033"
+blur = { passes = 3, size = 5, brightness = 1.0, contrast = 1.0, vibrancy = 0.3 }
+radius = 30
+border = 1
+border_color = "#ffffff38"
+shadow = { size = 40, color = "#00000040" }
+z = -10
+
+[[label]]
+at = { anchor = "center", x = 0, y = -168 }
+text = "{time:%-H:%M}"
+size = 84
+weight = 300
+color = "#ffffff"
+
+[[label]]
+at = { anchor = "center", x = 0, y = -106 }
+text = "{time:%A, %-d %B}"
+size = 16
+weight = 500
+color = "#b9c4dc"
+
+[[avatar]]
+at = { anchor = "center", x = 0, y = 0 }
+size = 112
+border = 2
+border_color = "#ffffff33"
+mode = ["lock", "greeter"]
+on_click = "next-user"
+
+[[label]]
+at = { anchor = "center", x = 0, y = 84 }
+text = "{name}"
+size = 20
+weight = 600
+color = "#ffffff"
+mode = ["lock", "greeter"]
+
+[[input]]
+at = { anchor = "center", x = 0, y = 140 }
+width = 300
+height = 46
+radius = 14
+border = 1
+color = "#ffffff14"
+border_color = "#ffffff2e"
+check_color = "#ffb36a"
+fail_color = "#ff9a62"
+text_color = "#ffffff"
+font_size = 16
+weight = 500
+dot_size = 0.24
+align = "left"
+submit = true
+caps_icon = true
+shake = 14
+placeholder = "Password"
+prompt_text = "{prompt}"
+fail_text = "Password"
+switch_text = "Switch to {name}"
+
+[[label]]
+at = { anchor = "center", x = 0, y = 192 }
+text = "{error|info|fingerprint}"
+size = 14
+weight = 500
+color = "#ffb98a"
+
+# The login screen
+
+[[button]]
+at = { anchor = "bottom-right", x = 28, y = 28 }
+mode = "greeter"
+icon = "power-off"
+size = 36
+icon_color = "#ffffff"
+color = "#ffffff1f"
+on_click = "power-off"
+
+[[button]]
+at = { anchor = "bottom-right", x = 76, y = 28 }
+mode = "greeter"
+icon = "reboot"
+size = 36
+icon_color = "#ffffff"
+color = "#ffffff1f"
+on_click = "reboot"
+
+[[button]]
+at = { anchor = "bottom-right", x = 124, y = 28 }
+mode = "greeter"
+icon = "suspend"
+size = 36
+icon_color = "#ffffff"
+color = "#ffffff1f"
+on_click = "suspend"
+
+[[label]]
+at = { anchor = "top-left", x = 28, y = 20 }
+mode = "greeter"
+text = "{session}"
+size = 15
+weight = 500
+color = "#b9c4dc"
+on_click = "next-session"
+
+[[label]]
+at = { anchor = "top", x = 0, y = 20 }
+mode = "greeter"
+text = "{back}"
+size = 15
+weight = 500
+color = "#b9c4dc"
+
+# The keyboard layout, when it isn't the first one
+
+[[label]]
+at = { anchor = "top-right", x = 28, y = 20 }
+text = "{other_layout}"
+size = 15
+weight = 500
+color = "#b9c4dc"
+
+# The boot: how far it is, in the place of the field while no password is asked for
+
+[[bar]]
+at = { anchor = "center", x = 0, y = 120 }
+width = 300
+height = 4
+color = "#ffffff1f"
+done_color = "#ffffff"
+
+[[label]]
+at = { anchor = "center", x = 0, y = 150 }
+mode = "splash"
+text = "{step}"
+size = 14
+weight = 500
+color = "#ffffff"
+
+[[label]]
+at = { anchor = "center", x = 0, y = 106 }
+mode = "splash"
+text = "{left}"
+size = 14
+weight = 500
+color = "#ffffff"
+
+[[label]]
+at = { anchor = "top", x = 0, y = 20 }
+mode = "splash"
+text = "{failures}"
+size = 15
+weight = 500
+color = "#ffffff"

@@ -20,17 +20,39 @@ pub const PATH: &str = "/etc/greetlock/config.toml";
 /// Also what is used when the file is missing or broken: a lock screen has to lock.
 const BUILT_IN: &str = include_str!("../../../dist/config.toml");
 /// By the name that `theme` has for them. Others are files.
-const THEMES: [(&str, &str); 3] = [
+const THEMES: [(&str, &str); 11] = [
+    ("arcade", include_str!("../../../dist/themes/arcade.toml")),
     ("aurora", AURORA),
     // The one it comes with, in configs from before that had a name
     ("default", AURORA),
+    ("dunes", include_str!("../../../dist/themes/dunes.toml")),
     ("dusk", include_str!("../../../dist/themes/dusk.toml")),
+    ("ink", include_str!("../../../dist/themes/ink.toml")),
+    ("lagoon", include_str!("../../../dist/themes/lagoon.toml")),
+    ("orbit", include_str!("../../../dist/themes/orbit.toml")),
+    ("poster", include_str!("../../../dist/themes/poster.toml")),
+    ("rain", include_str!("../../../dist/themes/rain.toml")),
+    (
+        "terminal",
+        include_str!("../../../dist/themes/terminal.toml"),
+    ),
 ];
 const AURORA: &str = include_str!("../../../dist/themes/aurora.toml");
 
-const SHADERS: [(&str, &str); 2] = [
+const SHADERS: [(&str, &str); 10] = [
+    ("arcade", include_str!("../../../dist/shaders/arcade.frag")),
     ("aurora", include_str!("../../../dist/shaders/aurora.frag")),
+    ("dunes", include_str!("../../../dist/shaders/dunes.frag")),
     ("glow", include_str!("../../../dist/shaders/glow.frag")),
+    ("ink", include_str!("../../../dist/shaders/ink.frag")),
+    ("lagoon", include_str!("../../../dist/shaders/lagoon.frag")),
+    ("orbit", include_str!("../../../dist/shaders/orbit.frag")),
+    ("poster", include_str!("../../../dist/shaders/poster.frag")),
+    ("rain", include_str!("../../../dist/shaders/rain.frag")),
+    (
+        "terminal",
+        include_str!("../../../dist/shaders/terminal.frag"),
+    ),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -42,7 +64,7 @@ pub enum Error {
     },
     #[error("{}: {message}", path.display())]
     Parse { path: PathBuf, message: String },
-    #[error("{}: there is no theme {name:?}, only \"aurora\", \"dusk\" and files like \"/etc/greetlock/theme.toml\"", path.display())]
+    #[error("{}: there is no theme {name:?}, only {} and files like \"/etc/greetlock/theme.toml\"", path.display(), themes())]
     Theme { path: PathBuf, name: String },
 }
 
@@ -672,6 +694,8 @@ pub struct Shape {
     pub width: Length,
     pub height: Length,
     pub color: Color,
+    /// Of what is behind it, seen through the color
+    pub blur: Option<Blur>,
     pub radius: Radius,
     pub border: f32,
     pub border_color: Gradient,
@@ -690,6 +714,7 @@ impl Default for Shape {
             width: Length::Units(100.0),
             height: Length::Units(100.0),
             color: Color::new(17, 17, 17, 255),
+            blur: None,
             radius: Radius::default(),
             border: 0.0,
             border_color: Gradient::solid(Color::new(255, 255, 255, 255)),
@@ -1190,6 +1215,11 @@ fn read<T: serde::de::DeserializeOwned>(text: &str, path: &Path) -> Result<T, Er
     })
 }
 
+fn themes() -> String {
+    let names = THEMES.iter().map(|(name, _)| format!("{name:?}"));
+    names.collect::<Vec<_>>().join(", ")
+}
+
 /// Its text and where that is from.
 fn theme(name: &str, config: &Path) -> Result<(String, PathBuf), Error> {
     if let Some((_, text)) = THEMES.iter().find(|(known, _)| *known == name) {
@@ -1250,6 +1280,7 @@ mod tests {
             mode = ["lock", "greeter"]
             width = "12% + 40"
             height = "3%"
+            blur = { passes = 2 }
             radius = 4
             on_click = "power-off"
             [[button]]
@@ -1314,6 +1345,13 @@ mod tests {
                         && i.when.includes(&Stage::Asking)),
                     "a password field of {name} in {mode:?}"
                 );
+            }
+            for background in &config.background {
+                assert!(
+                    background.has_still(),
+                    "nothing to show in {name} without a GPU"
+                );
+                assert_eq!(background.shader_file(), None, "a shader of {name}");
             }
         }
     }

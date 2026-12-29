@@ -1,0 +1,182 @@
+# The theme "terminal" of greetlock: a phosphor screen. Everything is text, from the left.
+# To change more of it than a few things, copy it to /etc/greetlock/theme.toml and name that in
+# /etc/greetlock/config.toml: theme = "/etc/greetlock/theme.toml"
+#
+# Sizes are fifths of a millimeter, the same on every display, or parts of the screen like "12%". Colors are "#rrggbb" or "#rrggbbaa".
+
+[general]
+font = "JetBrains Mono"
+hide_cursor = false
+
+[animation]
+fade_in = { ms = 250, curve = [0.2, 0.8, 0.4, 1.0] }
+fade_out = { ms = 250 }
+greeter_fade_in = { ms = 600 }
+stages = { ms = 320, curve = [0.3, 0.7, 0.2, 1.0] }
+
+# The colors are for where nothing draws it, and there is no still picture of it either
+
+[[background]]
+shader = "terminal"
+resolution = 1.0
+color = { colors = ["#03100a", "#04150d"], angle = 90 }
+glow = [
+  { x = 30, y = 40, size = 60, color = "#0c3a2266" },
+]
+
+[[label]]
+at = { anchor = "top-left", x = "6%", y = "9%" }
+text = "greetlock (tty1)"
+size = 17
+weight = 500
+color = "#3fae72"
+
+[[label]]
+at = { anchor = "top-left", x = "6%", y = "9% + 44" }
+text = "{time:%H:%M}"
+size = 128
+weight = 700
+color = "#8dffb8"
+shadow = { size = 22, color = "#2bff8855" }
+
+[[label]]
+at = { anchor = "top-left", x = "6%", y = "9% + 214" }
+text = "{time:%A, %-d %B %Y}"
+size = 20
+weight = 500
+color = "#5fd991"
+
+[[label]]
+at = { anchor = "bottom-left", x = "6%", y = "22%" }
+text = "login: {user}"
+size = 20
+weight = 500
+color = "#8dffb8"
+mode = ["lock", "greeter"]
+on_click = "next-user"
+
+[[label]]
+at = { anchor = "bottom-left", x = "6%", y = "22% - 40" }
+text = "password:"
+size = 20
+weight = 500
+color = "#8dffb8"
+when = "asking"
+
+[[input]]
+at = { anchor = "bottom-left", x = "6% + 124", y = "22% - 48" }
+width = 420
+height = 40
+radius = 0
+border = 0
+color = "#00000000"
+border_color = "#00000000"
+check_color = "#00000000"
+fail_color = "#00000000"
+text_color = "#8dffb8"
+font_size = 20
+weight = 500
+dot_size = 0.26
+align = "left"
+submit = false
+caps_icon = true
+shake = 14
+placeholder = "_"
+prompt_text = "{prompt}"
+fail_text = "_"
+switch_text = "Switch to {name}"
+
+[[label]]
+at = { anchor = "bottom-left", x = "6%", y = "22% - 84" }
+text = "{error|info|fingerprint}"
+size = 17
+weight = 500
+color = "#ffcf6b"
+
+# The login screen
+
+[[button]]
+at = { anchor = "bottom-right", x = 28, y = 28 }
+mode = "greeter"
+icon = "power-off"
+size = 36
+icon_color = "#8dffb8"
+color = "#8dffb822"
+on_click = "power-off"
+
+[[button]]
+at = { anchor = "bottom-right", x = 76, y = 28 }
+mode = "greeter"
+icon = "reboot"
+size = 36
+icon_color = "#8dffb8"
+color = "#8dffb822"
+on_click = "reboot"
+
+[[button]]
+at = { anchor = "bottom-right", x = 124, y = 28 }
+mode = "greeter"
+icon = "suspend"
+size = 36
+icon_color = "#8dffb8"
+color = "#8dffb822"
+on_click = "suspend"
+
+[[label]]
+at = { anchor = "top-left", x = 28, y = 20 }
+mode = "greeter"
+text = "{session}"
+size = 15
+weight = 500
+color = "#3fae72"
+on_click = "next-session"
+
+[[label]]
+at = { anchor = "top", x = 0, y = 20 }
+mode = "greeter"
+text = "{back}"
+size = 15
+weight = 500
+color = "#3fae72"
+
+# The keyboard layout, when it isn't the first one
+
+[[label]]
+at = { anchor = "top-right", x = 28, y = 20 }
+text = "{other_layout}"
+size = 15
+weight = 500
+color = "#3fae72"
+
+# The boot: how far it is, in the place of the field while no password is asked for
+
+[[bar]]
+at = { anchor = "bottom-left", x = "6%", y = "22% - 28" }
+width = 420
+height = 4
+color = "#8dffb822"
+done_color = "#8dffb8"
+
+[[label]]
+at = { anchor = "bottom-left", x = "6%", y = "22% - 58" }
+mode = "splash"
+text = "{step}"
+size = 14
+weight = 500
+color = "#8dffb8"
+
+[[label]]
+at = { anchor = "bottom-left", x = "6%", y = "22% - 14" }
+mode = "splash"
+text = "{left}"
+size = 14
+weight = 500
+color = "#8dffb8"
+
+[[label]]
+at = { anchor = "top", x = 0, y = 20 }
+mode = "splash"
+text = "{failures}"
+size = 15
+weight = 500
+color = "#8dffb8"

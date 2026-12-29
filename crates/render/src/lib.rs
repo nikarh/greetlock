@@ -460,6 +460,13 @@ pub enum Op {
         /// Of the surface, from 0 to 1. Less is less work
         resolution: f32,
     },
+    /// What is behind a box with rounded corners, blurred. Only the GPU does it, the CPU leaves it as it is
+    Glass {
+        rect: Rect,
+        radius: f32,
+        blur: Blur,
+        opacity: f32,
+    },
     /// A box with rounded corners and a border inside of its edge
     Box {
         rect: Rect,
@@ -488,7 +495,7 @@ impl Op {
             Self::Shadow { rect, size, .. } => Some(rect.grow(*size + 1.0)),
             Self::Blurred { .. } | Self::Colors(_) => None,
             // Not on the CPU, and only that asks
-            Self::Shader { .. } => Some(Rect::default()),
+            Self::Shader { .. } | Self::Glass { .. } => Some(Rect::default()),
         }
     }
 
@@ -514,6 +521,17 @@ impl Op {
                 radius,
                 opacity: opacity * by,
                 clip,
+            },
+            Self::Glass {
+                rect,
+                radius,
+                blur,
+                opacity,
+            } => Self::Glass {
+                rect,
+                radius,
+                blur,
+                opacity: opacity * by,
             },
             Self::Box {
                 rect,

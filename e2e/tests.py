@@ -2712,6 +2712,37 @@ def a_broken_shader_locks_as_well(d):
     d.unlock()
 
 
+HALVES = """void mainImage(out vec4 color, in vec2 pixel) {
+    color = pixel.x < 0.5 * iResolution.x ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 0.0, 1.0, 1.0);
+}
+"""
+GLASS = """shader = "/etc/greetlock/test.frag"
+[[shape]]
+at = { anchor = "center", y = "-5%" }
+width = 400
+height = 200
+color = "#00000000"
+blur = { passes = 3, size = 8, noise = 0, contrast = 1, brightness = 1, vibrancy = 0 }
+"""
+
+
+@test("shader", prepare=shader(GLASS, source=HALVES))
+def a_shape_blurs_what_is_behind_it(d):
+    d.lock()
+    time.sleep(1)
+    screen = d.vm.screen()
+    d.vm.png(d.vm.dir / "glass.png")
+    # Right next to the edge between the colors, in the shape and below it
+    for x, there in ((0.495, 0), (0.505, 2)):
+        inside, outside = screen.at(x, 0.45), screen.at(x, 0.62)
+        expect(min(inside[0], inside[2]) > 60, f"it isn't blurred: {inside} at {x}")
+        expect(outside[there] > 250 and outside[2 - there] < 5, f"it is blurred outside of the shape: {outside} at {x}")
+    # The right way round, and only there
+    left, right = screen.at(0.38, 0.45), screen.at(0.62, 0.45)
+    expect(left[0] > 200 > 50 > left[2] and right[2] > 200 > 50 > right[0], f"{left} and {right} at its ends")
+    d.unlock()
+
+
 @test("shader", compositors=("cage",), prepare=nothing)
 def the_login_screen_keeps_its_shaders(d):
     """The user of greetd has no home, where the driver would keep what it compiled."""

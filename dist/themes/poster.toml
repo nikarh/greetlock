@@ -1,0 +1,177 @@
+# The theme "poster" of greetlock: a poster of the fifties: a huge clock and three shapes that pass each other.
+# To change more of it than a few things, copy it to /etc/greetlock/theme.toml and name that in
+# /etc/greetlock/config.toml: theme = "/etc/greetlock/theme.toml"
+#
+# Sizes are fifths of a millimeter, the same on every display, or parts of the screen like "12%". Colors are "#rrggbb" or "#rrggbbaa".
+
+[general]
+font = "Inter"
+hide_cursor = false
+
+[animation]
+fade_in = { ms = 250, curve = [0.2, 0.8, 0.4, 1.0] }
+fade_out = { ms = 250 }
+greeter_fade_in = { ms = 600 }
+stages = { ms = 320, curve = [0.3, 0.7, 0.2, 1.0] }
+
+# The colors are for where nothing draws it, and there is no still picture of it either
+
+[[background]]
+shader = "poster"
+resolution = 1.0
+color = "#e53223"
+
+[[label]]
+at = { anchor = "top-left", x = "5%", y = "1%" }
+text = "{time:%H}"
+size = 330
+weight = 900
+color = "#f6eede"
+
+[[label]]
+at = { anchor = "top-left", x = "5%", y = "1% + 290" }
+text = "{time:%M}"
+size = 330
+weight = 900
+color = "#161414"
+
+[[label]]
+at = { anchor = "bottom-left", x = "5% + 10", y = "7%" }
+text = "{time:%A}"
+size = 30
+weight = 800
+color = "#f6eede"
+
+[[label]]
+at = { anchor = "bottom-left", x = "5% + 10", y = "7% - 34" }
+text = "{time:%-d %B}"
+size = 30
+weight = 800
+color = "#161414"
+
+[[label]]
+at = { anchor = "bottom-right", x = "5%", y = "7% + 36" }
+text = "{name}"
+size = 22
+weight = 800
+color = "#f6eede"
+mode = ["lock", "greeter"]
+on_click = "next-user"
+
+[[input]]
+at = { anchor = "bottom-right", x = "5%", y = "7% - 32" }
+width = 380
+height = 56
+radius = 0
+border = 0
+color = "#161414"
+border_color = "#161414"
+check_color = "#161414"
+fail_color = "#161414"
+text_color = "#f6eede"
+font_size = 18
+weight = 700
+dot_size = 0.24
+align = "left"
+submit = true
+caps_icon = true
+shake = 14
+placeholder = "Password"
+prompt_text = "{prompt}"
+fail_text = "{error}"
+switch_text = "Switch to {name}"
+
+[[label]]
+at = { anchor = "bottom-right", x = "5%", y = "7% + 70" }
+text = "{info|fingerprint}"
+size = 15
+weight = 700
+color = "#f6eede"
+
+# The login screen
+
+[[button]]
+at = { anchor = "top-right", x = 28, y = 28 }
+mode = "greeter"
+icon = "power-off"
+size = 36
+icon_color = "#f6eede"
+color = "#16141455"
+on_click = "power-off"
+
+[[button]]
+at = { anchor = "top-right", x = 76, y = 28 }
+mode = "greeter"
+icon = "reboot"
+size = 36
+icon_color = "#f6eede"
+color = "#16141455"
+on_click = "reboot"
+
+[[button]]
+at = { anchor = "top-right", x = 124, y = 28 }
+mode = "greeter"
+icon = "suspend"
+size = 36
+icon_color = "#f6eede"
+color = "#16141455"
+on_click = "suspend"
+
+[[label]]
+at = { anchor = "top-left", x = 28, y = 20 }
+mode = "greeter"
+text = "{session}"
+size = 15
+weight = 500
+color = "#161414"
+on_click = "next-session"
+
+[[label]]
+at = { anchor = "top", x = 0, y = 20 }
+mode = "greeter"
+text = "{back}"
+size = 15
+weight = 500
+color = "#161414"
+
+# The keyboard layout, when it isn't the first one
+
+[[label]]
+at = { anchor = "top-right", x = 190, y = 36 }
+text = "{other_layout}"
+size = 15
+weight = 500
+color = "#161414"
+
+# The boot: how far it is, in the place of the field while no password is asked for
+
+[[bar]]
+at = { anchor = "bottom-right", x = "5%", y = "7% - 4" }
+width = 380
+height = 4
+color = "#16141455"
+done_color = "#f6eede"
+
+[[label]]
+at = { anchor = "bottom-right", x = "5%", y = "7% - 34" }
+mode = "splash"
+text = "{step}"
+size = 14
+weight = 500
+color = "#f6eede"
+
+[[label]]
+at = { anchor = "bottom-right", x = "5%", y = "7% + 10" }
+mode = "splash"
+text = "{left}"
+size = 14
+weight = 500
+color = "#f6eede"
+
+[[label]]
+at = { anchor = "top", x = 0, y = 20 }
+mode = "splash"
+text = "{failures}"
+size = 15
+weight = 500
+color = "#f6eede"

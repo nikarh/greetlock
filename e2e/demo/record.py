@@ -1,7 +1,7 @@
 """Films the scenes of the README in the virtual machines of the end-to-end tests: real programs, real passwords, the
 screen as the graphics card shows it.
 
-    python3 -B e2e/demo/record.py [lock] [switch] [boot] [stills]
+    python3 -B e2e/demo/record.py [lock] [switch] [boot] [stills] [themes]
 
 What it filmed goes to ~/.cache/greetlock-e2e/demo, and compose.py makes the animations of it. Environment:
 GREETLOCK_TARGET (default: target/release)
@@ -207,7 +207,7 @@ class Film:
 def dress(vm):
     """Fonts, wallpapers, pictures and windows, so that it looks like somebody's computer."""
     vm.root(f"set -e; exec > /tmp/fork.log 2>&1; {FORK}", timeout=300)
-    vm.root("pacman -Sy --noconfirm --needed inter-font ttf-jetbrains-mono > /dev/null 2>&1 && fc-cache", timeout=300)
+    vm.root("pacman -Sy --noconfirm --needed inter-font otf-montserrat ttf-cormorant ttf-jetbrains-mono > /dev/null 2>&1 && fc-cache", timeout=300)
     art = FILMING
     subprocess.run([sys.executable, HERE / "art.py", art], check=True)
     vm.put(HERE.parent / "agent.py", "/opt/e2e/agent.py", "644")
@@ -399,10 +399,32 @@ def stills(vm):
     vm.png(out / "users.png")
 
 
+def themes(vm):
+    """Each of them on the lock screen. The others are in the scenes above."""
+    out = WORK / "themes"
+    out.mkdir(parents=True, exist_ok=True)
+    desktop_of_alice(vm)
+    alice = desktop.Desktop(vm, "sway")
+    for theme in sorted(path.stem for path in (desktop.ROOT / "dist/themes").glob("*.toml")):
+        if theme in ("aurora", "dusk"):
+            continue
+        vm.write("/etc/greetlock/config.toml", config(theme))
+        alice.run("systemctl --user restart greetlock-standby")
+        time.sleep(2)
+        vm.press("meta_l", "l")
+        time.sleep(2)
+        vm.type("alice")
+        time.sleep(1.5)
+        vm.png(out / f"{theme}.png")
+        vm.type("-pass")
+        vm.press("ret")
+        alice.wait(is_desktop("alice"), 15, "the desktop")
+
+
 def main(wanted):
     FILMING.mkdir()
     try:
-        for name, scene in {"lock": lock, "switch": switch, "stills": stills}.items():
+        for name, scene in {"lock": lock, "switch": switch, "stills": stills, "themes": themes}.items():
             if not wanted or name in wanted:
                 with machine(name) as vm:
                     scene(vm)

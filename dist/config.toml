@@ -2,7 +2,8 @@
 # Every key is explained in README.md. Check changes with: greetlock check
 
 [general]
-# "aurora", "dusk", or the path of a file, such as a copy of one in /usr/share/greetlock/themes.
+# "arcade", "aurora", "dunes", "dusk", "ink", "lagoon", "orbit", "poster", "rain", "terminal", or the path of a file, such as
+# a copy of one in /usr/share/greetlock/themes.
 # What is in this file here comes on top of it
 theme = "aurora"
 # font = "sans-serif"

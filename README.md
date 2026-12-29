@@ -11,7 +11,7 @@ A lock screen and a login screen for Wayland, and a boot splash in front of them
 - **One picture** from the splash to the login screen, and from the desktop to the shutdown. Between the login screen and
   the desktop there can still be [a black frame](#black-frames): that depends on the compositor.
 - **Several users**: switch to another one right from the lock screen. Your session stays locked.
-- **Themes**: `aurora`, which moves, `dusk`, or your own. Everybody's pictures, and all of it with the mouse.
+- **[Themes](#themes)**: ten of them, from a moving aurora to a poster of the fifties, or your own.
 - Password, fingerprint (fprintd), and whatever else PAM asks for, such as one-time codes.
 - Drawn with OpenGL ES, or without a GPU when that doesn't work.
 
@@ -179,7 +179,7 @@ systemd's own prompt is there, on the text console. How it works is in [docs/boo
 ## Switch the user
 
 Up and Down on the lock screen select somebody else, Enter goes there: to their locked session, or to a login screen if
-they have none. Escape on that one goes back. With both themes a click on the picture shows everybody, and
+they have none. Escape on that one goes back. With the themes `aurora`, `dusk` and `orbit` a click on the picture shows everybody, and
 a click on somebody goes there. Passwords are only ever typed into a program of the user they belong to,
 or into the login screen: your lock screen never sees the ones of others.
 
@@ -242,40 +242,51 @@ Without `theme` there is only what the config itself has.
 
 | What is drawn | Font it asks for | Arch package |
 |---|---|---|
-| Themes `aurora` and `dusk` | [Inter](https://rsms.me/inter/) | `inter-font` |
+| Themes `aurora`, `dusk`, `lagoon`, `orbit`, `poster`, `rain` | [Inter](https://rsms.me/inter/) | `inter-font` |
+| Themes `arcade`, `dunes` | [Montserrat](https://github.com/JulietaUla/Montserrat) | `otf-montserrat` |
+| Theme `ink` | [Cormorant](https://github.com/CatharsisFonts/Cormorant), and Inter | `ttf-cormorant` |
+| Theme `terminal` | [JetBrains Mono](https://www.jetbrains.com/lp/mono/) | `ttf-jetbrains-mono` |
 | Everything else without a `font` | `sans-serif`: whatever your fontconfig has for it | any TTF font |
 | The boot splash's log, on Esc | `monospace`: whatever your fontconfig has for it | any TTF font |
 
-Without Inter, they are drawn with the font that fontconfig gives instead. `font` under `[general]`, or `font` of a
+Without them, a theme is drawn with the font that fontconfig gives instead. `font` under `[general]`, or `font` of a
 widget, names another one. The initramfs gets only the faces that are drawn with, so after a change of fonts build it
 again.
 
-Both themes have the picture and the name of who locked the screen. The field appears with the first key or a click, and a
-click on the picture shows everybody side by side, with a mark on who is logged in. More than seven, or than fit on the
-screen, scroll with the wheel, the keys or the arrows at the ends. The login screen starts with them, and has buttons to
-suspend, restart and turn off.
-
-- `aurora`, the default: an aurora over a lake, which moves while the machine is plugged in. The boot splash
-  and a login screen without a compositor show a [still picture](#backgrounds-that-move) of it. `"default"` is another name
-  for it.
-- `dusk`: the colors of an evening sky.
-
-| `aurora` | `dusk`, with more users than fit |
+| `aurora`, the default | `poster` |
 |---|---|
-| <img src="docs/media/aurora.webp" width="400" alt="The lock screen in the theme aurora: a green and violet aurora over dark mountains and a lake, the clock on top, the picture and name of Alice below, and a field with five dots for what was typed."> | <img src="docs/media/users.webp" width="400" alt="The login screen in the theme dusk with fourteen users: seven side by side, those without a picture with the first letter of their name, and an arrow at both ends."> |
+| <img src="docs/media/aurora.webp" width="400" alt="The theme aurora: a green and violet aurora over dark mountains and a lake, the clock on top, the picture and name of Alice below."> | <img src="docs/media/poster.webp" width="400" alt="The theme poster: a clock as large as the screen on red, and three discs."> |
+
+| `ink` | `rain` |
+|---|---|
+| <img src="docs/media/ink.webp" width="400" alt="The theme ink: ink mountains and a red sun on paper."> | <img src="docs/media/rain.webp" width="400" alt="The theme rain: city lights behind a wet window, a card that blurs them."> |
+| `orbit` | `arcade` |
+| <img src="docs/media/orbit.webp" width="400" alt="The theme orbit: the sun behind the edge of a planet."> | <img src="docs/media/arcade.webp" width="400" alt="The theme arcade: a striped sun over a pink grid."> |
+| `dunes` | `lagoon` |
+| <img src="docs/media/dunes.webp" width="400" alt="The theme dunes: sand dunes in the evening, the clock on the right."> | <img src="docs/media/lagoon.webp" width="400" alt="The theme lagoon: sunlight in shallow water, a large thin clock."> |
+| `terminal` | `dusk` |
+| <img src="docs/media/terminal.webp" width="400" alt="The theme terminal: green text on a dark screen, with falling signs."> | <img src="docs/media/users.webp" width="400" alt="The theme dusk: seven of fourteen users side by side on a violet and orange sky."> |
+
+`"default"` is another name for `aurora`. The backgrounds of all but `dusk` move while the machine is plugged in. The
+boot splash and a login screen without a compositor show a [still picture](#backgrounds-that-move) of them.
+
+With `aurora`, `dusk` and `orbit` the field appears with the first key or a click, and a click on the picture shows everybody
+side by side, with a mark on who is logged in. More than seven, or than fit on the screen, scroll with the wheel, the keys or
+the arrows at the ends. The login screen starts with them. In the others a click on the name, or Up and Down, goes to the
+next one.
 
 ### Backgrounds that move
 
 ```toml
 [[background]]
-shader = "glow"      # or "aurora", or the path of a file
+shader = "glow"      # or the name of a theme that has one, or the path of a file
 animate = "ac"       # not on the battery. Or "always", "never"
 fps = 30
 resolution = 1.0     # of the display. 0.5 is a quarter of the pixels, and enough for soft pictures
 ```
 
-A shader is a program that says for each pixel which color it has at a time. Two come with
-greetlock: `aurora` of the theme with that name, and `glow`, the background of `dusk` with its lights drifting around.
+A shader is a program that says for each pixel which color it has at a time. The
+themes above each have one with their name, and `glow` is the background of `dusk` with its lights drifting around.
 A file is GLSL (OpenGL ES 3.0) with a `mainImage`, as on [Shadertoy](https://www.shadertoy.com), and has `iTime` and `iResolution`:
 
 ```glsl
@@ -502,7 +513,8 @@ All but the background have `at = { anchor = "bottom", x = 0, y = "12%" }`: the 
 - **background**: `color`, also a gradient, `glow = [{ x, y, size, color }]`, lights on it with places and sizes in percent, `path` (PNG, JPEG or WebP, or `"screenshot"` for the desktop), `blur = { passes, size, noise,
   contrast, brightness, vibrancy, vibrancy_darkness }`. `shader`, `animate`, `fps` and `resolution` are for one that
   [moves](#backgrounds-that-move).
-- **shape**: `width`, `height`, `color`, `radius` (or `"round"`), `border`, `border_color`, `shadow = { size, color, x, y }`.
+- **shape**: `width`, `height`, `color`, `radius` (or `"round"`), `border`, `border_color`, `shadow = { size, color, x, y }`, `blur`
+  as of the background, for what is behind a color that lets it through. Without a GPU there is only the color.
 - **image**: `path` (`{user}` is the login name), `size` of the shorter side, `radius`, `border`, `border_color`, `shadow`.
 - **avatar**: the picture of the selected user in a circle. `size`, `border`, `border_color`, `font`, `shadow`.
 - **users**: who logs in, and everybody side by side while that is chosen. `size` of the pictures, `step` from one to

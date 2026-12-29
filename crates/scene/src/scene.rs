@@ -579,6 +579,16 @@ fn shape(shape: &Shape, frame: &mut Frame) -> Option<Click> {
     if let Some(shadow) = shape.shadow {
         ops.push(shadow_op(shadow, rect, radius, size.scale));
     }
+    if let Some(blur) = shape.blur
+        && blur.passes > 0
+    {
+        ops.push(Op::Glass {
+            rect,
+            radius,
+            blur,
+            opacity: 1.0,
+        });
+    }
     ops.push(Op::Box {
         rect,
         radius,
