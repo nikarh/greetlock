@@ -93,16 +93,37 @@ impl Rect {
     /// Where something of this size goes to fill all of `self`, centered, with its proportions kept.
     #[must_use]
     pub fn cover(self, width: f32, height: f32) -> Self {
+        self.cover_from(width, height, 0.5)
+    }
+
+    /// Larger, around a place on it.
+    #[must_use]
+    pub fn zoomed(self, by: f32, (x, y): (f32, f32)) -> Self {
+        Self {
+            x: x + (self.x - x) * by,
+            y: y + (self.y - y) * by,
+            width: self.width * by,
+            height: self.height * by,
+        }
+    }
+
+    /// As `cover`, with this part of what sticks out on the left.
+    #[must_use]
+    pub fn cover_from(self, width: f32, height: f32, left: f32) -> Self {
         let scale = (self.width / width).max(self.height / height);
         let (width, height) = (width * scale, height * scale);
         Self {
-            x: self.x + (self.width - width) / 2.0,
+            x: self.x + (self.width - width) * left,
             y: self.y + (self.height - height) / 2.0,
             width,
             height,
         }
     }
 }
+
+/// The place of a background that stays where it is when it gets larger, as a part of the surface from the top left corner.
+/// Below the middle, as landscapes have their horizon there.
+pub const ZOOMED_AROUND: (f32, f32) = (0.5, 0.75);
 
 /// An image in memory, from the top left corner.
 pub struct Bitmap {
@@ -459,6 +480,8 @@ pub enum Op {
         seconds: f32,
         /// Of the surface, from 0 to 1. Less is less work
         resolution: f32,
+        /// From 1, where all of it is on the surface
+        zoom: f32,
     },
     /// What is behind a box with rounded corners, blurred. Only the GPU does it, the CPU leaves it as it is
     Glass {

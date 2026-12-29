@@ -24,7 +24,8 @@ float net(vec2 p, float t) {
     return sqrt(next) - sqrt(near);
 }
 void mainImage(out vec4 color, in vec2 pixel) {
-    vec2 at = pixel / iResolution.y;
+    // The same in the middle of a display of any shape
+    vec2 at = (pixel - vec2(0.5 * iResolution.x, 0.0)) / iResolution.y + vec2(0.8889, 0.0);
     float t = iTime * 0.55;
     vec2 p = at * 4.2 + 0.35 * vec2(noise(at * 3.0 + t * 0.3), noise(at * 3.0 + 7.0 - t * 0.3));
     float a = exp(-net(p + t * 0.10, t) * 8.0), b = exp(-net(p * 1.55 - t * 0.08 + 5.0, t * 1.2) * 7.0);

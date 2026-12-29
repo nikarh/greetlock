@@ -20,7 +20,7 @@ FAILED = (0xFF, 0x55, 0x55)
 BACKGROUND = (0x1E, 0x1F, 0x29)
 
 # The tests know where things are. With this the config's sizes are pixels, instead of fifths of a millimeter
-SCALE = '\n[general.scale]\n"Virtual-1" = 1.0\n"Virtual-2" = 1.0\n'
+SCALE = '\n[general.scale]\n"QEMU Monitor" = 1.0\n'
 
 
 def config(theme=None):

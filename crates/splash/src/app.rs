@@ -192,9 +192,10 @@ impl App {
         let config = Rc::new(config(&files.join("config")));
         let manifest = Manifest::load(&files);
         let scales = Scales {
-            config: config.general.scale.clone(),
+            config: config.general.clone(),
             known: manifest.display.clone(),
         };
+        let stills = manifest.still.clone();
         manifest.use_fonts(root);
         let file = |name: &str| std::fs::read(files.join(name));
         let mut keys = Keys::with_compose(file("compose").ok().as_deref());
@@ -277,6 +278,7 @@ impl App {
             app.show_news(Instant::now());
             app.draw();
         }
+        app.images.use_stills(stills);
         Ok(app)
     }
 

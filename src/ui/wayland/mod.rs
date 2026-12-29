@@ -54,7 +54,7 @@ use super::hint::Hint;
 use super::{Error, Exit, Options, Progress};
 use crate::auth::fingerprint;
 use crate::mailbox::{Inbox, Mailbox};
-use crate::stills;
+use greetlock_display::monitor;
 use greetlock_scene::config::{Action, Config, Fade, Mode, Renderer};
 use greetlock_scene::images::Decoded;
 use greetlock_scene::physical;
@@ -169,8 +169,8 @@ impl Output {
             }
             _ => self.mode,
         };
-        let (scales, name) = (&config.general.scale, &self.name.name);
-        physical::choose(scales, name, drawn, Some(self.millimeters), self.scale())
+        let size = Some(self.millimeters);
+        physical::choose(&config.general, &self.name, drawn, size, self.scale())
     }
 
     /// In physical pixels, for a logical size or what it will probably be.
@@ -734,14 +734,14 @@ impl App {
     fn start_painter(&mut self, connection: &Connection) -> Result<(), Error> {
         let wanted = self.core.config.general.renderer;
         if wanted == Renderer::Cpu {
-            stills::show(Rc::make_mut(&mut self.core.config));
+            self.core.use_stills();
             return Ok(());
         }
         match Gl::new(connection) {
             Ok(gl) => self.painter = Painter::Gl(Box::new(gl)),
             Err(error) if wanted == Renderer::Auto => {
                 tracing::warn!("drawing without the GPU: {error}");
-                stills::show(Rc::make_mut(&mut self.core.config));
+                self.core.use_stills();
             }
             Err(error) => return Err(error.into()),
         }
@@ -1025,6 +1025,12 @@ impl Dispatch<WlOutput, u32> for App {
             }
             wl_output::Event::Done => {
                 let first = !std::mem::replace(&mut output.done, true);
+                if first {
+                    let OutputName {
+                        name, description, ..
+                    } = &output.name;
+                    output.name.monitor = monitor::name(name, description);
+                }
                 if let Some(view) = &mut output.view {
                     view.dirty = true;
                 }

@@ -16,7 +16,9 @@ use std::rc::{Rc, Weak};
 
 use glow::HasContext;
 use greetlock_render::style::{Blur, Color, Gradient};
-use greetlock_render::{Bitmap, Colors, Error, Memory, Op, Pixels, Rect, Shader, to_oklab};
+use greetlock_render::{
+    Bitmap, Colors, Error, Memory, Op, Pixels, Rect, Shader, ZOOMED_AROUND, to_oklab,
+};
 use khronos_egl as egl;
 
 use wayland_client::protocol::wl_surface::WlSurface;
@@ -495,7 +497,7 @@ impl Gl {
             );
             self.viewport(size);
             // In full, so it draws on what is bound
-            self.draw_shader(size, shader, 0.0, 1.0)?;
+            self.draw_shader(size, shader, 0.0, 1.0, 1.0)?;
             self.gl.read_pixels(
                 0,
                 0,
@@ -742,7 +744,8 @@ impl Gl {
                     shader,
                     seconds,
                     resolution,
-                } => self.draw_shader(size, shader, *seconds, *resolution)?,
+                    zoom,
+                } => self.draw_shader(size, shader, *seconds, *resolution, *zoom)?,
                 Op::Blurred { bitmap, blur } => {
                     let texture = self.blurred(bitmap, blur, size)?;
                     let screen = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
@@ -801,7 +804,9 @@ impl Gl {
             let source = format!("{BACKGROUND_START}{}{BACKGROUND_END}", shader.source);
             let started = std::time::Instant::now();
             // SAFETY: the context is current.
-            let program = unsafe { Program::new(&self.gl, &source, &["seconds", "pixels"]) };
+            let program = unsafe {
+                Program::new(&self.gl, &source, &["seconds", "pixels", "window", "aside"])
+            };
             let program = program.inspect_err(|e| tracing::error!("{}: {e}", shader.name));
             tracing::debug!("{} is compiled, in {:?}", shader.name, started.elapsed());
             self.shaders
@@ -817,6 +822,7 @@ impl Gl {
         shader: &Rc<Shader>,
         seconds: f32,
         resolution: f32,
+        zoom: f32,
     ) -> Result<(), Error> {
         let part = |x: u32| ((x as f32 * resolution).round() as u32).clamp(1, x.max(1));
         let small = (part(size.0), part(size.1));
@@ -855,7 +861,13 @@ impl Gl {
             };
             program.start(gl);
             gl.uniform_1_f32(program.at("seconds"), seconds);
-            gl.uniform_2_f32(program.at("pixels"), small.0 as f32, small.1 as f32);
+            // A part of a larger picture, so that edges stay as sharp as they are
+            let (width, height) = (small.0 as f32, small.1 as f32);
+            gl.uniform_2_f32(program.at("pixels"), width * zoom, height * zoom);
+            gl.uniform_2_f32(program.at("window"), width, height);
+            let (x, y) = (ZOOMED_AROUND.0, 1.0 - ZOOMED_AROUND.1);
+            let more = zoom - 1.0;
+            gl.uniform_2_f32(program.at("aside"), width * more * x, height * more * y);
             program.draw(gl, small, whole(small), 0.0, framebuffer.is_none());
             if let (Some(framebuffer), Some(canvas)) = (framebuffer, canvas) {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, None);

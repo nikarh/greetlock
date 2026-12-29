@@ -321,7 +321,9 @@ needs nothing but memory: for broken graphics drivers, the login screen and the 
 Sizes are the same in reality on every display (`crates/scene/src/physical.rs`). Displays say how many centimeters they
 have, and both the kernel and Wayland's `wl_output` pass that on, so the boot splash, the login screen and the lock screen
 get the same result. The scale of the desktop only decides how large the buffer is. It counts for a display that doesn't
-know its size, such as a virtual one.
+know its size, such as a virtual one. With `sizes = "screen"` the scale goes by the pixels of the shorter side instead. `zoom` in the config is a factor on top of either. `scale` takes the place of all of
+it for one display, found by the name in its EDID (`crates/display/src/monitor.rs`), which is the same in the initramfs,
+without a compositor and in one. The name of the output isn't: it says where a cable is, not what is at its other end.
 
 Everything that a frame needs, for all displays together, has to fit into the time that a display with 90 Hz has for one
 (11.1 ms), also after a pause, when the processor and the graphics card have slowed down. The displays are drawn one after

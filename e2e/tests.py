@@ -2712,6 +2712,25 @@ def a_broken_shader_locks_as_well(d):
     d.unlock()
 
 
+LINE = """void mainImage(out vec4 color, in vec2 pixel) {
+    color = pixel.y > 0.5 * iResolution.y ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 0.0, 1.0, 1.0);
+}
+"""
+
+
+@test("shader", prepare=shader('shader = "/etc/greetlock/test.frag"\nscene = "zoom"', source=LINE))
+def a_background_can_be_as_large_as_the_rest(d):
+    d.lock()
+    time.sleep(1)
+    screen = d.vm.screen()
+    # A quarter of the height from below stays where it is, so what is above that goes up
+    zoom = 1680 / min(screen.width, screen.height)
+    line = 0.75 - 0.25 * zoom
+    above, below = screen.at(0.05, line - 0.02), screen.at(0.05, line + 0.02)
+    expect(above[0] > 200 > 50 > above[2] and below[2] > 200 > 50 > below[0], f"no line at {line}: {above}, {below}")
+    d.unlock()
+
+
 HALVES = """void mainImage(out vec4 color, in vec2 pixel) {
     color = pixel.x < 0.5 * iResolution.x ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 0.0, 1.0, 1.0);
 }

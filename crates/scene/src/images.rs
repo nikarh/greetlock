@@ -11,7 +11,7 @@ use greetlock_render::{Bitmap, Pixels, decode, icon::Icon};
 
 use crate::avatars::{self, Avatars};
 use crate::config::General;
-use crate::manifest;
+use crate::manifest::{self, Side, Still};
 
 /// In how many sizes the picture of a user is kept: displays of different scales show it in different ones, and a size that
 /// changes goes through many.
@@ -97,6 +97,7 @@ enum Image {
 
 pub struct Images {
     images: HashMap<String, Image>,
+    stills: Vec<Still>,
     faces: HashMap<String, Face>,
     icons: Vec<(Icon, u32, Color, Rc<Bitmap>)>,
     /// Of the pixels of a picture and of a portrait in bytes
@@ -160,6 +161,7 @@ impl Images {
     fn with(config: &General, deliver: impl Fn(Wanted) -> Option<Decoded> + 'static) -> Self {
         Self {
             images: HashMap::new(),
+            stills: Vec::new(),
             faces: HashMap::new(),
             icons: Vec::new(),
             limits: (config.picture_limit(), config.avatar_limit()),
@@ -183,6 +185,31 @@ impl Images {
                 }
             }
         }
+    }
+
+    /// Starts reading them all: which ones the displays need isn't known yet.
+    pub fn use_stills(&mut self, stills: Vec<Still>) {
+        for still in &stills {
+            self.get(&still.file);
+        }
+        self.stills = stills;
+    }
+
+    /// The picture of a shader for a display, or else the one for a display whose shape is the closest.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn still(&mut self, shader: &str, screen: (u32, u32)) -> Option<(Rc<Bitmap>, Side)> {
+        let shape = |(width, height): (u32, u32)| (width as f32 / height.max(1) as f32).ln();
+        let away = |still: &&Still| {
+            let pixels = still.screen.1.abs_diff(screen.1);
+            ((shape(still.screen) - shape(screen)).abs(), pixels)
+        };
+        let of_it = self.stills.iter().filter(|still| still.shader == shader);
+        let best = of_it.min_by(|a, b| {
+            let (a, b) = (away(a), away(b));
+            a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))
+        })?;
+        let (file, side) = (best.file.clone(), best.side);
+        Some((self.get(&file)?, side))
     }
 
     /// The first of these that there is, in this size.

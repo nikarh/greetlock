@@ -37,6 +37,7 @@ Commands:
   standby        Wait for requests to lock, which then takes only a moment
   greeter        Show the login screen, inside of greetd
   check [FILE]   Check the config
+  displays       List the displays, with their names for the config and their scales
   splash-image DIRECTORY
                  Put what the boot splash needs in an initramfs there
 
@@ -131,6 +132,7 @@ fn run() -> Result<(), Error> {
     match command {
         None => lock(file, foreground),
         Some("standby") => standby(file),
+        Some("displays") => displays(&file),
         Some("greeter") => greeter(&file),
         Some("check") => check(&first.unwrap_or(file)),
         Some("splash-image") => match first {
@@ -218,6 +220,29 @@ fn greeter(config: &std::path::Path) -> Result<(), Error> {
     process::close_memory()?;
     process::keep_shaders_in(std::path::Path::new("/var/cache/greetlock"));
     Ok(supervisor::greet(config)?)
+}
+
+fn displays(file: &std::path::Path) -> Result<(), Error> {
+    let config = Config::load_or_built_in(file);
+    let devices = greetlock_display::Devices::new()?;
+    for display in greetlock_display::plugged(&devices, &config.general) {
+        let (width, height) = display.pixels;
+        let name = if display.name.monitor.is_empty() {
+            "says no name, goes by its output"
+        } else {
+            &display.name.monitor
+        };
+        let guess = if display.sure {
+            ""
+        } else {
+            " (a guess: it doesn't say how large it is)"
+        };
+        let (output, scale) = (&display.name.name, display.scale);
+        say(&format!(
+            "{name}\n  {output}, {width}x{height}, scale {scale:.2}{guess}\n"
+        ))?;
+    }
+    Ok(())
 }
 
 fn check(file: &std::path::Path) -> Result<(), Error> {

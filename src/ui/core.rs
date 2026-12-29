@@ -28,6 +28,7 @@ use crate::handover::{self, Handover};
 use crate::login1::{self, Presence, Sleep};
 use crate::mailbox::Mailbox;
 use crate::splash::Splash;
+use crate::stills;
 use crate::users::{self, Session, User};
 
 /// How long the first frame may wait for images before it comes without them.
@@ -605,6 +606,11 @@ impl Core {
 
     pub fn is_lock(&self) -> bool {
         self.mode == Mode::Lock
+    }
+
+    /// Where nothing draws shaders.
+    pub fn use_stills(&mut self) {
+        self.images.use_stills(stills::of(&self.config));
     }
 
     /// Starts reading all images, before the first frame asks for them.
