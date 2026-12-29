@@ -1,5 +1,6 @@
 """Makes the animated WebPs of what record.py filmed: the screen on a dark backdrop, a caption under it, and a strip
-with what was pressed, typed and clicked. The stills are only packed.
+with what was pressed, typed and clicked. The themes are loops, and
+the stills are only packed.
 
 compose.py <scene>...
 """
@@ -27,6 +28,10 @@ RADIUS = 14
 BACKDROP, TEXT, MUTED, ACCENT = (16, 17, 23), (236, 238, 244), (104, 109, 128), (189, 147, 249)
 STILL = 4  # steps that a picture stays for until the eye rests on it. A background that moves can take 2 or 3 for the next one
 LAST = 1.8  # seconds for the last picture, before it starts over
+# The themes
+LOOP, BLEND = 5, 1  # seconds
+LOOP_FPS, LOOP_SIZE = 15, (800, 500)
+BACK = {"poster"}  # goes back to the start instead: its shapes would be there twice in the fade
 INTER = "/usr/share/fonts/inter/InterVariable.ttf"
 MONO = "/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf"
 
@@ -155,8 +160,47 @@ def encode(frames, out, folder):
     return len(parts), sum(steps for _, steps, *_ in parts) / FPS
 
 
+def loop(folder):
+    """A theme that moves, without a jump where it starts again: the end fades into what was there before the start, or it goes
+    back the way it came."""
+    film = json.loads((folder / "film.json").read_text())
+    cached = {}
+
+    def screen(n):
+        index = max(bisect_right(film["times"], film["times"][0] + n / LOOP_FPS) - 1, 0)
+        if index not in cached:
+            data = zlib.decompress((folder / f"{index:05}.ppm.z").read_bytes())
+            header, size, _, pixels = data.split(b"\n", 3)
+            picture = Image.frombytes("RGB", tuple(map(int, size.split())), pixels)
+            cached[index] = picture.resize(LOOP_SIZE, Image.Resampling.LANCZOS)
+        return cached[index]
+
+    count, blend = LOOP * LOOP_FPS, int(BLEND * LOOP_FPS)
+    out = OUT / f"{folder.name}.webp"
+    with tempfile.TemporaryDirectory() as made:
+        arguments = []
+        for n in range(count):
+            back = folder.name in BACK
+            frame = screen(min(n, count - n) * 2 if back else blend + n)
+            left = count - n
+            if left <= blend and not back:
+                frame = Image.blend(frame, screen(blend - left), 1 - left / (blend + 1))
+            png, webp = f"{made}/{n}.png", f"{made}/{n}.webp"
+            frame.save(png, compress_level=1)
+            subprocess.run(["cwebp", "-quiet", "-q", "82", "-m", "6", "-sharp_yuv", png, "-o", webp], check=True)
+            # In whole milliseconds, without adding up what is cut off
+            shown = (n + 1) * 1000 // LOOP_FPS - n * 1000 // LOOP_FPS
+            arguments += ["-frame", webp, f"+{shown}+0+0+0-b"]
+        subprocess.run(["webpmux", *arguments, "-loop", "0", "-o", out], check=True, stdout=subprocess.DEVNULL)
+    print(f"{out.name}: {count} frames of {len(cached)} pictures, {os.path.getsize(out) / 1e6:.1f} MB", flush=True)
+
+
 def compose(name):
-    if name in ("stills", "themes"):
+    if name == "themes":
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            list(pool.map(loop, sorted(path.parent for path in (WORK / name).glob("*/film.json"))))
+        return
+    if name == "stills":
         for png in sorted((WORK / name).glob("*.png")):
             out = OUT / f"{png.stem}.webp"
             subprocess.run(["cwebp", "-quiet", "-lossless", "-z", "9", png, "-o", out], check=True)

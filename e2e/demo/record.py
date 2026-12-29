@@ -375,13 +375,9 @@ def film_boot():
 
 def stills(vm):
     out = WORK / "stills"
+    shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True, exist_ok=True)
     desktop_of_alice(vm)
-    vm.press("meta_l", "l")
-    time.sleep(1.5)
-    vm.type("alice")
-    time.sleep(1)
-    vm.png(out / "aurora.png")
     vm.write("/etc/greetlock/config.toml", config("aurora"))
     # As a machine with the boot splash has it
     vm.root("greetlock splash-image /root/image")
@@ -400,13 +396,12 @@ def stills(vm):
 
 
 def themes(vm):
-    """Each of them on the lock screen. The others are in the scenes above."""
-    out = WORK / "themes"
-    out.mkdir(parents=True, exist_ok=True)
+    """Each of them that moves on the lock screen, long enough for LOOP and BLEND of compose.py."""
+    shutil.rmtree(WORK / "themes", ignore_errors=True)
     desktop_of_alice(vm)
     alice = desktop.Desktop(vm, "sway")
     for theme in sorted(path.stem for path in (desktop.ROOT / "dist/themes").glob("*.toml")):
-        if theme in ("aurora", "dusk"):
+        if theme == "dusk":
             continue
         vm.write("/etc/greetlock/config.toml", config(theme))
         alice.run("systemctl --user restart greetlock-standby")
@@ -415,7 +410,11 @@ def themes(vm):
         time.sleep(2)
         vm.type("alice")
         time.sleep(1.5)
-        vm.png(out / f"{theme}.png")
+        # The clock stays the same
+        second = int(vm.root("date +%-S"))
+        time.sleep(61 - second if second > 50 else 0)
+        with Film(vm, f"themes/{theme}") as film:
+            film.during(6.5)
         vm.type("-pass")
         vm.press("ret")
         alice.wait(is_desktop("alice"), 15, "the desktop")
