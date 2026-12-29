@@ -320,7 +320,11 @@ fn prepare(op: &Op, width: usize) -> Prepared<'_> {
         Op::Box { border_color, .. } => {
             prepared.gradient = border_color.colors().iter().map(|c| to_oklab(*c)).collect();
         }
-        Op::Shadow { .. } | Op::Blurred { .. } | Op::Colors(_) | Op::Shader { .. } => {}
+        Op::Shadow { .. }
+        | Op::Blurred { .. }
+        | Op::Colors(_)
+        | Op::Shader { .. }
+        | Op::Glass { .. } => {}
     }
     prepared
 }
@@ -388,7 +392,9 @@ fn share<'a>(prepared: &'a Prepared, width: usize) -> Option<Shared<'a>> {
             color: premultiplied(*color),
             size: *size,
         }),
-        Op::Blurred { .. } | Op::Colors(_) | Op::Shader { .. } => return None,
+        Op::Blurred { .. } | Op::Colors(_) | Op::Shader { .. } | Op::Glass { .. } => {
+            return None;
+        }
     };
     let span = columns(prepared.area, width);
     (!span.is_empty()).then_some(Shared {

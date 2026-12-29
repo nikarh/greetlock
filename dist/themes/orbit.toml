@@ -1,0 +1,166 @@
+# The theme "orbit" of greetlock: the sun behind a planet. Nothing but the time until a key is pressed.
+# To change more of it than a few things, copy it to /etc/greetlock/theme.toml and name that in
+# /etc/greetlock/config.toml: theme = "/etc/greetlock/theme.toml"
+#
+# Sizes are fifths of a millimeter, the same on every display, or parts of the screen like "12%". Colors are "#rrggbb" or "#rrggbbaa".
+
+[general]
+font = "Inter"
+hide_cursor = false
+
+[animation]
+fade_in = { ms = 250, curve = [0.2, 0.8, 0.4, 1.0] }
+fade_out = { ms = 250 }
+greeter_fade_in = { ms = 600 }
+stages = { ms = 320, curve = [0.3, 0.7, 0.2, 1.0] }
+
+# The colors are for where nothing draws it, and there is no still picture of it either
+
+[[background]]
+shader = "orbit"
+resolution = 0.75
+color = { colors = ["#020308", "#03060f", "#0a1c40", "#040a18"], angle = 90 }
+glow = [
+  { x = 62, y = 60, size = 36, color = "#5b9dff80" },
+]
+
+[[label]]
+at = { anchor = "top", x = 0, y = "15%" }
+text = "{time:%-H:%M}"
+size = 120
+weight = 200
+color = "#ffffff"
+
+[[label]]
+at = { anchor = "top", x = 0, y = "15% + 146" }
+text = "{time:%A, %-d %B}"
+size = 19
+weight = 400
+color = "#a9c4ee"
+
+[[users]]
+at = { anchor = "bottom", x = 0, y = "11% + 62" }
+size = 72
+step = 138
+font_size = 17
+weight = 500
+selected_color = "#8fc0ff"
+
+[[input]]
+at = { anchor = "bottom", x = 0, y = "11%" }
+width = 260
+height = 42
+radius = "round"
+border = 1
+color = "#0a1a38b3"
+border_color = "#8fc0ff66"
+check_color = "#ffffff"
+fail_color = "#ffb36a"
+text_color = "#ffffff"
+font_size = 16
+weight = 500
+dot_size = 0.24
+align = "left"
+submit = true
+caps_icon = true
+shake = 14
+placeholder = "Password"
+prompt_text = "{prompt}"
+fail_text = "Password"
+switch_text = "Switch to {name}"
+when = "asking"
+
+[[label]]
+at = { anchor = "bottom", x = 0, y = "11% - 34" }
+text = "{error|info|fingerprint}"
+size = 14
+weight = 500
+color = "#ffcf9a"
+
+# The login screen
+
+[[button]]
+at = { anchor = "bottom-right", x = 28, y = 28 }
+mode = "greeter"
+icon = "power-off"
+size = 36
+icon_color = "#ffffff"
+color = "#ffffff1f"
+on_click = "power-off"
+
+[[button]]
+at = { anchor = "bottom-right", x = 76, y = 28 }
+mode = "greeter"
+icon = "reboot"
+size = 36
+icon_color = "#ffffff"
+color = "#ffffff1f"
+on_click = "reboot"
+
+[[button]]
+at = { anchor = "bottom-right", x = 124, y = 28 }
+mode = "greeter"
+icon = "suspend"
+size = 36
+icon_color = "#ffffff"
+color = "#ffffff1f"
+on_click = "suspend"
+
+[[label]]
+at = { anchor = "top-left", x = 28, y = 20 }
+mode = "greeter"
+text = "{session}"
+size = 15
+weight = 500
+color = "#a9c4ee"
+on_click = "next-session"
+
+[[label]]
+at = { anchor = "top", x = 0, y = 20 }
+mode = "greeter"
+text = "{back}"
+size = 15
+weight = 500
+color = "#a9c4ee"
+
+# The keyboard layout, when it isn't the first one
+
+[[label]]
+at = { anchor = "top-right", x = 28, y = 20 }
+text = "{other_layout}"
+size = 15
+weight = 500
+color = "#a9c4ee"
+
+# The boot: how far it is, in the place of the field while no password is asked for
+
+[[bar]]
+at = { anchor = "bottom", x = 0, y = "11% + 20" }
+width = 260
+height = 4
+color = "#ffffff1f"
+done_color = "#ffffff"
+
+[[label]]
+at = { anchor = "bottom", x = 0, y = "11% - 10" }
+mode = "splash"
+text = "{step}"
+size = 14
+weight = 500
+color = "#ffffff"
+
+[[label]]
+at = { anchor = "bottom", x = 0, y = "11% + 34" }
+mode = "splash"
+text = "{left}"
+size = 14
+weight = 500
+color = "#ffffff"
+
+[[label]]
+at = { anchor = "top", x = 0, y = 20 }
+mode = "splash"
+text = "{failures}"
+size = 15
+weight = 500
+color = "#ffffff"

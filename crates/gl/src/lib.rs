@@ -53,6 +53,8 @@ pub struct Gl {
     shaders: Vec<(Rc<Shader>, Option<Rc<Program>>)>,
     /// What backgrounds that aren't drawn in full resolution are drawn on, by their size
     canvases: HashMap<(u32, u32), glow::Texture>,
+    /// What was behind boxes that blur it, and two to blur it on, by their size
+    glasses: HashMap<(u32, u32), [glow::Texture; 3]>,
     /// For pictures that the compositor draws, once there was one
     memory: Option<shared::Memory>,
     max_texture: u32,
@@ -239,6 +241,7 @@ const FUNCTIONS: &[&str] = &[
     "Clear",
     "ClearColor",
     "CompileShader",
+    "CopyTexSubImage2D",
     "CreateProgram",
     "CreateShader",
     "DeleteFramebuffers",
@@ -384,6 +387,7 @@ impl Gl {
                 mixed: HashMap::new(),
                 shaders: Vec::new(),
                 canvases: HashMap::new(),
+                glasses: HashMap::new(),
                 memory: None,
             };
             result.gl.enable(glow::BLEND);
@@ -557,7 +561,7 @@ impl Gl {
                     Op::Shader { shader, .. } => {
                         self.shader(shader);
                     }
-                    Op::Box { .. } | Op::Shadow { .. } => {}
+                    Op::Box { .. } | Op::Shadow { .. } | Op::Glass { .. } => {}
                 }
             }
         }
@@ -647,7 +651,12 @@ impl Gl {
         let mut textures: Vec<_> = texture.map(|t| t.texture).into_iter().collect();
         let of_it = |(id, ..): &(u64, u32, u32), _: &mut _| *id == bitmap.id();
         textures.extend(self.blurred.extract_if(of_it).map(|(_, blur)| blur.texture));
-        for texture in textures {
+        let mut textures: Vec<_> = textures.into_iter().map(|t| (t, size)).collect();
+        // It can have been behind one of these
+        for (size, glass) in self.glasses.drain() {
+            textures.extend(glass.map(|texture| (texture, size)));
+        }
+        for (texture, size) in textures {
             // SAFETY: the context is current, and the texture is ours and not used again. All of it is cleared, whatever
             // its size is.
             unsafe {
@@ -744,6 +753,12 @@ impl Gl {
                     let screen = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
                     self.draw_image(size, texture, screen, 0.0, 1.0);
                 }
+                Op::Glass {
+                    rect,
+                    radius,
+                    blur,
+                    opacity,
+                } => self.draw_glass(size, *rect, *radius, blur, *opacity)?,
                 Op::Box {
                     rect,
                     radius,
@@ -848,6 +863,55 @@ impl Gl {
                 self.viewport(size);
                 self.draw_image(size, canvas, whole(size), 0.0, 1.0);
             }
+        }
+        Ok(())
+    }
+
+    /// Blurs what was drawn so far in a part of the window.
+    unsafe fn draw_glass(
+        &mut self,
+        size: (u32, u32),
+        rect: Rect,
+        radius: f32,
+        blur: &Blur,
+        opacity: f32,
+    ) -> Result<(), Error> {
+        let window = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
+        let seen = rect.round().intersection(window);
+        let part = (seen.width as u32, seen.height as u32);
+        if part.0 == 0 || part.1 == 0 {
+            return Ok(());
+        }
+        // SAFETY: the context is current. The default framebuffer is bound again at the end, also after errors.
+        unsafe {
+            let [behind, front, back] = if let Some(textures) = self.glasses.get(&part) {
+                *textures
+            } else {
+                let new = || self.new_texture(part, None);
+                let textures = [new()?, new()?, new()?];
+                self.glasses.insert(part, textures);
+                textures
+            };
+            let gl = &self.gl;
+            gl.bind_texture(glow::TEXTURE_2D, Some(behind));
+            // From the bottom
+            let y = size.1 as i32 - (seen.y + seen.height) as i32;
+            let (width, height) = (part.0.cast_signed(), part.1.cast_signed());
+            gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, seen.x as i32, y, width, height);
+            let framebuffer = gl
+                .create_framebuffer()
+                .map_err(|e| fail("framebuffer", e))?;
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+            gl.disable(glow::BLEND);
+            // Its first row is the last one
+            let upside_down = Rect::new(0.0, seen.height, seen.width, -seen.height);
+            let result = self.blur(behind, upside_down, blur, part, [front, back]);
+            gl.enable(glow::BLEND);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.delete_framebuffer(framebuffer);
+            self.viewport(size);
+            let [blurred, _] = result?;
+            self.draw_image(size, blurred, seen, radius, opacity);
         }
         Ok(())
     }
@@ -1122,14 +1186,22 @@ impl Gl {
             self.gl
                 .bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
             self.gl.disable(glow::BLEND);
-            let result = self.blur(source, bitmap.size(), blur, size);
+            let whole = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
+            let (width, height) = bitmap.size();
+            let place = whole.cover(width, height);
+            let result = self
+                .new_texture(size, None)
+                .and_then(|front| Ok([front, self.new_texture(size, None)?]))
+                .and_then(|textures| self.blur(source, place, blur, size, textures));
             self.gl.enable(glow::BLEND);
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             self.gl.delete_framebuffer(framebuffer);
             self.viewport(size);
             result
         };
-        let texture = result?;
+        let [texture, other] = result?;
+        // SAFETY: the context is current, and nothing uses this one any more.
+        unsafe { self.gl.delete_texture(other) };
         self.blurred.insert(
             key,
             BlurredImage {
@@ -1141,19 +1213,19 @@ impl Gl {
         Ok(texture)
     }
 
+    /// `place`: where the source is on the result. The first of the textures that it gives back has that.
     unsafe fn blur(
         &self,
         source: glow::Texture,
-        source_size: (f32, f32),
+        place: Rect,
         blur: &Blur,
         size: (u32, u32),
-    ) -> Result<glow::Texture, Error> {
+        [mut front, mut back]: [glow::Texture; 2],
+    ) -> Result<[glow::Texture; 2], Error> {
         let gl = &self.gl;
         let screen = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
         // SAFETY: the context is current with a framebuffer of ours bound.
         unsafe {
-            let mut front = self.new_texture(size, None)?;
-            let mut back = self.new_texture(size, None)?;
             self.viewport(size);
             let pass = |program: &Program, from: glow::Texture, to: glow::Texture, rect: Rect| {
                 gl.framebuffer_texture_2d(
@@ -1171,12 +1243,7 @@ impl Gl {
             self.blur_prepare.start(gl);
             gl.uniform_1_f32(self.blur_prepare.at("contrast"), blur.contrast);
             gl.uniform_1_f32(self.blur_prepare.at("brightness"), blur.brightness);
-            pass(
-                &self.blur_prepare,
-                source,
-                front,
-                screen.cover(source_size.0, source_size.1),
-            );
+            pass(&self.blur_prepare, source, front, place);
             if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
                 return Err(Error("can't draw into a texture".into()));
             }
@@ -1224,8 +1291,7 @@ impl Gl {
             gl.uniform_1_f32(self.blur_finish.at("noise"), blur.noise);
             gl.uniform_1_f32(self.blur_finish.at("brightness"), blur.brightness);
             pass(&self.blur_finish, front, back, screen);
-            gl.delete_texture(front);
-            Ok(back)
+            Ok([back, front])
         }
     }
 }
