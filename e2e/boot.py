@@ -926,6 +926,38 @@ def the_splash_has_a_theme_of_its_own(vm, film):
 
 
 @test(cards=("VGA",))
+def the_displays_come_after_their_card(vm, film):
+    """The kernel says that a card is there before what is plugged in can be asked for, and may say nothing more. The first
+    question fails here as it does then. The splash must not wait for the end of its patience."""
+    vm.root("sed -i 's/gfxpayload=keep/gfxpayload=1280x800x32/' /boot/grub/grub.cfg")
+    vm.write("/etc/greetlock/config.toml", config() + "\n[splash]\nwait_for_driver = 25\n")
+    vm.root("sed -i 's/^BINARIES=.*/BINARIES=(strace)/' /etc/mkinitcpio.conf")
+    service = "/usr/lib/systemd/system/greetlock-splash.service"
+    vm.root(f"sed -i 's/^Type=notify/&\\nNotifyAccess=all/' {service}")
+
+    def boot(inject):
+        vm.root(f"sed -i 's#^ExecStart=.*#ExecStart=/usr/bin/strace -o /run/ioctls -P /dev/dri/card0 "
+                f"-P /dev/dri/card1 -e trace=ioctl {inject} /usr/bin/greetlock-splash#' {service}")
+        build_image(vm)
+        film.restart()
+        film.question()
+        film.enter(PASSWORD)
+        handed_over(vm)
+        return vm.root("cat /run/ioctls").splitlines()
+
+    late_driver(vm)
+    first = next(i for i, line in enumerate(boot(""), 1) if "MODE_GETCONNECTOR" in line)
+    asked = boot(f"-e inject=ioctl:error=ENOENT:when={first}..{first + 8}")
+    assert "GETCONNECTOR" in asked[first - 1] and "INJECTED" in asked[first - 1], asked[first - 1]
+    journal = vm.root("journalctl -b -o short-monotonic")
+    at = {what: float(next(line for line in journal.splitlines() if what in line).split("]")[0].strip("[ "))
+          for what in ("Initialized bochs-drm", "Virtual-1 is")}
+    late = at["Virtual-1 is"] - at["Initialized bochs-drm"]
+    assert late < 1, f"it came {late:.1f} s after the driver"
+    assert "Unknown-1" not in vm.root("journalctl -b -o cat -u greetlock-splash"), "it was on the firmware's framebuffer"
+
+
+@test(cards=("VGA",))
 def there_is_no_display_at_first(vm, film):
     late_driver(vm)
     film.restart()
