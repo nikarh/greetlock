@@ -66,14 +66,36 @@ on_click = "next-user"
 
 [[label]]
 at = { anchor = "bottom-left", x = "6%", y = "9%" }
+mode = ["lock", "greeter"]
 when = "asking"
 text = "password:"
 size = 20
 weight = 500
 color = "#8dffb8"
 
+# The boot asks for more than passwords: what it is has a line of its own, which stays while it is typed
+
+[[label]]
+at = { anchor = "bottom-left", x = "6%", y = "9% + 25" }
+mode = "splash"
+when = "asking"
+text = "{prompt}"
+size = 20
+weight = 500
+color = "#8dffb8"
+
+[[label]]
+at = { anchor = "bottom-left", x = "6%", y = "9%" }
+mode = "splash"
+when = "asking"
+text = ">"
+size = 20
+weight = 500
+color = "#8dffb8"
+
 # Its text begins 7 after its edge
 [[input]]
+mode = ["lock", "greeter"]
 at = { anchor = "bottom-left", x = "6% + 113", y = "9%" }
 width = "60% - 113"
 height = 25
@@ -93,12 +115,46 @@ submit = false
 caps_icon = true
 shake = 12
 placeholder = ""
-prompt_text = "{prompt}"
+prompt_text = ""
+fail_text = ""
+switch_text = "Switch to {name}"
+
+[[input]]
+mode = "splash"
+at = { anchor = "bottom-left", x = "6% + 17", y = "9%" }
+width = "60% - 17"
+height = 25
+radius = 0
+border = 0
+color = "#00000000"
+border_color = "#00000000"
+check_color = "#00000000"
+fail_color = "#00000000"
+text_color = "#8dffb8"
+font_size = 20
+weight = 500
+dot = "*"
+cursor = true
+align = "left"
+submit = false
+caps_icon = true
+shake = 12
+placeholder = ""
+prompt_text = ""
 fail_text = ""
 switch_text = "Switch to {name}"
 
 [[label]]
 at = { anchor = "bottom-left", x = "6%", y = "9% - 25" }
+mode = ["lock", "greeter"]
+text = "{error|prompt|info|fingerprint}"
+size = 20
+weight = 500
+color = "#ffcf6b"
+
+[[label]]
+at = { anchor = "bottom-left", x = "6%", y = "9% - 25" }
+mode = "splash"
 text = "{error|info|fingerprint}"
 size = 20
 weight = 500

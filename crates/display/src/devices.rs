@@ -14,6 +14,11 @@ pub trait Open {
     /// Like "dri/card0".
     fn open(&self, name: &str) -> io::Result<File>;
 
+    /// What the kernel calls the driver of a card, if that can be told without opening it.
+    fn driver(&self, _name: &str) -> Option<String> {
+        None
+    }
+
     /// Somebody else decides who may draw, and has done so.
     fn decides(&self) -> bool {
         false
@@ -34,6 +39,12 @@ impl Open for Devices {
     fn open(&self, name: &str) -> io::Result<File> {
         let flags = OFlags::RDWR | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY;
         Ok(rustix::fs::openat(&self.0, name, flags, Mode::empty())?.into())
+    }
+
+    fn driver(&self, name: &str) -> Option<String> {
+        let card = name.strip_prefix("dri/")?;
+        let driver = std::fs::read_link(format!("/sys/class/drm/{card}/device/driver")).ok()?;
+        Some(driver.file_name()?.to_str()?.to_owned())
     }
 
     /// Nothing if it isn't there, which it only is once there is a device for it.

@@ -25,6 +25,14 @@ use crate::devices::Open;
 /// The drivers that only draw on what the firmware has set up. They make up a size for the display.
 const FIRMWARE: [&str; 4] = ["simpledrm", "efidrm", "vesadrm", "ofdrm"];
 
+/// The same ones, by the names that the kernel's devices have for them.
+const FIRMWARE_DEVICES: [&str; 4] = [
+    "simple-framebuffer",
+    "efi-framebuffer",
+    "vesa-framebuffer",
+    "of-display",
+];
+
 struct Device(File);
 
 impl AsFd for Device {
@@ -121,6 +129,8 @@ pub struct Card<T> {
     name: String,
     device: Device,
     firmware: bool,
+    /// Some of what can be plugged in wasn't there yet
+    early: bool,
     pub screens: Vec<Screen<T>>,
 }
 
@@ -340,6 +350,13 @@ impl<T> Cards<T> {
         any
     }
 
+    /// Whether a card came with displays that can't be used yet. The kernel says that a card is there before it has set up
+    /// what can be plugged in, and doesn't always say when it has.
+    #[must_use]
+    pub fn are_early(&self) -> bool {
+        self.cards.iter().any(|card| card.early)
+    }
+
     /// Opens all that aren't yet, and looks again at what is plugged into the others.
     pub fn find(&mut self, content: &mut impl FnMut(&OutputName) -> T) {
         for name in self.devices.list("dri") {
@@ -359,6 +376,13 @@ impl<T> Cards<T> {
         }
         let ask = ask || !self.cards.iter().any(|card| card.name == name);
         if !self.cards.iter().any(|card| card.name == name) {
+            // Not even opened: the kernel clears the display when the last one closes it
+            let driver = self.skip_firmware.then(|| self.devices.driver(name));
+            if let Some(driver) = driver.flatten()
+                && FIRMWARE_DEVICES.contains(&driver.as_str())
+            {
+                return;
+            }
             match Card::open(&*self.devices, name) {
                 Ok(card) if card.firmware && self.skip_firmware => return,
                 Ok(card) => self.cards.push(card),
@@ -459,6 +483,7 @@ impl<T> Card<T> {
             firmware: is_firmware(&device),
             device,
             screens: Vec::new(),
+            early: false,
         })
     }
 
@@ -470,9 +495,14 @@ impl<T> Card<T> {
     ) -> io::Result<()> {
         let resources = self.device.resource_handles()?;
         let mut plugged = Vec::new();
+        self.early = false;
         for handle in resources.connectors() {
             let info = match self.device.get_connector(*handle, ask) {
                 Ok(info) => info,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    self.early = true;
+                    continue;
+                }
                 Err(error) => {
                     tracing::warn!("{}: {error}", self.name);
                     continue;
