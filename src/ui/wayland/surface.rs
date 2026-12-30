@@ -617,13 +617,14 @@ impl App {
         }
 
         let pixels = (size.width, size.height);
+        let mut covered = 0;
         match &mut self.painter {
             Painter::Gl(gl) => {
                 if view.canvas.is_none() {
                     view.canvas = Some(Canvas::Gl(gl.open(&view.surface, pixels)?));
                 }
                 if let Some(Canvas::Gl(window)) = &view.canvas {
-                    gl.draw(window, pixels, &ops)?;
+                    covered = gl.draw(window, pixels, &ops)?;
                 }
             }
             Painter::Cpu(painter) => {
@@ -660,7 +661,7 @@ impl App {
         }
         view.dirty = view.scene.is_animating() || fading;
         // At an even pace, whatever else was drawn meanwhile and however late this is
-        view.background = view.scene.pace().map(|pace| match view.background {
+        view.background = view.scene.pace(covered).map(|pace| match view.background {
             Some(at) if at > now => at,
             Some(at) if at + pace > now => at + pace,
             _ => now + pace,

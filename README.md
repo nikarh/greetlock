@@ -230,7 +230,8 @@ path = "/usr/share/backgrounds/wallpaper.png"
 ```
 
 A theme is a config like this one, and yours comes on top of it: your widgets are drawn over those of the theme, and all
-other keys replace what it says. So a wallpaper takes a few lines. To change more, copy a theme from
+other keys replace what it says. So a wallpaper takes a few lines. A `[[background]]` that names nothing to show (no
+`shader`, `path`, `color` or `glow`) changes the one of the theme: with `animate = "never"` alone it stands still. To change more, copy a theme from
 `/usr/share/greetlock/themes` ([dist/themes](dist/themes)) and name the path of the copy:
 
 ```sh
@@ -279,7 +280,7 @@ next one.
 ### Backgrounds that move
 
 ```toml
-[[background]]
+[[background]]       # without a shader: the theme's own
 shader = "glow"      # or the name of a theme that has one, or the path of a file
 animate = "ac"       # not on the battery. Or "always", "never"
 fps = 30

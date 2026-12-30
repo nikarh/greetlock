@@ -1193,7 +1193,9 @@ impl Config {
         let (theme, theme_path) = theme(&name, path)?;
         read::<Self>(&theme, &theme_path)?;
         let mut all = read(&theme, &theme_path)?;
-        merge(&mut all, read(text, path)?);
+        let mut own = read(text, path)?;
+        change_backgrounds(&mut all, &mut own);
+        merge(&mut all, own);
         all.try_into().map_err(|e: toml::de::Error| Error::Parse {
             path: path.into(),
             message: e.to_string(),
@@ -1292,6 +1294,47 @@ fn theme(name: &str, config: &Path) -> Result<(String, PathBuf), Error> {
         source,
     })?;
     Ok((text, path.into()))
+}
+
+/// A background of the config that names nothing to show is the one of the theme, with what the config says about it. It takes
+/// its place, or is on top of it if it is only for some displays or screens.
+fn change_backgrounds(theme: &mut toml::Table, config: &mut toml::Table) {
+    let tables = |all: &mut toml::Table| match all.remove("background") {
+        Some(toml::Value::Array(backgrounds)) => backgrounds,
+        _ => Vec::new(),
+    };
+    let is_overlay =
+        |b: &toml::Value| b.get("overlay").and_then(toml::Value::as_bool) == Some(true);
+    let shows = |b: &toml::Table| {
+        ["shader", "path", "color", "glow"]
+            .iter()
+            .any(|key| b.contains_key(*key))
+    };
+    let (mut of_theme, own) = (tables(theme), tables(config));
+    let main = of_theme.iter().position(|b| !is_overlay(b));
+    let mut more = Vec::new();
+    for background in own {
+        let (Some(main), toml::Value::Table(own)) = (main, &background) else {
+            more.push(background);
+            continue;
+        };
+        let changed = of_theme.get_mut(main).filter(|_| !shows(own));
+        let Some(toml::Value::Table(changed)) = changed else {
+            more.push(background);
+            continue;
+        };
+        if own.contains_key("output") || own.contains_key("mode") {
+            let mut other = changed.clone();
+            other.extend(own.clone());
+            more.push(toml::Value::Table(other));
+        } else {
+            changed.extend(own.clone());
+        }
+    }
+    of_theme.extend(more);
+    if !of_theme.is_empty() {
+        theme.insert("background".into(), toml::Value::Array(of_theme));
+    }
 }
 
 /// Widgets come on top of those of the theme, everything else replaces what it has.
@@ -1448,6 +1491,52 @@ mod tests {
         assert!(error.contains("/nonexistent.toml"), "{error}");
         let error = parse("[general]\ntheme = \"dusk\"\n[[label]]\ncolour = 1").unwrap_err();
         assert!(error.contains("line 4"), "{error}");
+    }
+
+    #[test]
+    fn a_config_changes_the_background_of_its_theme() {
+        let with = |own: &str| {
+            let text = format!("[general]\ntheme = \"terminal\"\n{own}");
+            parse(&text).unwrap().background
+        };
+        let theme = with("");
+        let shaders = |all: &[Background]| all.iter().map(|b| b.shader.clone()).collect::<Vec<_>>();
+
+        let still = with("[[background]]\nanimate = \"never\"\nfps = 90");
+        assert_eq!(shaders(&still), shaders(&theme));
+        assert_eq!(still[0].shader.as_deref(), Some("terminal"));
+        assert_eq!(still[0].animate, Animate::Never);
+        assert!((still[0].fps - 90.0).abs() < f32::EPSILON);
+        assert_eq!(still[0].glow.len(), theme[0].glow.len());
+
+        // Only there: the others keep theirs
+        let one = with("[[background]]\noutput = \"eDP-1\"\nanimate = \"never\"");
+        assert_eq!(one.len(), theme.len() + 1);
+        assert_eq!(
+            (one[0].animate, one[0].output.as_deref()),
+            (Animate::Ac, None)
+        );
+        let last = one.last().unwrap();
+        assert_eq!(last.shader.as_deref(), Some("terminal"));
+        assert_eq!(
+            (last.animate, last.output.as_deref()),
+            (Animate::Never, Some("eDP-1"))
+        );
+
+        for other in [
+            "shader = \"glow\"",
+            "path = \"/a\"",
+            "color = \"#102030\"",
+            "glow = []",
+        ] {
+            let all = with(&format!("[[background]]\n{other}\nanimate = \"never\""));
+            assert_eq!(all.len(), theme.len() + 1, "{other}");
+            assert_eq!(all[0].animate, Animate::Ac, "{other}");
+        }
+        assert_eq!(
+            parse("[[background]]\nfps = 9").unwrap().background[0].shader,
+            None
+        );
     }
 
     #[test]

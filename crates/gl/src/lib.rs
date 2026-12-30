@@ -440,7 +440,8 @@ impl Gl {
             .map_err(|e| fail("EGL swap", e))
     }
 
-    pub fn draw(&mut self, window: &Window, size: (u32, u32), ops: &[Op]) -> Result<(), Error> {
+    /// Returns which one hides all before it: those weren't drawn.
+    pub fn draw(&mut self, window: &Window, size: (u32, u32), ops: &[Op]) -> Result<usize, Error> {
         window.current()?;
         if window.size.replace(size) != size {
             window
@@ -451,20 +452,19 @@ impl Gl {
     }
 
     /// On what is current.
-    fn paint(&mut self, size: (u32, u32), ops: &[Op]) -> Result<(), Error> {
+    fn paint(&mut self, size: (u32, u32), ops: &[Op]) -> Result<usize, Error> {
         self.forget_unused();
         // SAFETY: OpenGL calls with objects of the context made current above.
         unsafe {
             self.viewport(size);
             self.gl.clear_color(0.0, 0.0, 0.0, 0.0);
             self.gl.clear(glow::COLOR_BUFFER_BIT);
-            // Nothing of what is behind it would be seen
-            let covered = ops.iter().rposition(|op| self.is_shader(op));
-            for op in ops.iter().skip(covered.unwrap_or(0)) {
+            let covered = self.covered(size, ops);
+            for op in ops.iter().skip(covered) {
                 self.draw_op(size, op)?;
             }
+            Ok(covered)
         }
-        Ok(())
     }
 
     /// The first picture of a background, in memory.
@@ -550,8 +550,8 @@ impl Gl {
     pub fn prepare(&mut self, size: (u32, u32), ops: &[Op]) -> Result<(), Error> {
         self.display.current(None)?;
         // As in `draw`
-        let covered = ops.iter().rposition(|op| self.is_shader(op));
-        for op in ops.iter().skip(covered.unwrap_or(0)) {
+        let covered = self.covered(size, ops);
+        for op in ops.iter().skip(covered) {
             // SAFETY: the context was made current above.
             unsafe {
                 match op {
@@ -796,9 +796,14 @@ impl Gl {
         Ok(())
     }
 
-    /// Whether it is one that works and hides what is behind it.
-    fn is_shader(&mut self, op: &Op) -> bool {
-        matches!(op, Op::Shader { shader, .. } if !shader.overlay && self.shader(shader).is_some())
+    /// The last one that hides all before it. The context has to be current.
+    fn covered(&mut self, size: (u32, u32), ops: &[Op]) -> usize {
+        let covers = |op: &Op| match op {
+            // One that doesn't work shows what is behind it
+            Op::Shader { shader, .. } => !shader.overlay && self.shader(shader).is_some(),
+            _ => op.covers(size),
+        };
+        ops.iter().rposition(covers).unwrap_or(0)
     }
 
     /// Made once. The context has to be current.

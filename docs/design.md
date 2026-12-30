@@ -101,7 +101,8 @@ again the same way, from where it was. The kernel tells when the machine is plug
 that listens only exists if a background needs it, or once the screen is locked, for the time until the displays go off.
 Nothing waits for its first answer, which can take a battery 10 ms: the first picture is the same either way. In standby it was there long ago.
 
-What is behind a shader that works isn't drawn. The source is checked by the driver's compiler only; one that doesn't
+What is behind a shader that works, or behind a color or picture over all of the screen, isn't drawn, and a moving
+background there doesn't ask for frames. The source is checked by the driver's compiler only; one that doesn't
 compile is left out.
 
 ## Pictures of users

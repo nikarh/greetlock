@@ -596,6 +596,29 @@ impl Op {
             border_color: Gradient::solid(color),
         }
     }
+
+    /// Whether nothing of what is behind it can be seen, on a surface of that size. A shader isn't one here: only who
+    /// draws knows whether it works.
+    #[must_use]
+    pub fn covers(&self, (width, height): (u32, u32)) -> bool {
+        match self {
+            Self::Box {
+                rect,
+                radius,
+                color,
+                border,
+                ..
+            } => {
+                let all = rect.x <= 0.0
+                    && rect.y <= 0.0
+                    && rect.x + rect.width >= width as f32
+                    && rect.y + rect.height >= height as f32;
+                all && *radius <= 0.0 && *border <= 0.0 && color.a >= 1.0
+            }
+            Self::Colors(colors) => colors.gradient.colors().iter().all(|c| c.a >= 1.0),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
