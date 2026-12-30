@@ -274,7 +274,9 @@ and Plymouth's command.
   has to be built into the kernel. Without them the screen is black or has text on it until the card's own driver is
   there, so that belongs into the initramfs (`kms` in mkinitcpio, or the driver in `MODULES`).
 - **When the card's driver takes over from the firmware**, some show garbage or nothing for a moment. The splash is there
-  again with their first picture.
+  again with their first picture. `wait_for_driver` under `[splash]` makes it wait for them, so that this happens before
+  the splash and not in the middle of it. A question that comes meanwhile shows up with the first picture, and what was
+  typed for it until then counts.
 - **From the login screen to the desktop**: most compositors start with a black picture. What was before that is
   [gone](design.md#to-the-desktop).
 - **Between users**: compositors also show a black picture first when they get the displays back, sway for about 0.05

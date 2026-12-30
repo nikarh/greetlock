@@ -289,6 +289,8 @@ impl Default for Greeter {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Splash {
+    /// Another look than the one in `[general]`
+    pub theme: Option<String>,
     /// Instead of the keyboard layout in `/etc/vconsole.conf`
     pub layout: Option<String>,
     pub variant: Option<String>,
@@ -297,6 +299,8 @@ pub struct Splash {
     pub handover: bool,
     /// When systemd asks on the console as well
     pub console_prompt: ConsolePrompt,
+    /// For how many seconds at most it leaves the firmware's picture alone until the graphics card's driver is there
+    pub wait_for_driver: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
@@ -312,11 +316,13 @@ pub enum ConsolePrompt {
 impl Default for Splash {
     fn default() -> Self {
         Self {
+            theme: None,
             layout: None,
             variant: None,
             options: None,
             handover: true,
             console_prompt: ConsolePrompt::default(),
+            wait_for_driver: 0,
         }
     }
 }
@@ -1185,17 +1191,30 @@ pub enum Action {
 
 impl Config {
     pub fn parse(text: &str, path: &Path) -> Result<Self, Error> {
+        Self::parse_for(text, path, false)
+    }
+
+    /// What the boot splash shows, which can have a theme of its own.
+    pub fn parse_for_splash(text: &str, path: &Path) -> Result<Self, Error> {
+        Self::parse_for(text, path, true)
+    }
+
+    fn parse_for(text: &str, path: &Path, splash: bool) -> Result<Self, Error> {
         // By itself first: only then errors can say the line
         let own: Self = read(text, path)?;
-        let Some(name) = own.general.theme else {
+        let of_splash = own.splash.theme.as_ref().filter(|_| splash);
+        let Some(name) = of_splash.or(own.general.theme.as_ref()).cloned() else {
             return Ok(own);
         };
         let (theme, theme_path) = theme(&name, path)?;
         read::<Self>(&theme, &theme_path)?;
         let mut all = read(&theme, &theme_path)?;
-        let mut own = read(text, path)?;
-        change_backgrounds(&mut all, &mut own);
-        merge(&mut all, own);
+        let mut own_table = read(text, path)?;
+        if of_splash.is_some() {
+            only_for_splash(&mut own_table);
+        }
+        change_backgrounds(&mut all, &mut own_table);
+        merge(&mut all, own_table);
         all.try_into().map_err(|e: toml::de::Error| Error::Parse {
             path: path.into(),
             message: e.to_string(),
@@ -1203,11 +1222,12 @@ impl Config {
     }
 
     pub fn load(path: &Path) -> Result<Self, Error> {
-        let text = std::fs::read_to_string(path).map_err(|source| Error::Read {
-            path: path.into(),
-            source,
-        })?;
-        Self::parse(&text, path)
+        Self::parse(&read_file(path)?, path)
+    }
+
+    /// See `parse_for_splash`.
+    pub fn load_for_splash(path: &Path) -> Result<Self, Error> {
+        Self::parse_for_splash(&read_file(path)?, path)
     }
 
     /// The one it comes with.
@@ -1264,6 +1284,13 @@ impl Config {
     }
 }
 
+fn read_file(path: &Path) -> Result<String, Error> {
+    std::fs::read_to_string(path).map_err(|source| Error::Read {
+        path: path.into(),
+        source,
+    })
+}
+
 fn read<T: serde::de::DeserializeOwned>(text: &str, path: &Path) -> Result<T, Error> {
     toml::from_str(text).map_err(|e| Error::Parse {
         path: path.into(),
@@ -1289,11 +1316,20 @@ fn theme(name: &str, config: &Path) -> Result<(String, PathBuf), Error> {
             name: name.into(),
         });
     }
-    let text = std::fs::read_to_string(path).map_err(|source| Error::Read {
-        path: path.into(),
-        source,
-    })?;
-    Ok((text, path.into()))
+    Ok((read_file(path)?, path.into()))
+}
+
+/// Takes away the widgets that belong to the other look: all that don't say on which screen they are. A bar can't say it,
+/// and is only on the splash anyway.
+fn only_for_splash(config: &mut toml::Table) {
+    config.retain(|name, value| match value {
+        toml::Value::Array(widgets) if name != "bar" => {
+            widgets.retain(|widget| widget.get("mode").is_some());
+            // An empty list would take the place of the theme's
+            !widgets.is_empty()
+        }
+        _ => true,
+    });
 }
 
 /// A background of the config that names nothing to show is the one of the theme, with what the config says about it. It takes
@@ -1491,6 +1527,40 @@ mod tests {
         assert!(error.contains("/nonexistent.toml"), "{error}");
         let error = parse("[general]\ntheme = \"dusk\"\n[[label]]\ncolour = 1").unwrap_err();
         assert!(error.contains("line 4"), "{error}");
+    }
+
+    #[test]
+    fn the_splash_can_have_a_theme_of_its_own() {
+        let path = Path::new("test.toml");
+        let look = |c: &Config| format!("{:?}{:?}{:?}{:?}", c.label, c.input, c.bar, c.background);
+        // Neither of them has anything of the other one, also not what the config adds to it
+        let text = "[general]\ntheme = \"terminal\"\n[splash]\ntheme = \"dusk\"\n\
+            [[background]]\nshader = \"rain\"\n[[label]]\ntext = \"mine\"";
+        let dusk = parse("[general]\ntheme = \"dusk\"").unwrap();
+        let splash = Config::parse_for_splash(text, path).unwrap();
+        assert_eq!(look(&splash), look(&dusk));
+        let others = Config::parse(text, path).unwrap();
+        let without = text.replace("[splash]\ntheme = \"dusk\"", "");
+        assert_eq!(look(&others), look(&parse(&without).unwrap()));
+        // Unless it is for the splash
+        let more = format!("{text}\n[[label]]\nmode = \"splash\"\ntext = \"boot\"");
+        let splash = Config::parse_for_splash(&more, path).unwrap();
+        assert_eq!(splash.label.len(), dusk.label.len() + 1);
+
+        // Without one it is the same for all
+        let splash = Config::parse_for_splash(&without, path).unwrap();
+        assert_eq!(look(&splash), look(&others));
+        // Also where there is none for the others
+        let text = "[splash]\ntheme = \"rain\"";
+        assert!(parse(text).unwrap().label.is_empty());
+        assert!(
+            !Config::parse_for_splash(text, path)
+                .unwrap()
+                .label
+                .is_empty()
+        );
+        let text = "[splash]\ntheme = \"none\"";
+        assert!(Config::parse_for_splash(text, path).is_err());
     }
 
     #[test]

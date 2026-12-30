@@ -164,6 +164,11 @@ framebuffer, so you may not have seen it before. To have the splash wait for the
 (mkinitcpio's `kms` hook or `MODULES`). The screen then has nothing from greetlock until the driver is loaded, and
 without a working driver there is no splash at all.
 
+**If the splash shows up, turns black for a moment and comes back**: that is the graphics card's driver taking the display
+over from the firmware, and some do that with a black picture. With `wait_for_driver = 5` under `[splash]` the splash
+waits for the driver, as Plymouth does, and what the firmware shows stays until then. It takes the firmware's framebuffer
+after all if there is no other display within these 5 seconds.
+
 | Key | |
 |---|---|
 | Enter | answer |
@@ -528,9 +533,15 @@ There are two ways to unlock with a finger. They use the same reader, so take on
 
 | Key | Default | |
 |---|---|---|
+| `theme` | that of `[general]` | another look only for the boot splash, see [Themes](#themes) for what there is |
+| `wait_for_driver` | `0` | for how many seconds at most, up to 30, the firmware's picture stays until the graphics card's driver is there, see [above](#boot-splash) |
 | `layout`, `variant`, `options` | of the console | the keyboard, by xkb's names, also on the login screen. Needed if `KEYMAP` in `/etc/vconsole.conf` is one that xkb doesn't have |
 | `handover` | `true` | leave the last picture until the login screen is there |
 | `console_prompt` | `"on-failure"` | when systemd asks on the console as well: once the splash has failed, or `"always"`, see [there](docs/boot-splash.md#the-consoles-prompt) |
+
+With a `theme` of its own, the splash has only those widgets of the config that name it: `mode = "splash"`. The others belong
+to the look of the lock and login screens. The login screen then begins with another picture than the splash ends with,
+so give it a `greeter_fade_in`.
 
 ### `[animation]`
 

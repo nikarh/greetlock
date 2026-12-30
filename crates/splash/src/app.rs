@@ -50,6 +50,9 @@ const PATIENCE: Duration = Duration::from_secs(2);
 /// Without its pictures the splash is there after this, and they come later.
 const PICTURES: Duration = Duration::from_secs(1);
 
+/// The most that the config can have it wait for the graphics card's driver: somebody may have to type a passphrase.
+const DRIVER: Duration = Duration::from_secs(30);
+
 /// What systemd takes this signal for.
 const POWER_OFF: i32 = 4;
 
@@ -107,6 +110,8 @@ pub struct App {
     watchdog: Option<Watchdog>,
     /// Set while systemd doesn't ask on the console
     held: Option<Held>,
+    /// Until when the firmware's picture is left alone, as the graphics card's driver may still come
+    driver_until: Option<Instant>,
     gpu: GpuState,
 }
 
@@ -256,6 +261,7 @@ impl App {
             phase: Phase::Shown,
             watchdog: Watchdog::new(),
             held: None,
+            driver_until: None,
             gpu: if shutdown.is_some() {
                 GpuState::Wanted
             } else {
@@ -266,6 +272,10 @@ impl App {
         app.read_pictures();
         if shutdown.is_some() {
             take_screen(&devices)?;
+        } else if app.config.splash.wait_for_driver > 0 {
+            let patience = Duration::from_secs(app.config.splash.wait_for_driver.into());
+            app.driver_until = Some(Instant::now() + patience.min(DRIVER));
+            app.cards.skip_firmware = true;
         }
         app.find_displays();
         app.keys_changed();
@@ -296,6 +306,7 @@ impl App {
     /// Ends the splash if somebody has to answer and can't see that, so that the console asks.
     fn look_for_a_display(&mut self, now: Instant) -> io::Result<()> {
         let nowhere = self.phase == Phase::Shown
+            && self.driver_until.is_none()
             && self.prompt.is_some()
             && self.cards.screens().next().is_none();
         let Some(held) = &mut self.held else {
@@ -485,7 +496,8 @@ impl App {
         let watchdog = self.watchdog.as_ref().map(|w| w.next);
         let unseen = self.held.as_ref().and_then(|held| held.unseen);
         let unseen = unseen.map(|at| at + console_prompt::UNSEEN);
-        let due = watchdog.into_iter().chain(unseen).min()?;
+        let due = watchdog.into_iter().chain(unseen).chain(self.driver_until);
+        let due = due.min()?;
         Some(due.saturating_duration_since(now))
     }
 
@@ -510,6 +522,14 @@ impl App {
             for screen in self.cards.screens() {
                 let blinks = screen.content.scene.next_blink();
                 screen.stale |= blinks.is_some_and(|at| now >= at);
+            }
+        }
+        if self.driver_until.is_some_and(|until| until <= now) {
+            self.driver_until = None;
+            self.cards.skip_firmware = false;
+            // Otherwise that happens before it draws again
+            if self.phase == Phase::Shown {
+                self.find_displays();
             }
         }
         self.show_news(now);

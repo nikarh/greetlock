@@ -860,6 +860,72 @@ def nothing_changes_its_size_with_the_driver(vm, film):
 
 
 @test(cards=("VGA",))
+def it_waits_for_the_driver(vm, film):
+    """The firmware's framebuffer is there, and the splash leaves it alone until the card's driver has come. What is typed
+    meanwhile counts."""
+    vm.root("sed -i 's/gfxpayload=keep/gfxpayload=1280x800x32/' /boot/grub/grub.cfg")
+    vm.write("/etc/greetlock/config.toml", config() + "\n[splash]\nwait_for_driver = 20\n")
+    late_driver(vm)
+    film.restart()
+    film.question()
+    film.enter(PASSWORD)
+    handed_over(vm)
+    log_of_unit = vm.root("journalctl -b -o cat -u greetlock-splash")
+    assert log_of_unit.count("1280x800") == 1, log_of_unit
+    assert "Unknown-1" not in log_of_unit, "it was on the firmware's framebuffer"
+
+
+@test(cards=("VGA",))
+def a_driver_that_does_not_come(vm, film):
+    """The firmware's framebuffer is better than nothing."""
+    vm.root("sed -i 's/gfxpayload=keep/gfxpayload=1280x800x32/' /boot/grub/grub.cfg")
+    vm.write("/etc/greetlock/config.toml", config() + "\n[splash]\nwait_for_driver = 7\n")
+    encrypt(vm, [PASSWORD])
+    vm.write("/etc/modprobe.d/late.conf", "blacklist bochs\ninstall bochs /bin/false\n")
+    build_image(vm)
+    film.restart()
+    film.question()
+    film.enter(PASSWORD)
+    vm.wait_for("test -b /dev/mapper/secret0", 60)
+    log_of_unit = vm.root("journalctl -b -o cat -u greetlock-splash")
+    assert "Unknown-1 is 1280x800" in log_of_unit and "no display shows" not in log_of_unit, log_of_unit
+
+
+@test()
+def the_splash_has_a_theme_of_its_own(vm, film):
+    """And the wrong password isn't on the screen any more once the boot goes on."""
+    vm.write("/etc/greetlock/config.toml", config() + '\n[splash]\ntheme = "terminal"\n')
+    vm.root("greetlock check | grep 'is fine'")
+    encrypt(vm, [PASSWORD])
+    unit(vm, "slow.service", "[Unit]\nDescription=Something slow\nBefore=greetd.service\n[Service]\n"
+         "Type=oneshot\nExecStart=sleep 6\n[Install]\nRequiredBy=greetd.service\n")
+    vm.root("systemctl enable slow")
+    build_image(vm)
+
+    def is_terminal(screen):
+        return (screen.width, screen.height) == (1280, 800) and screen.count((0x8D, 0xFF, 0xB8), 24) > 300
+
+    def warns(screen):
+        """Something is amber, which only errors, news and failures are. The rest is green."""
+        pixels = zip(screen.pixels[::3], screen.pixels[1::3], screen.pixels[2::3])
+        return sum(red > 120 and red > green and blue < 0.6 * red for red, green, blue in pixels) > 60
+
+    film.restart()
+    film.question(is_terminal)
+    vm.type("wrong")
+    film.during(1)
+    vm.press("ret")
+    film.until(lambda s: is_terminal(s) and warns(s), 15, "the failure")
+    vm.type(PASSWORD)
+    film.during(1)
+    vm.press("ret")
+    film.during(4)
+    vm.png(vm.dir / "terminal-boot.png")
+    assert is_terminal(film.shoot()) and not warns(film.shoot()), "the failure is still there"
+    film.until(is_login, 60, "the login screen, with its own theme")
+
+
+@test(cards=("VGA",))
 def there_is_no_display_at_first(vm, film):
     late_driver(vm)
     film.restart()

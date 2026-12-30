@@ -148,10 +148,13 @@ pub fn write(config_file: &Path, directory: &Path, draws: bool) -> Result<(), Er
     }
     let image = Image(directory);
     // Without one it has the look it comes with, as everywhere
-    let config = if config_file.exists() {
-        Config::load(config_file)?
+    let (config, of_others) = if config_file.exists() {
+        (
+            Config::load_for_splash(config_file)?,
+            Config::load(config_file)?,
+        )
     } else {
-        Config::built_in()
+        (Config::built_in(), Config::built_in())
     };
     let displays = Devices::new().map_or_else(
         |_| Vec::new(),
@@ -159,7 +162,8 @@ pub fn write(config_file: &Path, directory: &Path, draws: bool) -> Result<(), Er
     );
     let screens: Vec<_> = displays.iter().map(|display| display.screen).collect();
     if draws {
-        stills::make(&config, &screens);
+        // A login screen without a compositor needs them too
+        stills::make(&[&config, &of_others], &screens);
     } else {
         stills::see(&screens);
     }
