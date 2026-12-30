@@ -53,6 +53,9 @@ const PICTURES: Duration = Duration::from_secs(1);
 /// The most that the config can have it wait for the graphics card's driver: somebody may have to type a passphrase.
 const DRIVER: Duration = Duration::from_secs(30);
 
+/// How soon it looks again for displays that a card doesn't have yet.
+const AGAIN: Duration = Duration::from_millis(50);
+
 /// What systemd takes this signal for.
 const POWER_OFF: i32 = 4;
 
@@ -112,6 +115,8 @@ pub struct App {
     held: Option<Held>,
     /// Until when the firmware's picture is left alone, as the graphics card's driver may still come
     driver_until: Option<Instant>,
+    /// When to look for displays without being told of any
+    look_again: Option<Instant>,
     gpu: GpuState,
 }
 
@@ -262,6 +267,7 @@ impl App {
             watchdog: Watchdog::new(),
             held: None,
             driver_until: None,
+            look_again: None,
             gpu: if shutdown.is_some() {
                 GpuState::Wanted
             } else {
@@ -278,6 +284,7 @@ impl App {
             app.cards.skip_firmware = true;
         }
         app.find_displays();
+        app.look_for_late_displays(Instant::now());
         app.keys_changed();
         app.next_prompt();
         if shutdown.is_some() {
@@ -497,6 +504,7 @@ impl App {
         let unseen = self.held.as_ref().and_then(|held| held.unseen);
         let unseen = unseen.map(|at| at + console_prompt::UNSEEN);
         let due = watchdog.into_iter().chain(unseen).chain(self.driver_until);
+        let due = due.chain(self.look_again);
         let due = due.min()?;
         Some(due.saturating_duration_since(now))
     }
@@ -532,6 +540,7 @@ impl App {
                 self.find_displays();
             }
         }
+        self.look_for_late_displays(now);
         self.show_news(now);
         if self.failed_until.is_some_and(|until| until <= now) {
             self.forget_failure();
@@ -632,6 +641,17 @@ impl App {
 
     fn find_displays(&mut self) {
         self.cards.find(&mut view(&self.config));
+    }
+
+    /// The kernel says that a card is there a moment before its displays are, and not always when they are.
+    fn look_for_late_displays(&mut self, now: Instant) {
+        let waits = self.driver_until.is_some() && self.cards.screens().next().is_none();
+        if self.phase != Phase::Shown || !(waits || self.cards.are_early()) {
+            self.look_again = None;
+        } else if *self.look_again.get_or_insert(now + AGAIN) <= now {
+            self.find_displays();
+            self.look_again = Some(Instant::now() + AGAIN);
+        }
     }
 
     fn device(&mut self, event: Event) {
