@@ -128,6 +128,8 @@ pub struct Cards<T> {
     devices: Rc<dyn Open>,
     scales: Scales,
     pub cards: Vec<Card<T>>,
+    /// Leaves alone what the firmware has set up, as if there were no display
+    pub skip_firmware: bool,
     /// The names of the cards whose displays were asked, see `ask`
     asked: (Mailbox<String>, Inbox<String>),
 }
@@ -290,6 +292,7 @@ impl<T> Cards<T> {
             devices,
             scales,
             cards: Vec::new(),
+            skip_firmware: false,
             asked: Mailbox::new()?,
         })
     }
@@ -357,6 +360,7 @@ impl<T> Cards<T> {
         let ask = ask || !self.cards.iter().any(|card| card.name == name);
         if !self.cards.iter().any(|card| card.name == name) {
             match Card::open(&*self.devices, name) {
+                Ok(card) if card.firmware && self.skip_firmware => return,
                 Ok(card) => self.cards.push(card),
                 Err(error) => return tracing::warn!("can't open {name}: {error}"),
             }

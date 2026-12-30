@@ -139,6 +139,7 @@ impl App {
             Status::Ready
         };
         self.failed_until = None;
+        self.state.variables.error.clear();
         self.reveal = false;
         self.prompt = prompt;
         // The bar and the step give way to it, or come back, in the same picture
@@ -164,6 +165,8 @@ impl App {
         self.failed_until = None;
         if self.state.field.status == Status::Failed {
             self.state.field.status = Status::Ready;
+            // Otherwise it stays for the rest of the boot
+            self.state.variables.error.clear();
             self.redraw();
         }
     }

@@ -250,7 +250,12 @@ fn displays(file: &std::path::Path) -> Result<(), Error> {
 
 fn check(file: &std::path::Path) -> Result<(), Error> {
     let config = Config::load(file)?;
-    for path in config.missing_files() {
+    let splash = Config::load_for_splash(file)?;
+    let mut missing = config.missing_files();
+    missing.extend(splash.missing_files());
+    missing.sort_unstable();
+    missing.dedup();
+    for path in missing {
         say(&format!("{}: there is no file {path}\n", file.display()))?;
     }
     say(&format!("{} is fine\n", file.display()))

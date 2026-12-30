@@ -122,13 +122,13 @@ pub fn see(screens: &[Screen]) {
 
 /// Draws what isn't there yet, for these displays and those that were there before. Without a picture there are the colors
 /// of the theme.
-pub fn make(config: &Config, screens: &[Screen]) {
-    if let Err(error) = try_to_make(config, screens) {
+pub fn make(configs: &[&Config], screens: &[Screen]) {
+    if let Err(error) = try_to_make(configs, screens) {
         tracing::warn!("no new still pictures: {error}");
     }
 }
 
-fn try_to_make(config: &Config, screens: &[Screen]) -> io::Result<()> {
+fn try_to_make(configs: &[&Config], screens: &[Screen]) -> io::Result<()> {
     let old = Index::load();
     let mut index = Index {
         seen: old.seen.clone(),
@@ -140,12 +140,15 @@ fn try_to_make(config: &Config, screens: &[Screen]) -> io::Result<()> {
     }
     // The directory has to be there
     index.save()?;
-    for background in &config.background {
+    let backgrounds = configs
+        .iter()
+        .flat_map(|config| config.background.iter().map(|b| (config.general.scene, b)));
+    for (scene, background) in backgrounds {
         let Some(shader) = background.still() else {
             continue;
         };
         let mut background = background.clone();
-        if background.scene.unwrap_or(config.general.scene) == Scene::Zoom {
+        if background.scene.unwrap_or(scene) == Scene::Zoom {
             // Only a part of it is seen, and that larger
             background.resolution = 1.0;
         }

@@ -1082,6 +1082,126 @@ mod tests {
         assert_eq!(places[0], places[1]);
     }
 
+    /// The places of all texts and bars, with what they say.
+    fn texts(screen: &Screen, size: Size) -> Vec<(String, Rect)> {
+        let config = &screen.scene.config;
+        let widgets = screen.scene.widgets.iter();
+        let wanted = widgets.filter(|w| w.is_wanted(config, screen.state.stage));
+        let found = wanted.filter_map(|widget| match &widget.kind {
+            Kind::Label(Cached(Some(drawn))) => {
+                let at = config.label[widget.index].at;
+                let rect = place(at, drawn.drawn.width, drawn.drawn.height, size);
+                Some((drawn.text.to_string(), rect))
+            }
+            Kind::Bar if screen.state.progress.is_some() => {
+                let bar = &config.bar[widget.index];
+                let width = bar.width.resolve(size.width as f32, size.scale);
+                let height = bar.height.resolve(size.height as f32, size.scale);
+                Some(("the bar".into(), place(bar.at, width, height, size)))
+            }
+            Kind::Input(_) if !screen.state.field.hidden => {
+                let input = &config.input[widget.index];
+                let width = input.width.resolve(size.width as f32, size.scale);
+                let height = input.height.resolve(size.height as f32, size.scale);
+                Some(("the field".into(), place(input.at, width, height, size)))
+            }
+            _ => None,
+        });
+        found.collect()
+    }
+
+    #[test]
+    fn no_text_of_a_theme_is_on_another_one() {
+        const THEMES: [&str; 10] = [
+            "arcade", "aurora", "dunes", "dusk", "ink", "lagoon", "orbit", "poster", "rain",
+            "terminal",
+        ];
+        let variables = |set: &dyn Fn(&mut Variables)| {
+            let mut variables = state().variables;
+            set(&mut variables);
+            variables
+        };
+        let step = "Stopping User Manager for UID 1000 (12 s of 2 min)";
+        // What the splash has on the screen at the same time, see `News`
+        let splash = [
+            (
+                Stage::Idle,
+                Some(0.4),
+                variables(&|v| {
+                    v.step = step.into();
+                    v.left = "12 s".into();
+                    v.info = "Installing updates, keep the computer on".into();
+                    v.failures = "2 services failed".into();
+                }),
+            ),
+            (
+                Stage::Asking,
+                None,
+                variables(&|v| {
+                    v.prompt = "Please enter LUKS2 token PIN".into();
+                    v.info = "Checking the disk".into();
+                    v.other_layout = "Russian".into();
+                    v.failures = "2 services failed".into();
+                }),
+            ),
+        ];
+        let sizes = [
+            (2560, 1600, 1.65),
+            (2560, 1440, 0.853),
+            (1920, 1080, 1.0),
+            (1280, 800, 1.0),
+        ];
+        let mut wrong = Vec::new();
+        for theme in THEMES {
+            for (stage, progress, variables) in &splash {
+                for (width, height, scale) in sizes {
+                    let size = Size {
+                        width,
+                        height,
+                        scale,
+                    };
+                    let mut screen = Screen::new(&format!("[general]\ntheme = {theme:?}"));
+                    let output = OutputName {
+                        name: "DP-1".into(),
+                        description: String::new(),
+                        monitor: String::new(),
+                    };
+                    screen.scene = Scene::new(&screen.scene.config, Mode::Splash, &output);
+                    screen.state.stage = *stage;
+                    screen.state.progress = *progress;
+                    screen.state.variables = variables.clone();
+                    screen.state.field.hidden = *stage == Stage::Idle;
+                    let mut tools = Tools {
+                        fonts: &mut screen.fonts,
+                        images: &mut screen.images,
+                        desktop: None,
+                        shaders: false,
+                        now: screen.now,
+                    };
+                    screen.scene.draw(&screen.state, size, &mut tools);
+                    let all = texts(&screen, size);
+                    for (index, (text, rect)) in all.iter().enumerate() {
+                        for (other, on) in all.iter().skip(index + 1) {
+                            // The lines of a text are higher than its letters
+                            let letters = |r: &Rect| Rect {
+                                y: r.y + r.height * 0.16,
+                                height: r.height * 0.68,
+                                ..*r
+                            };
+                            let both = letters(rect).intersection(letters(on));
+                            if both.width > 1.0 && both.height > 1.0 {
+                                wrong.push(format!(
+                                    "{theme} {width}x{height}: {text:?} and {other:?}"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     #[test]
     fn eases() {
         let linear = [0.0, 0.0, 1.0, 1.0];

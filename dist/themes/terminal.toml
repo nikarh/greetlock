@@ -169,8 +169,10 @@ radius = 0
 color = "#8dffb822"
 done_color = "#8dffb8"
 
+# Below what the machine is doing, such as restarting
+
 [[label]]
-at = { anchor = "bottom-left", x = "6%", y = "9% - 25" }
+at = { anchor = "bottom-left", x = "6%", y = "9% - 50" }
 mode = "splash"
 text = "{step}"
 size = 20
