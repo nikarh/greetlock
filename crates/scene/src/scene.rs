@@ -186,8 +186,8 @@ pub struct Scene {
     clicks: Vec<Click>,
     pointer: Option<(f32, f32)>,
     animating: bool,
-    /// Until the background wants to be drawn again
-    pace: Option<Duration>,
+    /// The operation of each background that moves, and how long until it wants to be drawn again
+    paces: Vec<(usize, Duration)>,
     /// When the cursor in the field comes or goes
     blink: Option<Instant>,
     /// How many operations the last frame took
@@ -314,7 +314,7 @@ impl Scene {
             clicks: Vec::new(),
             pointer: None,
             animating: false,
-            pace: None,
+            paces: Vec::new(),
             blink: None,
             ops: 0,
             text: String::new(),
@@ -328,9 +328,11 @@ impl Scene {
     }
 
     /// How long after the last frame the background wants the next one, if it moves. Not as urgent as `is_animating`.
+    /// Those before the operation `covered` are hidden and don't count.
     #[must_use]
-    pub fn pace(&self) -> Option<Duration> {
-        self.pace
+    pub fn pace(&self, covered: usize) -> Option<Duration> {
+        let seen = self.paces.iter().filter(|(op, _)| *op >= covered);
+        seen.map(|(_, pace)| *pace).min()
     }
 
     /// When the cursor in the field comes or goes next, if there is one.
@@ -386,7 +388,8 @@ impl Scene {
         ops.push(Op::fill(size.rect(), Color::new(0, 0, 0, 255)));
         self.clicks.clear();
         self.animating = false;
-        (self.pace, self.blink) = (None, None);
+        self.paces.clear();
+        self.blink = None;
         let mut frame = Frame {
             config: &self.config,
             state,
@@ -410,7 +413,9 @@ impl Scene {
             let (ops, clicks) = (frame.ops.len(), self.clicks.len());
             self.animating |= widget.draw(&mut self.clicks, &mut frame);
             if let Kind::Background(backdrop) = &widget.kind {
-                self.pace = [self.pace, backdrop.pace].into_iter().flatten().min();
+                // The shader is the last of them
+                let op = frame.ops.len() - 1;
+                self.paces.extend(backdrop.pace.map(|pace| (op, pace)));
             }
             if let Kind::Input(view) = &widget.kind {
                 self.blink = [self.blink, view.blink].into_iter().flatten().min();
@@ -531,7 +536,7 @@ struct Backdrop {
     shader: OnceCell<Option<Rc<Shader>>>,
     /// The one in `[general]`
     scene: config::Scene,
-    /// As in `Scene`
+    /// How long until it wants to be drawn again, if it moves
     pace: Option<Duration>,
 }
 
@@ -1275,7 +1280,7 @@ mod tests {
         assert_eq!(screen.draw(0).len(), 1, "nothing without a GPU");
         screen.shaders = true;
         assert!(seconds(&screen.draw(0)).abs() < f32::EPSILON);
-        let pace = screen.scene.pace().unwrap();
+        let pace = screen.scene.pace(0).unwrap();
         assert!(pace.abs_diff(Duration::from_millis(50)) < Duration::from_micros(1));
         assert!(!screen.scene.is_animating(), "it has its own pace");
         let ease = EASE.as_secs_f32();
@@ -1288,11 +1293,11 @@ mod tests {
         screen.state.motion.advance(EASE / 2);
         let slower = before + ease * 0.40625;
         assert!((seconds(&screen.draw(0)) - slower).abs() < 0.001);
-        assert!(screen.scene.pace().is_some(), "it isn't at rest yet");
+        assert!(screen.scene.pace(0).is_some(), "it isn't at rest yet");
         screen.state.motion.advance(Duration::from_secs(60));
         let rest = before + ease / 2.0;
         assert!((seconds(&screen.draw(0)) - rest).abs() < 0.001);
-        assert_eq!(screen.scene.pace(), None, "stays as it is");
+        assert_eq!(screen.scene.pace(0), None, "stays as it is");
         screen.state.motion.advance(Duration::from_secs(60));
         screen.state.motion.on_battery = false;
         assert!(
@@ -1301,6 +1306,23 @@ mod tests {
         );
         screen.state.motion.advance(EASE + Duration::from_secs(1));
         assert!((seconds(&screen.draw(0)) - rest - ease / 2.0 - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn hidden_backgrounds_have_no_pace() {
+        let config = "[[background]]\nshader = \"aurora\"\n[[background]]\nshader = \"glow\"\nanimate = \"never\"";
+        let mut screen = Screen::new(config);
+        screen.shaders = true;
+        assert_eq!(screen.draw(0).len(), 3);
+        assert!(screen.scene.pace(1).is_some(), "the last one doesn't work");
+        assert_eq!(screen.scene.pace(2), None);
+
+        let config = "[[background]]\nshader = \"aurora\"\n[[background]]\ncolor = \"#102030\"";
+        let mut screen = Screen::new(config);
+        screen.shaders = true;
+        let covered = screen.draw(0).iter().rposition(|op| op.covers((1, 1)));
+        assert_eq!(covered, Some(2));
+        assert_eq!(screen.scene.pace(2), None);
     }
 
     #[test]
@@ -1353,6 +1375,6 @@ mod tests {
         assert_eq!(screen.draw(0).len(), 2);
         screen.shaders = true;
         assert_eq!(screen.draw(0).len(), 2, "it can't be read");
-        assert_eq!(screen.scene.pace(), None);
+        assert_eq!(screen.scene.pace(0), None);
     }
 }

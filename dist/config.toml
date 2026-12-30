@@ -28,6 +28,11 @@ fingerprint = false
 switch_user = true
 fade = "capture"
 
+# The background of the theme, but without moving. Or fps = 60, or resolution = 0.5
+
+# [[background]]
+# animate = "never"    # or "always", also on the battery
+
 # A wallpaper instead of the background of the theme
 
 # [[background]]

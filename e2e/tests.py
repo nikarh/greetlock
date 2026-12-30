@@ -2724,6 +2724,46 @@ def the_lights_of_dusk_start_as_the_picture(d):
     d.unlock()
 
 
+def moves(d, theme, background=None):
+    """How many of 741 places change in two seconds, and the time of the CPU in hundredths of a second."""
+    places = [(x / 40, y / 20) for x in range(1, 40) for y in range(1, 20)]
+    own = f"\n[[background]]\n{background}\n" if background else ""
+    d.vm.write("/etc/greetlock/config.toml", config(theme) + own)
+    d.lock()
+    time.sleep(1.5)
+    before, used = d.vm.screen(), cpu_time(d)
+    time.sleep(2)
+    used, after = cpu_time(d) - used, d.vm.screen()
+    d.assert_locked()
+    d.unlock()
+    changed = sum(any(abs(a - b) > 2 for a, b in zip(before.at(*place), after.at(*place))) for place in places)
+    print(f"{theme} with {background!r}: {changed} places changed, {used / 100} s of the CPU")
+    return changed, used
+
+
+@test("shader", prepare=shader('animate = "never"', theme="aurora"))
+def a_config_changes_the_background_of_its_theme(d):
+    """Without naming its shader again."""
+    changed, used = moves(d, "aurora")
+    expect(changed > 40 and used > 30, "the theme doesn't move, so this can't tell whether it stops")
+    for theme in ("aurora", "terminal"):
+        changed, used = moves(d, theme, 'animate = "never"')
+        # The clock may change once, and a cursor blinks
+        expect(changed <= 20 and used <= 20, f"{theme} goes on moving")
+
+
+@test("shader", prepare=shader('shader = "glow"\nanimate = "never"', theme="aurora"))
+def a_hidden_background_takes_no_time(d):
+    """The one of the theme moves, with one in front of it that doesn't."""
+    for theme, background in (
+        ("aurora", 'shader = "glow"\nanimate = "never"'),
+        ("terminal", 'shader = "glow"\nanimate = "never"'),
+        ("aurora", 'color = "#1e1f29"'),
+    ):
+        changed, used = moves(d, theme, background)
+        expect(changed <= 20 and used <= 20, f"{theme} is drawn behind {background!r}")
+
+
 @test("shader", prepare=shader('shader = "/etc/greetlock/test.frag"\ncolor = "#1e1f29"', source="nonsense"))
 def a_broken_shader_locks_as_well(d):
     d.lock()
