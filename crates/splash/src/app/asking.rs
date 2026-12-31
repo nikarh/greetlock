@@ -16,6 +16,8 @@ pub struct Answered {
     id: String,
     pid: Option<i32>,
     message: String,
+    /// How many characters of it are on the screen
+    typed: usize,
     /// Readable once they are gone
     pub process: OwnedFd,
 }
@@ -32,7 +34,12 @@ impl App {
             }
         }
         self.state.field.shown = (shown && !silent && !self.secret.is_empty()).then(text);
-        self.state.field.typed = if silent { 0 } else { self.secret.count() };
+        self.state.field.typed = match self.answered.last() {
+            // They stay while they are checked
+            Some(answered) if self.state.field.status == Status::Checking => answered.typed,
+            _ if silent => 0,
+            _ => self.secret.count(),
+        };
     }
 
     pub(super) fn answer(&mut self) {
@@ -43,6 +50,7 @@ impl App {
             self.prompt = Some(prompt);
             return;
         }
+        let typed = self.state.field.typed;
         // Before it can be gone and somebody else has its number
         let process = prompt.process();
         let sent = match &prompt.from {
@@ -65,6 +73,7 @@ impl App {
                         id: prompt.id,
                         pid: prompt.pid,
                         message: prompt.message,
+                        typed,
                         process,
                     });
                 }
@@ -144,6 +153,7 @@ impl App {
         self.prompt = prompt;
         // The bar and the step give way to it, or come back, in the same picture
         self.news_changed();
+        self.show_message();
         self.typed();
         self.redraw();
         if wrong {
