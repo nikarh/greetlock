@@ -1,4 +1,4 @@
-//! All keyboards, straight from the kernel and for nobody else.
+//! All keyboards, straight from the kernel, and for nobody else while a password can be typed.
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -31,7 +31,7 @@ pub enum Pressed {
     /// Not in a queue, where they would stay in memory
     Keys(greetlock_keys::Pressed),
     Power,
-    /// Ctrl+Alt+Del
+    /// Ctrl+Alt+Del, on a keyboard that the kernel's console doesn't hear
     Reboot,
 }
 
@@ -40,8 +40,20 @@ struct Keyboard {
     name: String,
     file: File,
     down: Vec<u16>,
+    hears: Hears,
     /// Between a loss of events and the next complete report
     lost: bool,
+}
+
+/// Who gets the keys of a keyboard.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hears {
+    /// Always everybody: it has a power key and none for a password
+    Power,
+    Everybody,
+    /// Not us either, as somebody else wouldn't let go of it. That was said
+    SomebodyElse,
+    OnlyUs,
 }
 
 pub struct Keyboards {
@@ -49,15 +61,19 @@ pub struct Keyboards {
     keyboards: Vec<Keyboard>,
     keys: Keys,
     lights: [bool; LIGHTS.len()],
+    /// Nobody else gets the keys
+    alone: bool,
 }
 
 impl Keyboards {
-    pub fn new(devices: Rc<Devices>, keys: Keys) -> Self {
+    /// `alone`: nobody else gets the keys.
+    pub fn new(devices: Rc<Devices>, keys: Keys, alone: bool) -> Self {
         let mut keyboards = Self {
             devices,
             keyboards: Vec::new(),
             keys,
             lights: [false; LIGHTS.len()],
+            alone,
         };
         keyboards.find();
         keyboards
@@ -75,7 +91,7 @@ impl Keyboards {
             return;
         }
         match self.devices.open(name).and_then(if_keyboard) {
-            Ok(Some(file)) => {
+            Ok(Some((file, types))) => {
                 let first = self.keyboards.is_empty();
                 tracing::info!("reading the keyboard {name}");
                 // What the firmware or the kernel turned on. Later ones follow what was typed on the others
@@ -92,8 +108,14 @@ impl Keyboards {
                     name: name.into(),
                     file,
                     down: Vec::new(),
+                    hears: if types {
+                        Hears::Everybody
+                    } else {
+                        Hears::Power
+                    },
                     lost: false,
                 };
+                keyboard.keep(self.alone);
                 if !first {
                     keyboard.show(self.lights);
                 }
@@ -101,6 +123,15 @@ impl Keyboards {
             }
             Ok(None) => {}
             Err(error) => tracing::warn!("can't read the keyboard {name}: {error}"),
+        }
+    }
+
+    /// Whether anybody else gets the keys. Others may want a keyboard for themselves too, such as what gives keys another
+    /// meaning, and they only ask once.
+    pub fn keep(&mut self, alone: bool) {
+        self.alone = alone;
+        for keyboard in &mut self.keyboards {
+            keyboard.keep(alone);
         }
     }
 
@@ -171,6 +202,29 @@ impl Keyboards {
 }
 
 impl Keyboard {
+    fn keep(&mut self, alone: bool) {
+        // The rest of a key that is held, such as the Enter of an answer, isn't for others either
+        self.hears = match (self.hears, alone) {
+            (Hears::Everybody | Hears::SomebodyElse, true) => match input::grab(&self.file, true) {
+                Ok(()) => Hears::OnlyUs,
+                // Its keys come from whoever has it, if at all
+                Err(error) => {
+                    if self.hears == Hears::Everybody {
+                        tracing::warn!("can't have the keyboard {} alone: {error}", self.name);
+                    }
+                    Hears::SomebodyElse
+                }
+            },
+            (Hears::OnlyUs, false) if self.down.is_empty() => {
+                // Fails only if it is gone
+                let _ = input::grab(&self.file, false);
+                Hears::Everybody
+            }
+            (Hears::SomebodyElse, false) => Hears::Everybody,
+            (hears, _) => hears,
+        };
+    }
+
     fn take(&mut self, event: Event, keys: &mut Keys) -> Option<Pressed> {
         match (event.kind, event.code) {
             (EV_SYN, SYN_DROPPED) => self.lost = true,
@@ -195,7 +249,8 @@ impl Keyboard {
                     let holds = |any: [u16; 2]| any.iter().any(|key| self.down.contains(key));
                     let pressed = if code == POWER {
                         Pressed::Power
-                    } else if [DELETE, KEYPAD_DELETE].contains(&code)
+                    } else if self.hears == Hears::OnlyUs
+                        && [DELETE, KEYPAD_DELETE].contains(&code)
                         && holds(CONTROL)
                         && holds(ALT)
                     {
@@ -246,16 +301,9 @@ impl Keyboard {
     }
 }
 
-/// None for what isn't a keyboard, such as a mouse.
-/// Takes it for itself, if passwords can be typed on it.
-fn if_keyboard(file: File) -> std::io::Result<Option<File>> {
+/// None for what isn't a keyboard, such as a mouse. Otherwise also whether passwords can be typed on it.
+fn if_keyboard(file: File) -> std::io::Result<Option<(File, bool)>> {
     let keys = input::keys_it_has(&file)?;
     let types = keys.has(ENTER) || keys.has(KEYPAD_ENTER);
-    if !types && !keys.has(POWER) {
-        return Ok(None);
-    }
-    if types {
-        input::grab(&file)?;
-    }
-    Ok(Some(file))
+    Ok((types || keys.has(POWER)).then_some((file, types)))
 }

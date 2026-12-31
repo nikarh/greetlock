@@ -759,6 +759,67 @@ def the_plymouth_command(vm, film):
     vm.wait_for("! systemctl is-active greetlock-splash-shutdown")
 
 
+# Says of each keyboard whether somebody has it, as whoever wants it for themselves finds out: "free" or "taken"
+GRAB = """import fcntl, glob, os
+EVIOCGRAB, EVIOCGBIT_KEY = 0x40044590, 0x80604521
+ENTER = 28
+for name in sorted(glob.glob("/dev/input/event*")):
+    device = os.open(name, os.O_RDWR | os.O_NONBLOCK)
+    keys = bytearray(96)
+    try:
+        fcntl.ioctl(device, EVIOCGBIT_KEY, keys)
+    except OSError:
+        continue
+    if keys[ENTER // 8] & 1 << ENTER % 8:
+        try:
+            fcntl.ioctl(device, EVIOCGRAB, 1)
+            print("free")
+        except OSError:
+            print("taken")
+    os.close(device)
+"""
+
+
+def keyboards(vm):
+    found = set(vm.root("python3 -I /opt/e2e/grab.py").split())
+    assert len(found) == 1, found
+    return found.pop()
+
+
+@test()
+def others_can_have_the_keyboards_while_it_boots(vm, film):
+    """keyd and others that give keys another meaning start before the login screen is there, and they try it once."""
+    vm.write("/opt/e2e/grab.py", GRAB)
+    encrypt(vm, [PASSWORD])
+    unit(vm, "grab.service", "[Unit]\nBefore=greetd.service\n[Service]\nType=oneshot\n"
+         "ExecStart=systemctl is-active greetlock-splash\nExecStart=python3 -I /opt/e2e/grab.py\n"
+         "[Install]\nWantedBy=multi-user.target\n")
+    vm.root("systemctl enable grab")
+    build_image(vm)
+    film.restart()
+    film.question()
+    film.enter(PASSWORD)
+    film.until(is_login, 40, "the login screen")
+    said = vm.root("journalctl -b -o cat -u grab").splitlines()
+    assert "active" in said, f"the splash was gone already: {said}"
+    assert "free" in said and "taken" not in said, said
+
+
+@test()
+def nobody_else_hears_a_password(vm, film):
+    """Also in the real system, where the keyboards are free without a question."""
+    vm.write("/opt/e2e/grab.py", GRAB)
+    shutdown_splash(vm, film)
+    assert keyboards(vm) == "free"
+    vm.root("setsid -f sh -c 'exec plymouth ask-for-password --prompt=Secret > /run/answer 2>/dev/null < /dev/null'")
+    film.until(asks, 5, "the question")
+    assert keyboards(vm) == "taken"
+    film.enter(PASSWORD)
+    vm.wait_for("test -s /run/answer")
+    assert vm.root("cat /run/answer") == PASSWORD
+    vm.wait_for("python3 -I /opt/e2e/grab.py | grep -q free", 5)
+
+
 @test()
 def a_shown_passphrase_is_forgotten(vm, film):
     """Shown with Tab it is a text and a picture, which only that needs."""

@@ -222,16 +222,17 @@ impl App {
         let mut times = Times::default();
         times.learn(Path::new(times::FILE));
         let (mailbox, pictures) = Mailbox::new()?;
+        let in_real_system = !Path::new("/etc/initrd-release").exists();
         let mut app = Self {
             cards: Cards::new(devices.clone(), scales)?,
-            keyboards: Keyboards::new(devices.clone(), keys),
+            keyboards: Keyboards::new(devices.clone(), keys, !in_real_system),
             uevents,
             control,
             systemd: Systemd::new()?,
             times,
             news: News::default(),
             real_system: false,
-            in_real_system: !Path::new("/etc/initrd-release").exists(),
+            in_real_system,
             prompts,
             questions: Vec::new(),
             asked: 0,
@@ -287,6 +288,7 @@ impl App {
         app.look_for_late_displays(Instant::now());
         app.keys_changed();
         app.next_prompt();
+        app.keep_keys();
         if shutdown.is_some() {
             // What was on the screen until now may go once this is there
             while app.is_waiting(Instant::now()) {
@@ -465,6 +467,13 @@ impl App {
         Ok(())
     }
 
+    /// Nobody else gets the keys while there is a question or its answer is checked. In the initramfs always: a password
+    /// can be typed before the question is there, and nobody else needs a keyboard.
+    fn keep_keys(&mut self) {
+        let asks = self.prompt.is_some() || !self.answered.is_empty();
+        self.keyboards.keep(asks || !self.in_real_system);
+    }
+
     fn next_wake(&mut self, now: Instant) -> Option<Duration> {
         let news = self.next_news().map(|at| at.saturating_duration_since(now));
         if self.phase != Phase::Shown {
@@ -548,6 +557,7 @@ impl App {
         if self.prompt.as_ref().and_then(Prompt::left) == Some(Duration::ZERO) {
             self.next_prompt();
         }
+        self.keep_keys();
     }
 
     fn redraw(&mut self) {

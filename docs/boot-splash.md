@@ -78,13 +78,19 @@ fails to restore both leaves a black screen that takes no keys (Plymouth 356, 36
 
 ## The keyboard
 
-Read from `/dev/input` and grabbed (`EVIOCGRAB`), so that a password doesn't also go to the terminal behind it. New
-keyboards are found through the kernel's events.
+Read from `/dev/input`. New keyboards are found through the kernel's events.
+
+They are grabbed (`EVIOCGRAB`), so that a password doesn't also go to the terminal behind it: all the time in the
+initramfs, and from the change of the root on only while there is a question or its answer is checked. The kernel lets one
+program at a time grab a keyboard, and what gives keys another meaning (keyd, kanata) starts while the splash is still
+there, tries it once and otherwise leaves that keyboard as it is until it is restarted. Once such a program has a
+keyboard, the splash reads the virtual one that it makes. What is typed without a question then also reaches the console,
+as without a splash.
 
 - The keymap is compiled when the initramfs is built, from `/etc/vconsole.conf` or `[splash]` in the config. The image
   then has one file instead of all of xkb's data, and a wrong layout shows when building and not at the prompt.
 - Caps lock and num lock start as the keyboard's lights say.
-- While the splash has the keyboards, SysRq doesn't work: the kernel gives a grabbed keyboard's keys to nobody else.
+- While the splash has grabbed the keyboards, SysRq doesn't work: the kernel gives a grabbed keyboard's keys to nobody else.
 - With a grabbed keyboard, Ctrl+Alt+Del and the power key don't reach anybody else. The splash passes both on to
   systemd. Ctrl+Alt+Del as the kernel does it, so it starts `ctrl-alt-del.target`, or nothing if that is masked. The
   power key always turns the machine off here: `HandlePowerKey=` is an option of logind's, which isn't there yet.
