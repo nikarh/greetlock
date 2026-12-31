@@ -58,10 +58,11 @@ pub fn lights_on(device: impl AsFd) -> io::Result<Bits> {
     bits::<LIGHTS_ON>(device)
 }
 
-/// From now on nobody else gets its keys, not even the console, until the device is closed.
-pub fn grab(device: impl AsFd) -> io::Result<()> {
+/// From now on nobody else gets its keys, not even the console, until it is let go or closed. `EBUSY` if somebody else
+/// has it.
+pub fn grab(device: impl AsFd, on: bool) -> io::Result<()> {
     // SAFETY: takes a number, not a pointer.
-    unsafe { ioctl::ioctl(device, IntegerSetter::<GRAB>::new_usize(1))? };
+    unsafe { ioctl::ioctl(device, IntegerSetter::<GRAB>::new_usize(on.into()))? };
     Ok(())
 }
 
@@ -131,6 +132,6 @@ mod tests {
     fn other_files_are_errors() {
         let file = std::fs::File::open("/dev/null").unwrap();
         assert!(keys_it_has(&file).is_err());
-        assert!(grab(&file).is_err());
+        assert!(grab(&file, true).is_err());
     }
 }
