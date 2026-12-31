@@ -5,6 +5,8 @@ use std::fmt::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use greetlock_scene::scene::Status;
+
 use super::{App, Phase};
 use crate::journal::Journal;
 use crate::systemd::{Happened, now};
@@ -102,8 +104,10 @@ impl App {
         }
     }
 
-    fn show_message(&mut self) {
+    pub(super) fn show_message(&mut self) {
+        let checking = self.state.field.status == Status::Checking;
         let text = match self.news.message.as_str() {
+            "" if checking => "Checking…",
             "" => self.news.doing,
             message => message,
         };

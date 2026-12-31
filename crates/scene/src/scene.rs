@@ -991,6 +991,34 @@ mod tests {
     }
 
     #[test]
+    fn a_field_never_looks_ready_while_it_checks() {
+        // With a cursor, with a button, and with neither
+        for (more, itself) in [
+            ("cursor = true", false),
+            ("submit = true", true),
+            ("cursor = false", true),
+        ] {
+            let mut screen = Screen::new(&format!(
+                "[animation]\ndots = {{ ms = 0 }}\ncolors = {{ ms = 0 }}\n[[input]]\ndot = \"*\"\nwidth = 400\n{more}"
+            ));
+            screen.state.field.typed = 4;
+            let ready = screen.draw(0);
+            screen.state.field.status = Status::Checking;
+            let checking = screen.draw(0);
+            assert!(checking != ready, "{more}");
+            assert_eq!(screen.scene.is_animating(), itself, "{more}");
+            // It turns, and the cursor doesn't come back
+            let wait = screen.scene.next_blink().map_or(120, |at| {
+                u64::try_from((at - screen.now).as_millis()).unwrap()
+            });
+            let next = screen.draw(wait);
+            assert!(next != checking && next != ready, "{more}");
+            screen.state.field.status = Status::Ready;
+            assert!(screen.draw(0) == ready, "{more}");
+        }
+    }
+
+    #[test]
     fn dots_appear_one_by_one_and_stay_inside() {
         let mut stage =
             Screen::new("[animation]\ndots = { ms = 100 }\n[[input]]\nplaceholder = \"\"");

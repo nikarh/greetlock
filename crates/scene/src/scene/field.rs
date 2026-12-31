@@ -14,6 +14,8 @@ use crate::template;
 const BLINK: Duration = Duration::from_millis(530);
 /// It stays there on the battery after that many of both without a key.
 const BLINKS: u32 = 10;
+/// How long each sign is there of the line that turns while an answer is checked.
+const TURN: Duration = Duration::from_millis(120);
 
 /// The first picture is of how things are, not of the way there: a display can appear when half of a password is typed.
 #[derive(Default)]
@@ -34,6 +36,8 @@ pub struct InputView {
     pub blink: Option<Instant>,
     /// As wide and high as the cursor
     cell: Cached,
+    /// What is in its place while an answer is checked
+    turning: Cached,
 }
 
 /// Where things go in the field.
@@ -181,7 +185,11 @@ impl InputView {
         }
         if input.cursor {
             let end = end.unwrap_or_else(|| inside.start(input, 0.0));
-            self.draw_cursor(input, &inside, end, frame);
+            if field.status == Status::Checking {
+                self.draw_turning(input, &inside, end, frame);
+            } else {
+                self.draw_cursor(input, &inside, end, frame);
+            }
         }
         let turning = self.draw_end(input, &inside, dots, clicks, frame);
         coloring || typing || shaking || turning
@@ -220,25 +228,28 @@ impl InputView {
         frame: &mut Frame,
     ) -> bool {
         let field = &frame.state.field;
-        if input.caps_icon && field.caps_lock {
+        let checking = field.status == Status::Checking;
+        // Without a button that turns, or a cursor that does, it is where that icon would be
+        let place = match (input.submit, input.cursor) {
+            (true, _) => Some(inside.end),
+            (false, false) => Some(inside.caps),
+            (false, true) => None,
+        };
+        if input.caps_icon && field.caps_lock && !(checking && place == Some(inside.caps)) {
             let icon = icon_op(Icon::CapsLock, inside.caps, input.text_color, frame);
             frame.ops.push(icon);
+        }
+        if checking && let Some(place) = place {
+            let elapsed = self.checked_for(frame.tools.now);
+            turn(place, elapsed.as_secs_f32(), input.text_color, frame.ops);
+            return true;
+        }
+        if !checking {
+            self.checking = None;
         }
         if !input.submit {
             return false;
         }
-        if field.status == Status::Checking {
-            let start = *self.checking.get_or_insert(frame.tools.now);
-            let elapsed = frame.tools.now.saturating_duration_since(start);
-            turn(
-                inside.end,
-                elapsed.as_secs_f32(),
-                input.text_color,
-                frame.ops,
-            );
-            return true;
-        }
-        self.checking = None;
         let submits = field.typed > 0 || field.status == Status::Switch;
         let opacity = if field.status == Status::Switch {
             1.0
@@ -328,6 +339,41 @@ impl InputView {
         let times = u32::try_from(passed.as_millis() / BLINK.as_millis()).unwrap_or(0);
         self.blink = Some(since + BLINK * (times + 1));
         times.is_multiple_of(2)
+    }
+
+    fn checked_for(&mut self, now: Instant) -> Duration {
+        now.saturating_duration_since(*self.checking.get_or_insert(now))
+    }
+
+    /// In the place of the cursor, as nothing can be typed: a line that turns, as programs in a terminal have it.
+    fn draw_turning(&mut self, input: &Input, places: &Inside, end: f32, frame: &mut Frame) {
+        let now = frame.tools.now;
+        let turns = self.checked_for(now).as_millis() / TURN.as_millis();
+        let turns = u32::try_from(turns).unwrap_or(0);
+        self.blink = self.checking.map(|since| since + TURN * (turns + 1));
+        let sign = match turns % 4 {
+            0 => "|",
+            1 => "/",
+            2 => "-",
+            _ => "\\",
+        };
+        let scale = frame.size.scale;
+        let style = Style {
+            family: input.font.as_ref().unwrap_or(&frame.config.general.font),
+            weight: input.weight,
+            size: input.font_size * scale,
+            color: input.text_color,
+            align: Align::Left,
+            shadow: None,
+        };
+        let fonts = &mut *frame.tools.fonts;
+        let drawn = self
+            .turning
+            .get(sign, scale, f32::MAX, || fonts.draw(sign, &style));
+        let last = places.room.x + places.room.width - drawn.width;
+        let y = places.all.y + (places.all.height - drawn.height) / 2.0;
+        let rect = Rect::new(end.min(last), y, drawn.width, drawn.height).round();
+        frame.ops.push(text_op(drawn, rect, 1.0, None));
     }
 
     /// As large as a character of a terminal, after what is there.
