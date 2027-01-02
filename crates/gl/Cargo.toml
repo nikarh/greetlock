@@ -16,7 +16,7 @@ publish = false
 glow = "0.18.0"
 greetlock-render = { path = "../render" }
 khronos-egl = { version = "6.0.0", default-features = false, features = ["1_5", "dynamic"] }
-libloading = "0.8"
+libloading = "0.9"
 rustix = { version = "1.1.7", features = ["fs"] }
 tracing = "0.1.45"
 wayland-backend = { version = "0.3.17", features = ["client_system"] }
